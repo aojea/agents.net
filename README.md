@@ -1,10 +1,10 @@
 # agents.net
 
-`agents.net` is a standalone Kubernetes network driver and reference implementation for isolated AI agent sandboxes. It removes direct network access from Pods and sends all TCP, UDP, and DNS traffic through an unprivileged userspace network stack on the host to an external Policy Enforcement Point (PEP) over mTLS HTTP `CONNECT`, `connect-udp`, and DoH.
+`agents.net` is a standalone Kubernetes network driver and reference prototype of the host userspace stack pattern for isolated AI agent sandboxes (**Actors**). It removes direct network access from Pods and sends all TCP, UDP, and DNS traffic through an unprivileged userspace network stack on the host to an external Policy Enforcement Point (PEP) over mTLS HTTP `CONNECT`, `connect-udp`, and DoH.
 
 It does not depend on a CNI plugin, does not inject sidecar containers into workload Pods, and does not rely on `HTTP_PROXY` environment variables. Unmodified applications inside `runc` containers, `gVisor` sandboxes, and KVM microVMs use standard sockets and DNS.
 
-See [docs/architecture.md](docs/architecture.md) for the design background, security model, and how this connects to SIG Network, [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313), [GAIA](https://gateway-api.sigs.k8s.io/), and [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
+See [docs/architecture.md](docs/architecture.md) for the broader Kubernetes agent networking architecture (two-tier confinement vs. policy, Pod vs. Actor identity, and how this connects to SIG Network, SIG Node, [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313), [Gateway API / GAIA](https://gateway-api.sigs.k8s.io/), and [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox)).
 
 ## How it works
 
@@ -28,8 +28,9 @@ See [docs/architecture.md](docs/architecture.md) for the design background, secu
                        |
     mTLS HTTP/2 CONNECT / RFC 9298 connect-udp / RFC 8484 DoH
                        v
-  Policy Enforcement Point and Inbound Gateway
-    Envoy, GAIA, kube-pep, kube-inbound, or any HTTP CONNECT proxy
+  Tier 2 Policy Enforcement Point and Inbound Gateway
+    Any conformant proxy, mesh, or gateway (Envoy, Istio, kgateway, Linkerd,
+    Rust-based proxies, GAIA gateways, kube-pep, kube-inbound)
 ```
 
 ## Binaries
@@ -127,6 +128,15 @@ spec:
 - `confinementMode` defaults to `PodNetworkIsolated` for [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313) loopback-only Pods (no CNI, no Pod IP). On existing CNI clusters, set `NetworkPolicyDenyAll`: `nicBlockMode: DropAll` (default) blocks `eth0` with `tc clsact`, while `nicBlockMode: Disabled` leaves `eth0` to CNI `NetworkPolicy` and keeps return routing in table `100` for kubelet probes. For `gVisor` (`RuntimeClass` handler `runsc`), the driver moves the host `veth` peer into an isolated empty network namespace and hands an `AF_PACKET` descriptor to `kube-netstack`.
 - `dns.mode` defaults to `Synthetic`, which resolves names locally into `198.18.0.0/15` and `100::/64` and works with any HTTP `CONNECT` proxy. Setting `DoH` forwards RFC 8484 `POST /dns-query` over the PEP's mTLS HTTP/2 session (or an optional separate `dns.enforcementPoint`), preserving Kubernetes search domains, `ndots:5`, and real `NXDOMAIN` responses while still rewriting positive answers into the synthetic pool.
 - Inbound traffic without Pod IPs is opt-in. Set `--ingress-addr` with `--ingress-tls-cert`, `--ingress-tls-key`, and `--ingress-client-ca` on `kube-net-driver` and declare `ingressPorts` on the claim. Health checks (`/healthz`, `/healthz/dra`, `/healthz/nri`) and Prometheus metrics (`/metrics`) listen on `--metrics-addr` (default `:9102`).
+
+## Prototype scope vs. target architecture
+
+`agents.net` validates the host userspace stack pattern from [docs/architecture.md](docs/architecture.md) in working code, with four intentional prototype simplifications documented in Appendix A.9:
+
+- **Local broker framing:** `kube-netstack` obtains per-flow `SOCK_STREAM` descriptors over `AF_UNIX SOCK_SEQPACKET` and currently sends local HTTP/1.1 `CONNECT`/`connect-udp`/DoH requests validated by `kube-net-driver`. Moving that hop to a minimal binary dial message removes HTTP parsing from the privileged driver.
+- **Inbound directory:** `kube-inbound` watches `ResourceClaim.status` ([KEP-4817](https://github.com/kubernetes/enhancements/issues/4817)) for low-churn discovery. High-density fleets should use an off-etcd lookup/picker service instead of 1:1 DRA status watches.
+- **CNI-free `gVisor` / Kata plumbing:** `test/gvisor/run.sh` uses an experimental CNI-era `veth` `AF_PACKET` bridge; production CNI-free sandboxed runtimes require pre-start CRI/OCI interface FD handoff.
+- **IPv6 synthetic pool and DoH refusal signaling:** `kube-netstack` defaults IPv6 synthetic addresses to `100::/64`, and `kube-pep` returns `NXDOMAIN` for `not-on-allowlist` DoH queries so Kubernetes `search` lists advance cleanly without leaking disallowed queries upstream (and `REFUSED` for other denials). Production deployments should configure a non-routable IPv6 prefix only when IPv6 is enabled and emit RFC 8914 Extended DNS Error 15 (`Blocked`) on policy denials.
 
 ## Build and test
 
