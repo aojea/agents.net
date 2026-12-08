@@ -20,6 +20,7 @@
 package socketat
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -28,6 +29,10 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+// ErrHostNetNS is returned when a target network namespace resolves to the
+// caller's own (host) network namespace.
+var ErrHostNetNS = errors.New("target network namespace matches host network namespace")
 
 // ListenAtPath opens netnsPath and binds a net.Listener inside that network
 // namespace. Accepted connections remain confined to the target namespace while
@@ -101,6 +106,47 @@ func DialAt(nsFD int, network, address string, timeout time.Duration) (net.Conn,
 		return nil, err
 	}
 	return conn, nil
+}
+
+// VerifyNonHostNetNSFD validates that nsFD refers to a Linux nsfs descriptor
+// distinct from this process's own network namespace (/proc/self/ns/net).
+func VerifyNonHostNetNSFD(nsFD int) error {
+	if nsFD < 0 {
+		return fmt.Errorf("invalid network namespace file descriptor %d", nsFD)
+	}
+	var sfs unix.Statfs_t
+	if err := unix.Fstatfs(nsFD, &sfs); err != nil {
+		return fmt.Errorf("statfs target netns fd: %w", err)
+	}
+	if uint64(sfs.Type) != unix.NSFS_MAGIC {
+		return fmt.Errorf("target fd is not a Linux namespace (fs magic 0x%x, want 0x%x)", uint64(sfs.Type), uint64(unix.NSFS_MAGIC))
+	}
+	var targetSt, hostSt unix.Stat_t
+	if err := unix.Fstat(nsFD, &targetSt); err != nil {
+		return fmt.Errorf("fstat target netns fd: %w", err)
+	}
+	if err := unix.Stat("/proc/self/ns/net", &hostSt); err != nil {
+		return fmt.Errorf("stat host netns /proc/self/ns/net: %w", err)
+	}
+	if targetSt.Dev == hostSt.Dev && targetSt.Ino == hostSt.Ino {
+		return ErrHostNetNS
+	}
+	return nil
+}
+
+// DoAtNonHostNSPath opens nsPath once, verifies via VerifyNonHostNetNSFD that
+// the opened descriptor is a non-host Linux namespace, and executes fn inside
+// that network namespace using the same verified descriptor.
+func DoAtNonHostNSPath(nsPath string, fn func() error) error {
+	fd, err := unix.Open(nsPath, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("open network namespace %q: %w", nsPath, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := VerifyNonHostNetNSFD(fd); err != nil {
+		return fmt.Errorf("verify network namespace %q: %w", nsPath, err)
+	}
+	return DoAtNS(fd, fn)
 }
 
 // DoAtNSPath opens netnsPath and executes fn synchronously on a locked OS thread

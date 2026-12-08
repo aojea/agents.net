@@ -92,16 +92,16 @@ func main() {
 	flag.StringVar(&checkpointPath, "checkpoint-path", "/run/dra-agents-net/state.db", "BoltDB tmpfs checkpoint path")
 	flag.StringVar(&kubeletRoot, "kubelet-root-dir", auth.DefaultKubeletRootDir, "Host kubelet root directory")
 	flag.StringVar(&nriSocket, "nri-socket", "", "Optional containerd/CRI-O NRI socket path")
-	flag.StringVar(&nriPluginIdx, "nri-plugin-idx", "00", "NRI plugin index")
+	flag.StringVar(&nriPluginIdx, "nri-plugin-idx", "99", "NRI plugin index")
 	flag.StringVar(&spiffeSocket, "spiffe-socket", auth.DefaultSPIFFEWorkloadSocket, "SPIFFE Workload API Unix socket path")
 	flag.StringVar(&systemRootsPath, "system-roots-path", "", "Optional host system CA bundle path for AppendSystemRoots mode (auto-detected if empty)")
-	flag.StringVar(&metricsAddr, "metrics-addr", ":9102", "Address for Prometheus /metrics and /healthz")
-	flag.StringVar(&ingressAddr, "ingress-addr", "", "Optional host listen address for the mTLS HTTP CONNECT ingress bridge (e.g. :15080); requires --ingress-tls-cert, --ingress-tls-key, and --ingress-client-ca")
+	flag.StringVar(&metricsAddr, "metrics-addr", "127.0.0.1:9102", "Address for Prometheus /metrics and /healthz")
+	flag.StringVar(&ingressAddr, "ingress-addr", "", "Optional host listen address for the mTLS HTTP CONNECT ingress bridge (e.g. :15080); requires --ingress-tls-cert, --ingress-tls-key, --ingress-client-ca, and --ingress-allowed-client-san")
 	flag.StringVar(&ingressAdvertiseAddr, "ingress-advertise-addr", "", "Optional explicit host:port advertised in ResourceClaim.status.devices[].data.ingress.endpoint")
 	flag.StringVar(&ingressTLSCert, "ingress-tls-cert", "", "PEM server certificate path for mandatory mTLS on --ingress-addr")
 	flag.StringVar(&ingressTLSKey, "ingress-tls-key", "", "PEM server key path for mandatory mTLS on --ingress-addr")
 	flag.StringVar(&ingressClientCA, "ingress-client-ca", "", "PEM client CA bundle path for mandatory mTLS on --ingress-addr")
-	flag.StringVar(&ingressAllowedClientSAN, "ingress-allowed-client-san", "", "Optional comma-separated allowed client certificate DNS or URI/SPIFFE SANs for --ingress-addr")
+	flag.StringVar(&ingressAllowedClientSAN, "ingress-allowed-client-san", "", "Required comma-separated allowed client certificate DNS or URI/SPIFFE SANs when --ingress-addr is set")
 	flag.StringVar(&ingressServerName, "ingress-server-name", "", "Optional TLS server name advertised in ResourceClaim.status.devices[].data.ingress.serverName")
 	flag.Int64Var(&maxSandboxes, "max-sandboxes", 0, "Per-node DRA slot count (0 auto-detects from node status.allocatable.pods, fallback 110)")
 	flag.StringVar(&hostTunSocket, "host-tun-socket", "", "AF_UNIX SOCK_SEQPACKET socket path for the companion unprivileged userspace stack container (e.g. /run/hosttun/worker.sock); when empty, spawns an unprivileged child worker")
@@ -124,6 +124,11 @@ func main() {
 
 	if nodeName == "" {
 		klog.Fatalf("--node-name or NODE_NAME environment variable is required")
+	}
+
+	ingressAllowedSANs, err := validateIngressFlags(ingressAddr, ingressTLSCert, ingressTLSKey, ingressClientCA, ingressAllowedClientSAN)
+	if err != nil {
+		klog.Fatalf("invalid ingress configuration: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -166,7 +171,7 @@ func main() {
 	})
 	defer func() { _ = authResolver.Close() }()
 
-	tunnelMgr, err := tunnel.NewManager(socketRoot, authResolver)
+	tunnelMgr, err := tunnel.NewManager(socketRoot, authResolver, tunnel.WithDisableFilesystemSocket(true))
 	if err != nil {
 		klog.Fatalf("create agents.net tunnel manager: %v", err)
 	}
@@ -198,8 +203,7 @@ func main() {
 		ingressTLSEnabled bool
 	)
 	if ingressAddr != "" {
-		allowedSANs := parseCSVList(ingressAllowedClientSAN)
-		ingressTLS, err := buildIngressMTLSConfig(ingressTLSCert, ingressTLSKey, ingressClientCA, allowedSANs)
+		ingressTLS, err := buildIngressMTLSConfig(ingressTLSCert, ingressTLSKey, ingressClientCA, ingressAllowedSANs)
 		if err != nil {
 			klog.Fatalf("configure mandatory ingress mTLS: %v", err)
 		}
@@ -418,9 +422,23 @@ func (r *rotatingIngressTLS) loadClientCALocked() (*x509.CertPool, error) {
 	return r.caPool, nil
 }
 
+func validateIngressFlags(ingressAddr, certFile, keyFile, clientCAFile, allowedClientSANRaw string) ([]string, error) {
+	if strings.TrimSpace(ingressAddr) == "" {
+		return nil, nil
+	}
+	if certFile == "" || keyFile == "" || clientCAFile == "" {
+		return nil, errors.New("--ingress-tls-cert, --ingress-tls-key, and --ingress-client-ca are all required when --ingress-addr is set (mTLS is mandatory)")
+	}
+	allowedSANs := parseCSVList(allowedClientSANRaw)
+	if len(allowedSANs) == 0 {
+		return nil, errors.New("--ingress-allowed-client-san is required when --ingress-addr is set (client SAN allowlist is mandatory)")
+	}
+	return allowedSANs, nil
+}
+
 func (r *rotatingIngressTLS) verifyClientSAN(cs tls.ConnectionState) error {
 	if len(r.allowedClientSANs) == 0 {
-		return nil
+		return errors.New("ingress client certificate SAN allowlist is empty")
 	}
 	if len(cs.VerifiedChains) == 0 || len(cs.VerifiedChains[0]) == 0 {
 		return errors.New("ingress client certificate chain not verified")
@@ -450,21 +468,21 @@ func (r *rotatingIngressTLS) getConfigForClient(_ *tls.ClientHelloInfo) (*tls.Co
 	if err != nil {
 		return nil, err
 	}
-	cfg := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{*cert},
-		ClientCAs:    pool,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-	}
-	if len(r.allowedClientSANs) > 0 {
-		cfg.VerifyConnection = r.verifyClientSAN
-	}
-	return cfg, nil
+	return &tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		Certificates:     []tls.Certificate{*cert},
+		ClientCAs:        pool,
+		ClientAuth:       tls.RequireAndVerifyClientCert,
+		VerifyConnection: r.verifyClientSAN,
+	}, nil
 }
 
 func buildIngressMTLSConfig(certFile, keyFile, clientCAFile string, allowedClientSANs []string) (*tls.Config, error) {
 	if certFile == "" || keyFile == "" || clientCAFile == "" {
 		return nil, errors.New("--ingress-tls-cert, --ingress-tls-key, and --ingress-client-ca are all required when --ingress-addr is set (mTLS is mandatory)")
+	}
+	if len(allowedClientSANs) == 0 {
+		return nil, errors.New("--ingress-allowed-client-san is required when --ingress-addr is set (client SAN allowlist is mandatory)")
 	}
 	loader := &rotatingIngressTLS{
 		certFile:          certFile,
@@ -476,14 +494,11 @@ func buildIngressMTLSConfig(certFile, keyFile, clientCAFile string, allowedClien
 	if _, err := loader.getConfigForClient(nil); err != nil {
 		return nil, err
 	}
-	cfg := &tls.Config{
+	return &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		ClientAuth:         tls.RequireAndVerifyClientCert,
 		GetCertificate:     loader.getCertificate,
 		GetConfigForClient: loader.getConfigForClient,
-	}
-	if len(allowedClientSANs) > 0 {
-		cfg.VerifyConnection = loader.verifyClientSAN
-	}
-	return cfg, nil
+		VerifyConnection:   loader.verifyClientSAN,
+	}, nil
 }

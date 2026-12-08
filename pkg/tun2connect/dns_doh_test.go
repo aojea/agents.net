@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -211,5 +212,176 @@ func TestDoHVirtualDNSRewriteAndNXDOMAIN(t *testing.T) {
 	rcode, addrs = parseTestDNSReply(t, reply)
 	if rcode != dnsmessage.RCodeServerFailure || len(addrs) != 0 {
 		t.Fatalf("SERVFAIL reply = (rcode=%v, addrs=%v), want SERVFAIL", rcode, addrs)
+	}
+}
+
+func TestDoHVirtualDNSValidatesAndRebuildsMinimalQuery(t *testing.T) {
+	vdns := NewVirtualDNS()
+	var (
+		upstreamCalls atomic.Int32
+		seenQuery     []byte
+	)
+	doh := NewDoHVirtualDNS(vdns, func(_ context.Context, query []byte) ([]byte, error) {
+		upstreamCalls.Add(1)
+		seenQuery = append([]byte(nil), query...)
+		return buildTestUpstreamReply(t, query, dnsmessage.RCodeSuccess, []netip.Addr{netip.MustParseAddr("93.184.216.34")}), nil
+	})
+	ctx := t.Context()
+
+	buildRaw := func(t *testing.T, hdr dnsmessage.Header, questions ...dnsmessage.Question) []byte {
+		t.Helper()
+		b := dnsmessage.NewBuilder(nil, hdr)
+		if len(questions) > 0 {
+			if err := b.StartQuestions(); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range questions {
+				if err := b.Question(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		raw, err := b.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	rejected := []struct {
+		name      string
+		query     []byte
+		wantRCode dnsmessage.RCode
+	}{
+		{
+			name: "QR=1",
+			query: buildRaw(t, dnsmessage.Header{ID: 10, Response: true}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("api.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+			}),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name:      "QDCOUNT=0",
+			query:     buildRaw(t, dnsmessage.Header{ID: 11}),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "QDCOUNT=2",
+			query: buildRaw(t, dnsmessage.Header{ID: 12},
+				dnsmessage.Question{Name: dnsmessage.MustNewName("a.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
+				dnsmessage.Question{Name: dnsmessage.MustNewName("b.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
+			),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "non-IN class",
+			query: buildRaw(t, dnsmessage.Header{ID: 13}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("version.bind."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassCHAOS,
+			}),
+			wantRCode: dnsmessage.RCodeRefused,
+		},
+		{
+			name: "TXT qtype",
+			query: buildRaw(t, dnsmessage.Header{ID: 14}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("exfil.example."), Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET,
+			}),
+			wantRCode: dnsmessage.RCodeRefused,
+		},
+		{
+			name: "invalid IP literal hostname",
+			query: buildRaw(t, dnsmessage.Header{ID: 15}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("10.96.0.1."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+			}),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+	}
+
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			reply, err := doh.HandleQueryContext(ctx, tc.query)
+			if err != nil {
+				t.Fatalf("HandleQueryContext: %v", err)
+			}
+			var p dnsmessage.Parser
+			hdr, err := p.Start(reply)
+			if err != nil {
+				t.Fatalf("parse reply: %v", err)
+			}
+			if hdr.RCode != tc.wantRCode {
+				t.Fatalf("RCode = %v, want %v", hdr.RCode, tc.wantRCode)
+			}
+		})
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatalf("invalid queries triggered %d upstream DoH calls, want 0", upstreamCalls.Load())
+	}
+
+	// Build a valid A query with guest ID=0x1234, an EDNS0 OPT additional record,
+	// and appended trailing bytes; verify upstream receives a clean minimal query.
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x1234, RecursionDesired: true})
+	_ = b.StartQuestions()
+	_ = b.Question(dnsmessage.Question{
+		Name: dnsmessage.MustNewName("clean.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+	})
+	_ = b.StartAdditionals()
+	var optHdr dnsmessage.ResourceHeader
+	_ = optHdr.SetEDNS0(4096, dnsmessage.RCodeSuccess, false)
+	_ = b.OPTResource(optHdr, dnsmessage.OPTResource{Options: []dnsmessage.Option{{Code: 65001, Data: []byte("covert-channel")}}})
+	dirtyQuery, err := b.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirtyQuery = append(dirtyQuery, []byte("trailing-smuggled-bytes")...)
+
+	reply, err := doh.HandleQueryContext(ctx, dirtyQuery)
+	if err != nil {
+		t.Fatalf("HandleQueryContext valid query: %v", err)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("upstreamCalls = %d, want 1", upstreamCalls.Load())
+	}
+	if len(seenQuery) >= len(dirtyQuery) {
+		t.Fatalf("upstream query was not rebuilt cleanly: len(seen)=%d >= len(dirty)=%d", len(seenQuery), len(dirtyQuery))
+	}
+	var up dnsmessage.Parser
+	upHdr, err := up.Start(seenQuery)
+	if err != nil {
+		t.Fatalf("parse rebuilt query: %v", err)
+	}
+	if upHdr.ID != 0 || upHdr.Response || !upHdr.RecursionDesired {
+		t.Fatalf("rebuilt query header = %+v, want ID=0 QR=false RD=true", upHdr)
+	}
+	q, err := up.Question()
+	if err != nil || q.Name.String() != "clean.example." || q.Type != dnsmessage.TypeA {
+		t.Fatalf("rebuilt question = (%+v, %v)", q, err)
+	}
+	if _, err := up.Question(); !errors.Is(err, dnsmessage.ErrSectionDone) {
+		t.Fatalf("rebuilt query has extra questions: %v", err)
+	}
+	if _, err := up.AnswerHeader(); !errors.Is(err, dnsmessage.ErrSectionDone) {
+		t.Fatalf("rebuilt query has answer records: %v", err)
+	}
+	if _, err := up.AuthorityHeader(); !errors.Is(err, dnsmessage.ErrSectionDone) {
+		t.Fatalf("rebuilt query has authority records: %v", err)
+	}
+	if _, err := up.AdditionalHeader(); !errors.Is(err, dnsmessage.ErrSectionDone) {
+		t.Fatalf("rebuilt query leaked additional/OPT records: %v", err)
+	}
+
+	// Guest reply still echoes guest ID 0x1234 and synthetic IP.
+	var gp dnsmessage.Parser
+	ghdr, err := gp.Start(reply)
+	if err != nil || ghdr.ID != 0x1234 || ghdr.RCode != dnsmessage.RCodeSuccess {
+		t.Fatalf("guest reply header = %+v err=%v, want ID=0x1234 NOERROR", ghdr, err)
+	}
+
+	// Flush clears the underlying VirtualDNS mappings.
+	_, addrs := parseTestDNSReply(t, reply)
+	if len(addrs) != 1 {
+		t.Fatalf("addrs = %v, want 1 synthetic address", addrs)
+	}
+	doh.Flush()
+	if name, ok := vdns.Reverse(addrs[0]); ok {
+		t.Fatalf("after DoHVirtualDNS.Flush(), Reverse(%v) = %q", addrs[0], name)
 	}
 }

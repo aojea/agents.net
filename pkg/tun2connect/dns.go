@@ -48,26 +48,29 @@ var (
 // guest chooses the names, and in namespace mode this state lives outside
 // the sandbox, so its size must not depend on guest behavior. The least
 // recently resolved or dialed name is forgotten first.
-const maxSyntheticNames = 1 << 16
+const maxSyntheticNames = 4096
 
 // DefaultTTL is short so clients soon drop an address that went stale,
 // either because its name was forgotten or because the resolver restarted.
 const DefaultTTL = 30 * time.Second
 
-// ErrPoolExhausted is returned when a pool has no addresses left; the
-// DNS codec turns it into SERVFAIL, which fails closed.
-var ErrPoolExhausted = errors.New("tun2connect: synthetic address pool exhausted")
+var (
+	// ErrPoolExhausted is returned when a pool has no addresses left; the
+	// DNS codec turns it into SERVFAIL, which fails closed.
+	ErrPoolExhausted = errors.New("tun2connect: synthetic address pool exhausted")
+	// ErrInvalidHostname is returned when a query name violates RFC 1035/1123
+	// hostname syntax or is an IP literal.
+	ErrInvalidHostname = errors.New("tun2connect: invalid hostname")
+)
 
 // VirtualDNS is the name-preservation contract. It never resolves
 // upstream: it invents one synthetic address per (name, family) and
 // remembers the pairing so the engine can recover the name at dial time.
 //
-// Addresses are never reused within one VirtualDNS lifetime. When a name
-// is forgotten under the memory bound, its address stays unassigned: a
-// guest dialing a cached copy gets a reverse miss inside the synthetic
-// pool, and Forwarder fails closed locally without contacting the boundary.
-// A stale cache therefore fails closed instead of reaching another name or
-// leaking a synthetic IP as a literal destination.
+// Evicted IPv4 synthetic addresses enter a quarantine queue and are only
+// eligible for reuse once strictly more than 2*TTL has elapsed since eviction,
+// preventing stale guest caches from reaching a different hostname while
+// letting long-lived Pods recover without hitting ErrPoolExhausted.
 type VirtualDNS struct {
 	// TTL is sent in whole seconds. Set it before the first query.
 	TTL time.Duration
@@ -75,6 +78,12 @@ type VirtualDNS struct {
 	mu      sync.Mutex
 	v4, v6  family
 	reverse map[netip.Addr]*list.Element
+	clock   func() time.Time
+}
+
+type quarantinedAddr struct {
+	addr      netip.Addr
+	evictedAt time.Time
 }
 
 type family struct {
@@ -82,6 +91,32 @@ type family struct {
 	last           netip.Addr
 	names          map[string]*list.Element
 	order          list.List // front is most recently used
+	quarantine     []quarantinedAddr
+	qHead          int
+}
+
+func (f *family) pushQuarantine(addr netip.Addr, evictedAt time.Time) {
+	f.quarantine = append(f.quarantine, quarantinedAddr{addr: addr, evictedAt: evictedAt})
+}
+
+func (f *family) popExpired(now time.Time, window time.Duration) (netip.Addr, bool) {
+	if f.qHead >= len(f.quarantine) {
+		return netip.Addr{}, false
+	}
+	head := f.quarantine[f.qHead]
+	if now.Sub(head.evictedAt) <= window {
+		return netip.Addr{}, false
+	}
+	f.qHead++
+	if f.qHead == len(f.quarantine) {
+		f.quarantine = f.quarantine[:0]
+		f.qHead = 0
+	} else if f.qHead*2 >= len(f.quarantine) {
+		remaining := copy(f.quarantine, f.quarantine[f.qHead:])
+		f.quarantine = f.quarantine[:remaining]
+		f.qHead = 0
+	}
+	return head.addr, true
 }
 
 type binding struct {
@@ -95,11 +130,80 @@ func NewVirtualDNS() *VirtualDNS {
 		v4:      family{pool: v4Pool, reserved: v4Reserved, last: v4Pool.Addr(), names: make(map[string]*list.Element)},
 		v6:      family{pool: v6Pool, reserved: v6Reserved, last: v6Pool.Addr(), names: make(map[string]*list.Element)},
 		reverse: make(map[netip.Addr]*list.Element),
+		clock:   time.Now,
 	}
+}
+
+func (d *VirtualDNS) now() time.Time {
+	if d.clock != nil {
+		return d.clock()
+	}
+	return time.Now()
+}
+
+func (d *VirtualDNS) quarantineWindow() time.Duration {
+	ttl := d.TTL
+	if ttl <= 0 {
+		ttl = time.Second
+	}
+	return 2 * ttl
 }
 
 func canonical(name string) string {
 	return strings.ToLower(strings.TrimSuffix(name, "."))
+}
+
+// validHostname validates RFC 1035/1123 LDH hostname syntax on a canonicalized
+// name and rejects IP literals and numeric/0x-hex final labels (RFC 3696 §2).
+func validHostname(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	if _, err := netip.ParseAddr(name); err == nil {
+		return false
+	}
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := range len(label) {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return !isNumericDNSLabel(labels[len(labels)-1])
+}
+
+func isNumericDNSLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	allDigits := true
+	for i := range len(label) {
+		if label[i] < '0' || label[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	if strings.HasPrefix(label, "0x") {
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // Resolve4 returns the synthetic IPv4 address for name, allocating one
@@ -116,8 +220,8 @@ func (d *VirtualDNS) Resolve6(name string) (netip.Addr, error) {
 
 func (d *VirtualDNS) resolve(name string, v6 bool) (netip.Addr, error) {
 	name = canonical(name)
-	if name == "" {
-		return netip.Addr{}, errors.New("tun2connect: empty name")
+	if !validHostname(name) {
+		return netip.Addr{}, ErrInvalidHostname
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -129,9 +233,20 @@ func (d *VirtualDNS) resolve(name string, v6 bool) (netip.Addr, error) {
 		f.order.MoveToFront(element)
 		return element.Value.(*binding).addr, nil
 	}
-	addr := f.last.Next()
-	if !f.pool.Contains(addr) || f.reserved.Contains(addr) {
-		return netip.Addr{}, ErrPoolExhausted
+	now := d.now()
+	var (
+		addr   netip.Addr
+		reused bool
+	)
+	if !v6 {
+		addr, reused = f.popExpired(now, d.quarantineWindow())
+	}
+	if !reused {
+		next := f.last.Next()
+		if !f.pool.Contains(next) || f.reserved.Contains(next) {
+			return netip.Addr{}, ErrPoolExhausted
+		}
+		addr = next
 	}
 	if f.order.Len() >= maxSyntheticNames {
 		oldest := f.order.Back()
@@ -139,12 +254,35 @@ func (d *VirtualDNS) resolve(name string, v6 bool) (netip.Addr, error) {
 		delete(f.names, evicted.name)
 		delete(d.reverse, evicted.addr)
 		f.order.Remove(oldest)
+		if !v6 {
+			f.pushQuarantine(evicted.addr, now)
+		}
 	}
-	f.last = addr
+	if !reused {
+		f.last = addr
+	}
 	element := f.order.PushFront(&binding{name: name, addr: addr})
 	f.names[name] = element
 	d.reverse[addr] = element
 	return addr, nil
+}
+
+// Flush clears all active synthetic DNS mappings (for example, when rebinding
+// a warm-pool sandbox to a new tenant). Active IPv4 synthetic addresses are
+// moved into the TTL quarantine queue so recently-flushed addresses are not
+// reassigned before >2*TTL has elapsed.
+func (d *VirtualDNS) Flush() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	for e := d.v4.order.Front(); e != nil; e = e.Next() {
+		d.v4.pushQuarantine(e.Value.(*binding).addr, now)
+	}
+	d.v4.names = make(map[string]*list.Element)
+	d.v4.order.Init()
+	d.v6.names = make(map[string]*list.Element)
+	d.v6.order.Init()
+	d.reverse = make(map[netip.Addr]*list.Element)
 }
 
 // Reverse recovers the name behind a synthetic address and marks it as
@@ -207,7 +345,11 @@ func (d *VirtualDNS) HandleQuery(query []byte) ([]byte, error) {
 			answer = err == nil
 		}
 		if err != nil {
-			rcode = dnsmessage.RCodeServerFailure
+			if errors.Is(err, ErrInvalidHostname) {
+				rcode = dnsmessage.RCodeFormatError
+			} else {
+				rcode = dnsmessage.RCodeServerFailure
+			}
 		}
 	}
 

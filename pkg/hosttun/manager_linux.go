@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 )
 
@@ -69,6 +70,44 @@ func NewManager(cfg ManagerConfig) *Manager {
 		closeCh: make(chan struct{}),
 		pods:    make(map[string]*attachedPod),
 	}
+}
+
+func (m *Manager) controlTimeout() time.Duration {
+	if m.cfg.ControlTimeout > 0 {
+		return m.cfg.ControlTimeout
+	}
+	return workerControlTimeout
+}
+
+func buildAddRequest(cfg AttachConfig) ControlRequest {
+	return ControlRequest{
+		Op:                 OpAdd,
+		PodID:              cfg.PodID,
+		MTU:                cfg.MTU,
+		MaxConnections:     cfg.MaxConnections,
+		EnableUDP:          cfg.EnableUDP,
+		AllowLiteralIPs:    cfg.AllowLiteralIPs,
+		IdleTimeoutSeconds: cfg.IdleTimeoutSeconds,
+		DNSMode:            cfg.DNSMode,
+		LinkMode:           cfg.LinkMode,
+		MAC:                cfg.MAC,
+		Addresses:          cfg.Addresses,
+	}
+}
+
+func callWithBrokerFile(wp *workerProcess, req ControlRequest, tunFD int, brokerWorker *os.File) error {
+	raw, err := brokerWorker.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("broker worker syscall conn: %w", err)
+	}
+	var sendErr error
+	ctrlErr := raw.Control(func(fd uintptr) {
+		sendErr = wp.call(req, tunFD, int(fd))
+	})
+	if ctrlErr != nil {
+		return ctrlErr
+	}
+	return sendErr
 }
 
 // Attach hands off cfg.TunFD and a fresh per-Pod dial broker to an unprivileged
@@ -134,18 +173,8 @@ func (m *Manager) Attach(cfg AttachConfig) (io.Closer, error) {
 	ap.startBroker(brokerHost)
 
 	// Send [tunFD, brokerWorker] to the worker and immediately close both FDs in the parent.
-	req := ControlRequest{
-		Op:             OpAdd,
-		PodID:          cfg.PodID,
-		MTU:            cfg.MTU,
-		MaxConnections: cfg.MaxConnections,
-		EnableUDP:      cfg.EnableUDP,
-		DNSMode:        cfg.DNSMode,
-		LinkMode:       cfg.LinkMode,
-		MAC:            cfg.MAC,
-		Addresses:      cfg.Addresses,
-	}
-	sendErr := wp.call(req, tunFD, int(brokerWorker.Fd()))
+	req := buildAddRequest(cfg)
+	sendErr := callWithBrokerFile(wp, req, tunFD, brokerWorker)
 	_ = brokerWorker.Close()
 	_ = unix.Close(tunFD)
 	closeTunOnErr = false
@@ -179,10 +208,38 @@ func (m *Manager) WorkerPID(podID string) int {
 	return ap.worker.pid
 }
 
+// FlushDNS clears all cached synthetic DNS mappings for podUID inside the
+// unprivileged userspace stack worker (for example on warm-pool rebinding).
+func (m *Manager) FlushDNS(podUID types.UID) error {
+	if podUID == "" {
+		return errors.New("pod UID is required")
+	}
+	m.mu.Lock()
+	ap := m.pods[string(podUID)]
+	var wp *workerProcess
+	if ap != nil {
+		wp = ap.worker
+	}
+	m.mu.Unlock()
+	if wp == nil {
+		return fmt.Errorf("pod %q is not attached to host-tun worker", podUID)
+	}
+	if err := wp.call(ControlRequest{
+		Op:    OpFlushDNS,
+		PodID: string(podUID),
+	}); err != nil {
+		return fmt.Errorf("flush DNS for pod %s: %w", podUID, err)
+	}
+	return nil
+}
+
 // DialInbound asks the unprivileged stack worker serving podID to open a TCP
 // connection to addr:port inside the sandbox (for example an L2 microVM over
 // virtio-net/TAP) and returns the parent end of a connected AF_UNIX socketpair.
-func (m *Manager) DialInbound(_ context.Context, podID string, addr netip.Addr, port uint16) (net.Conn, error) {
+func (m *Manager) DialInbound(ctx context.Context, podID string, addr netip.Addr, port uint16) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if podID == "" || !addr.IsValid() || port == 0 {
 		return nil, fmt.Errorf("invalid inbound dial target pod=%q addr=%v port=%d", podID, addr, port)
 	}
@@ -334,8 +391,17 @@ func (m *Manager) connectWorkerSocket() (*workerProcess, error) {
 	for {
 		fd, err := dialSeqPacket(m.cfg.WorkerSocket)
 		if err == nil {
-			stopR, stopW, pipeErr := os.Pipe()
-			if pipeErr != nil {
+			// Dup a dedicated watch FD BEFORE wrapping fd in os.NewFile so
+			// watchSocket never calls ctrlParent.Fd() (which would set blocking
+			// mode and permanently disable SetDeadline on ctrlParent).
+			watchFD, dupErr := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+			if dupErr != nil {
+				_ = unix.Close(fd)
+				return nil, fmt.Errorf("dup socket watch fd: %w", dupErr)
+			}
+			var stopPipe [2]int
+			if pipeErr := unix.Pipe2(stopPipe[:], unix.O_CLOEXEC|unix.O_NONBLOCK); pipeErr != nil {
+				_ = unix.Close(watchFD)
 				_ = unix.Close(fd)
 				return nil, fmt.Errorf("create socket watcher pipe: %w", pipeErr)
 			}
@@ -348,8 +414,9 @@ func (m *Manager) connectWorkerSocket() (*workerProcess, error) {
 				scope:      "socket",
 				pid:        pid,
 				ctrlParent: os.NewFile(uintptr(fd), "hosttun-ctrl-socket"),
-				stopR:      stopR,
-				stopW:      stopW,
+				watchFD:    watchFD,
+				stopRFD:    stopPipe[0],
+				stopWFD:    stopPipe[1],
 				done:       make(chan struct{}),
 			}
 			go wp.watchSocket()
@@ -431,6 +498,9 @@ func (m *Manager) spawnWorker(scope string) (*workerProcess, error) {
 		cmd:        cmd,
 		pid:        cmd.Process.Pid,
 		ctrlParent: ctrlParent,
+		watchFD:    -1,
+		stopRFD:    -1,
+		stopWFD:    -1,
 		done:       make(chan struct{}),
 	}
 	go wp.watch()
@@ -507,18 +577,8 @@ func (m *Manager) recoverPod(ap *attachedPod, crashed *workerProcess) error {
 
 	ap.swapBroker(brokerHost)
 
-	req := ControlRequest{
-		Op:             OpAdd,
-		PodID:          ap.cfg.PodID,
-		MTU:            ap.cfg.MTU,
-		MaxConnections: ap.cfg.MaxConnections,
-		EnableUDP:      ap.cfg.EnableUDP,
-		DNSMode:        ap.cfg.DNSMode,
-		LinkMode:       ap.cfg.LinkMode,
-		MAC:            ap.cfg.MAC,
-		Addresses:      ap.cfg.Addresses,
-	}
-	sendErr := newWP.call(req, tunFD, int(brokerWorker.Fd()))
+	req := buildAddRequest(ap.cfg)
+	sendErr := callWithBrokerFile(newWP, req, tunFD, brokerWorker)
 	_ = brokerWorker.Close()
 	_ = unix.Close(tunFD)
 	if sendErr != nil {
@@ -547,8 +607,9 @@ type workerProcess struct {
 	cmd        *exec.Cmd
 	pid        int
 	ctrlParent *os.File
-	stopR      *os.File
-	stopW      *os.File
+	watchFD    int
+	stopRFD    int
+	stopWFD    int
 	stopWOnce  sync.Once
 
 	callMu   sync.Mutex
@@ -572,10 +633,21 @@ func (w *workerProcess) isStopping() bool {
 
 func (w *workerProcess) signalStopPipe() {
 	w.stopWOnce.Do(func() {
-		if w.stopW != nil {
-			_ = w.stopW.Close()
+		if w.stopWFD >= 0 {
+			_ = unix.Close(w.stopWFD)
 		}
 	})
+}
+
+// unblockCtrl interrupts any in-flight call() on ctrlParent without acquiring
+// callMu, avoiding deadlocks when stopping or tearing down a hung worker.
+func (w *workerProcess) unblockCtrl() {
+	_ = w.ctrlParent.SetDeadline(time.Now())
+	if raw, err := w.ctrlParent.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) {
+			_ = unix.Shutdown(int(fd), unix.SHUT_RDWR)
+		})
+	}
 }
 
 func (w *workerProcess) watch() {
@@ -583,6 +655,7 @@ func (w *workerProcess) watch() {
 	w.stateMu.Lock()
 	w.dead = true
 	w.stateMu.Unlock()
+	w.unblockCtrl()
 	_ = w.ctrlParent.Close()
 	close(w.done)
 	w.mgr.onWorkerExit(w, err)
@@ -590,8 +663,8 @@ func (w *workerProcess) watch() {
 
 func (w *workerProcess) watchSocket() {
 	pfds := []unix.PollFd{
-		{Fd: int32(w.ctrlParent.Fd()), Events: unix.POLLRDHUP},
-		{Fd: int32(w.stopR.Fd()), Events: unix.POLLIN},
+		{Fd: int32(w.watchFD), Events: unix.POLLRDHUP},
+		{Fd: int32(w.stopRFD), Events: unix.POLLIN},
 	}
 	for {
 		_, err := unix.Poll(pfds, -1)
@@ -606,12 +679,13 @@ func (w *workerProcess) watchSocket() {
 	stopping := w.stopping
 	w.stateMu.Unlock()
 
-	_ = w.ctrlParent.SetDeadline(time.Now())
-	w.callMu.Lock()
+	// Unblock and close ctrlParent without holding callMu so a call() blocked on
+	// a hung worker returns immediately instead of deadlocking.
+	w.unblockCtrl()
 	_ = w.ctrlParent.Close()
-	w.callMu.Unlock()
+	_ = unix.Close(w.watchFD)
 	w.signalStopPipe()
-	_ = w.stopR.Close()
+	_ = unix.Close(w.stopRFD)
 	close(w.done)
 
 	if !stopping {
@@ -627,15 +701,23 @@ func (w *workerProcess) call(req ControlRequest, fds ...int) error {
 	w.callMu.Lock()
 	defer w.callMu.Unlock()
 
-	_ = w.ctrlParent.SetDeadline(time.Now().Add(workerControlTimeout))
+	if err := w.ctrlParent.SetDeadline(time.Now().Add(w.mgr.controlTimeout())); err != nil {
+		return fmt.Errorf("set control socket deadline: %w", err)
+	}
 	defer func() { _ = w.ctrlParent.SetDeadline(time.Time{}) }()
 
 	if err := sendMsgWithFDs(w.ctrlParent, raw, fds...); err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			w.unblockCtrl()
+		}
 		return err
 	}
 	respBytes, respFDs, err := recvMsgWithFDs(w.ctrlParent, maxControlMsgBytes, 0)
 	closeFDs(respFDs)
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			w.unblockCtrl()
+		}
 		return err
 	}
 	var resp ControlResponse
@@ -659,12 +741,13 @@ func (w *workerProcess) stop() {
 	w.stateMu.Unlock()
 
 	if w.cmd == nil {
-		_ = w.ctrlParent.SetDeadline(time.Now())
+		w.unblockCtrl()
 		w.signalStopPipe()
 		<-w.done
 		return
 	}
 
+	w.unblockCtrl()
 	_ = w.ctrlParent.Close()
 	select {
 	case <-w.done:

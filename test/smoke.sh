@@ -1024,6 +1024,8 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --listen-addr=:8080
+            - --namespace=${NS}
+            - --routing-mode=both
             - --bridge-ca=/ca/ca.crt
             - --bridge-client-cert=/tls/tls.crt
             - --bridge-client-key=/tls/tls.key

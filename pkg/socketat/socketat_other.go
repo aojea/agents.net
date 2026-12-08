@@ -22,7 +22,11 @@ import (
 	"time"
 )
 
-var errUnsupportedOS = errors.New("socketat network namespace operations require Linux")
+var (
+	errUnsupportedOS = errors.New("socketat network namespace operations require Linux")
+	// ErrHostNetNS is returned on Linux when a target network namespace matches the host network namespace.
+	ErrHostNetNS = errors.New("target network namespace matches host network namespace")
+)
 
 // ListenAtPath returns an error on non-Linux platforms.
 func ListenAtPath(_, _, _ string) (net.Listener, error) {
@@ -42,6 +46,16 @@ func DialAtPath(_, _, _ string, _ time.Duration) (net.Conn, error) {
 // DialAt returns an error on non-Linux platforms.
 func DialAt(_ int, _, _ string, _ time.Duration) (net.Conn, error) {
 	return nil, errUnsupportedOS
+}
+
+// VerifyNonHostNetNSFD returns an error on non-Linux platforms.
+func VerifyNonHostNetNSFD(_ int) error {
+	return errUnsupportedOS
+}
+
+// DoAtNonHostNSPath returns an error on non-Linux platforms.
+func DoAtNonHostNSPath(_ string, _ func() error) error {
+	return errUnsupportedOS
 }
 
 // DoAtNSPath returns an error on non-Linux platforms.

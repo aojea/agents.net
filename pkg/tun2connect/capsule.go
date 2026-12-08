@@ -2,7 +2,6 @@ package tun2connect
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,7 +16,12 @@ const capsuleTypeDatagram = 0x00
 
 // maxCapsulePayload bounds a peer's declared capsule length so a
 // malicious boundary cannot make us allocate unbounded memory.
-const maxCapsulePayload = 1 << 16
+const (
+	maxCapsulePayload  = 1 << 16
+	maxSkippedCapsules = 1024
+)
+
+var errTooManySkippedCapsules = errors.New("tun2connect: exceeded maximum consecutive skipped capsules")
 
 // varints are QUIC variable-length integers (RFC 9000 section 16).
 
@@ -69,9 +73,41 @@ func NewCapsuleStream(rw io.ReadWriter) *CapsuleStream {
 	return &CapsuleStream{w: rw, r: bufio.NewReader(rw)}
 }
 
+func readVarintBounded(r io.ByteReader, limit uint64) (val uint64, consumed uint64, err error) {
+	if limit == 0 {
+		return 0, 0, errors.New("tun2connect: malformed DATAGRAM capsule")
+	}
+	b0, err := r.ReadByte()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+		return 0, 0, err
+	}
+	width := uint64(1) << (b0 >> 6)
+	if width > limit {
+		return 0, 0, errors.New("tun2connect: malformed DATAGRAM capsule")
+	}
+	v := uint64(b0 & 0x3f)
+	for i := uint64(1); i < width; i++ {
+		b, err := r.ReadByte()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0, 0, io.ErrUnexpectedEOF
+			}
+			return 0, 0, err
+		}
+		v = v<<8 | uint64(b)
+	}
+	return v, width, nil
+}
+
 // WriteDatagram sends one UDP payload as a DATAGRAM capsule with
 // context ID 0. Safe for concurrent writers.
 func (s *CapsuleStream) WriteDatagram(p []byte) error {
+	if uint64(len(p))+1 > maxCapsulePayload {
+		return fmt.Errorf("tun2connect: datagram of %d bytes exceeds limit", len(p))
+	}
 	buf := make([]byte, 0, len(p)+8)
 	buf = appendVarint(buf, capsuleTypeDatagram)
 	buf = appendVarint(buf, uint64(len(p))+1) // +1: the context ID below
@@ -86,6 +122,7 @@ func (s *CapsuleStream) WriteDatagram(p []byte) error {
 // ReadDatagram returns the next UDP payload, skipping capsule types and
 // datagram contexts it does not understand, as RFC 9297 requires.
 func (s *CapsuleStream) ReadDatagram() ([]byte, error) {
+	skipped := 0
 	for {
 		ctype, err := readVarint(s.r)
 		if err != nil {
@@ -93,26 +130,55 @@ func (s *CapsuleStream) ReadDatagram() ([]byte, error) {
 		}
 		clen, err := readVarint(s.r)
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
 			return nil, err
 		}
 		if clen > maxCapsulePayload {
 			return nil, fmt.Errorf("tun2connect: capsule of %d bytes exceeds limit", clen)
 		}
-		value := make([]byte, clen)
-		if _, err := io.ReadFull(s.r, value); err != nil {
-			return nil, err
-		}
 		if ctype != capsuleTypeDatagram {
+			skipped++
+			if skipped > maxSkippedCapsules {
+				return nil, errTooManySkippedCapsules
+			}
+			if _, err := io.CopyN(io.Discard, s.r, int64(clen)); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return nil, err
+			}
 			continue
 		}
-		rd := bytes.NewReader(value)
-		ctxID, err := readVarint(rd)
-		if err != nil {
+		if clen == 0 {
 			return nil, errors.New("tun2connect: malformed DATAGRAM capsule")
 		}
+		ctxID, consumed, err := readVarintBounded(s.r, clen)
+		if err != nil {
+			return nil, err
+		}
+		rem := clen - consumed
 		if ctxID != 0 {
+			skipped++
+			if skipped > maxSkippedCapsules {
+				return nil, errTooManySkippedCapsules
+			}
+			if _, err := io.CopyN(io.Discard, s.r, int64(rem)); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return nil, err
+			}
 			continue
 		}
-		return value[len(value)-rd.Len():], nil
+		payload := make([]byte, rem)
+		if _, err := io.ReadFull(s.r, payload); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		return payload, nil
 	}
 }

@@ -20,6 +20,8 @@ import (
 	"errors"
 	"io"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/aojea/agents.net/pkg/hosttun"
 )
 
@@ -61,4 +63,8 @@ func (unsupportedNetNSManager) StartHostTun(HostTunRequest) (io.Closer, string, 
 
 func (unsupportedNetNSManager) CleanupHostTun(string, string) error {
 	return nil
+}
+
+func (unsupportedNetNSManager) FlushDNS(types.UID) error {
+	return errors.New("host TUN adapter requires Linux")
 }

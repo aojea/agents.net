@@ -34,12 +34,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -50,6 +52,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/aojea/agents.net/internal/testutils"
 	"github.com/aojea/agents.net/pkg/socketat"
@@ -135,6 +138,11 @@ func runSeccompProbeHelper() error {
 		if !errors.Is(err, unix.EPERM) {
 			return fmt.Errorf("socket(%s) err = %v, want EPERM", tc.name, err)
 		}
+	}
+
+	// io_uring_setup(2) MUST fail with EPERM before reaching the syscall handler.
+	if _, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 1, 0, 0); errno != unix.EPERM {
+		return fmt.Errorf("io_uring_setup err = %v, want EPERM", errno)
 	}
 	return nil
 }
@@ -934,12 +942,13 @@ func TestHostTunTAPModeAndDialInbound(t *testing.T) {
 	defer func() { _ = mgr.Close() }()
 
 	h, err := mgr.Attach(AttachConfig{
-		PodID:       "vm-tap-1",
-		TunFD:       tapFD,
-		MTU:         1500,
-		EnableUDP:   true,
-		LinkMode:    LinkModeTAP,
-		ServeEgress: serveMockCONNECT("tap-egress"),
+		PodID:           "vm-tap-1",
+		TunFD:           tapFD,
+		MTU:             1500,
+		EnableUDP:       true,
+		AllowLiteralIPs: true,
+		LinkMode:        LinkModeTAP,
+		ServeEgress:     serveMockCONNECT("tap-egress"),
 	})
 	if err != nil {
 		t.Fatalf("Attach(LinkModeTAP): %v", err)
@@ -982,4 +991,586 @@ func TestHostTunTAPModeAndDialInbound(t *testing.T) {
 	if string(inBody) != "tap-inbound-worker-ok" {
 		t.Fatalf("inbound body = %q, want tap-inbound-worker-ok", string(inBody))
 	}
+}
+
+func evalSeccompBPF(t *testing.T, filter []unix.SockFilter, arch, nr uint32, arg0 uint64) uint32 {
+	t.Helper()
+	var data [64]byte
+	putU32 := func(off int, v uint32) {
+		data[off] = byte(v)
+		data[off+1] = byte(v >> 8)
+		data[off+2] = byte(v >> 16)
+		data[off+3] = byte(v >> 24)
+	}
+	putU32(0, nr)
+	putU32(4, arch)
+	putU32(16, uint32(arg0))
+	putU32(20, uint32(arg0>>32))
+
+	var acc uint32
+	for pc := 0; pc < len(filter); {
+		ins := filter[pc]
+		switch ins.Code {
+		case unix.BPF_LD | unix.BPF_W | unix.BPF_ABS:
+			off := int(ins.K)
+			acc = uint32(data[off]) | uint32(data[off+1])<<8 | uint32(data[off+2])<<16 | uint32(data[off+3])<<24
+			pc++
+		case unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K:
+			if acc == ins.K {
+				pc += 1 + int(ins.Jt)
+			} else {
+				pc += 1 + int(ins.Jf)
+			}
+		case unix.BPF_RET | unix.BPF_K:
+			return ins.K
+		default:
+			t.Fatalf("unexpected BPF instruction code %#x at pc %d", ins.Code, pc)
+		}
+	}
+	t.Fatal("BPF program fell off end without RET")
+	return 0
+}
+
+func TestSeccompBPFFilterValidationAndFailClosedArch(t *testing.T) {
+	const (
+		allow = uint32(unix.SECCOMP_RET_ALLOW)
+		deny  = uint32(unix.SECCOMP_RET_ERRNO) | uint32(unix.EPERM)
+	)
+
+	// Unsupported architectures must fail closed instead of silently skipping seccomp.
+	for _, badArch := range []string{"386", "riscv64", "ppc64le", ""} {
+		if _, err := buildUnixOnlySocketSeccompFilter(badArch); err == nil {
+			t.Fatalf("buildUnixOnlySocketSeccompFilter(%q) succeeded, want error", badArch)
+		}
+	}
+
+	arches := []struct {
+		goarch          string
+		auditArch       uint32
+		sysSocket       uint32
+		sysSocketpair   uint32
+		sysIoUringSetup uint32
+	}{
+		{"amd64", unix.AUDIT_ARCH_X86_64, 41, 53, 425},
+		{"arm64", unix.AUDIT_ARCH_AARCH64, 198, 199, 425},
+	}
+	for _, a := range arches {
+		filter, err := buildUnixOnlySocketSeccompFilter(a.goarch)
+		if err != nil {
+			t.Fatalf("buildUnixOnlySocketSeccompFilter(%s): %v", a.goarch, err)
+		}
+		if a.goarch == runtime.GOARCH {
+			if a.sysSocket != uint32(unix.SYS_SOCKET) || a.sysSocketpair != uint32(unix.SYS_SOCKETPAIR) || a.sysIoUringSetup != uint32(unix.SYS_IO_URING_SETUP) {
+				t.Fatalf("syscall constants for %s do not match x/sys/unix", a.goarch)
+			}
+		}
+
+		cases := []struct {
+			name string
+			arch uint32
+			nr   uint32
+			arg0 uint64
+			want uint32
+		}{
+			{"allow-socket-unix", a.auditArch, a.sysSocket, unix.AF_UNIX, allow},
+			{"allow-socketpair-unix", a.auditArch, a.sysSocketpair, unix.AF_UNIX, allow},
+			{"allow-ordinary-syscall", a.auditArch, 0, 0, allow},
+			{"deny-socket-inet", a.auditArch, a.sysSocket, unix.AF_INET, deny},
+			{"deny-socket-inet6", a.auditArch, a.sysSocket, unix.AF_INET6, deny},
+			{"deny-socket-netlink", a.auditArch, a.sysSocket, unix.AF_NETLINK, deny},
+			{"deny-socket-high32-spoof", a.auditArch, a.sysSocket, uint64(unix.AF_UNIX) | (1 << 32), deny},
+			{"deny-socketpair-inet", a.auditArch, a.sysSocketpair, unix.AF_INET, deny},
+			{"deny-io-uring-setup", a.auditArch, a.sysIoUringSetup, 1, deny},
+			{"deny-compat-arch", unix.AUDIT_ARCH_I386, a.sysSocket, unix.AF_UNIX, deny},
+		}
+		for _, tc := range cases {
+			if got := evalSeccompBPF(t, filter, tc.arch, tc.nr, tc.arg0); got != tc.want {
+				t.Errorf("%s/%s: got action %#x, want %#x", a.goarch, tc.name, got, tc.want)
+			}
+		}
+	}
+}
+
+func newGuestTAPStack(t *testing.T) (*stack.Stack, int) {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("socketpair(AF_UNIX, SOCK_DGRAM): %v", err)
+	}
+	guestFD, tapFD := fds[0], fds[1]
+	t.Cleanup(func() { _ = unix.Close(guestFD) })
+
+	guestEP, err := fdbased.New(&fdbased.Options{
+		FDs:            []int{guestFD},
+		MTU:            1500,
+		Address:        tcpip.LinkAddress("\x02\x61\x67\x6e\x74\x11"),
+		EthernetHeader: true,
+	})
+	if err != nil {
+		_ = unix.Close(tapFD)
+		t.Fatalf("guest fdbased.New: %v", err)
+	}
+	guest := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{arp.NewProtocol, ipv4.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+	})
+	t.Cleanup(func() {
+		guest.Close()
+		guest.Wait()
+	})
+	if err := guest.CreateNIC(1, guestEP); err != nil {
+		_ = unix.Close(tapFD)
+		t.Fatalf("guest CreateNIC: %v", err)
+	}
+	guestIP := netip.MustParseAddr(tun2connect.DefaultGuestAddr4)
+	gwIP := netip.MustParseAddr(tun2connect.DefaultResolverAddr)
+	if err := guest.AddProtocolAddress(1, tcpip.ProtocolAddress{
+		Protocol: ipv4.ProtocolNumber,
+		AddressWithPrefix: tcpip.AddressWithPrefix{
+			Address:   tcpip.AddrFrom4(guestIP.As4()),
+			PrefixLen: tun2connect.DefaultPool4Bits,
+		},
+	}, stack.AddressProperties{}); err != nil {
+		_ = unix.Close(tapFD)
+		t.Fatalf("guest AddProtocolAddress: %v", err)
+	}
+	guest.SetRouteTable([]tcpip.Route{{
+		Destination: header.IPv4EmptySubnet,
+		Gateway:     tcpip.AddrFrom4(gwIP.As4()),
+		NIC:         1,
+	}})
+	return guest, tapFD
+}
+
+func resolveAOnGuestStack(t *testing.T, guest *stack.Stack, fqdn string) netip.Addr {
+	t.Helper()
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x1234, RecursionDesired: true})
+	if err := b.StartQuestions(); err != nil {
+		t.Fatalf("StartQuestions: %v", err)
+	}
+	name, err := dnsmessage.NewName(fqdn)
+	if err != nil {
+		t.Fatalf("NewName(%q): %v", fqdn, err)
+	}
+	if err := b.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); err != nil {
+		t.Fatalf("Question: %v", err)
+	}
+	query, err := b.Finish()
+	if err != nil {
+		t.Fatalf("Finish DNS query: %v", err)
+	}
+
+	gwIP := netip.MustParseAddr(tun2connect.DefaultResolverAddr)
+	conn, err := gonet.DialUDP(guest, nil, &tcpip.FullAddress{
+		NIC:  1,
+		Addr: tcpip.AddrFrom4(gwIP.As4()),
+		Port: 53,
+	}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatalf("gonet.DialUDP resolver: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(query); err != nil {
+		t.Fatalf("write DNS query: %v", err)
+	}
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatalf("read DNS reply: %v", err)
+	}
+	var p dnsmessage.Parser
+	if _, err := p.Start(buf[:n]); err != nil {
+		t.Fatalf("parse DNS reply: %v", err)
+	}
+	if err := p.SkipAllQuestions(); err != nil {
+		t.Fatalf("SkipAllQuestions: %v", err)
+	}
+	for {
+		ah, err := p.AnswerHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			t.Fatalf("DNS reply for %q contained no A record", fqdn)
+		}
+		if err != nil {
+			t.Fatalf("AnswerHeader: %v", err)
+		}
+		if ah.Type == dnsmessage.TypeA {
+			rec, err := p.AResource()
+			if err != nil {
+				t.Fatalf("AResource: %v", err)
+			}
+			return netip.AddrFrom4(rec.A)
+		}
+		if err := p.SkipAnswer(); err != nil {
+			t.Fatalf("SkipAnswer: %v", err)
+		}
+	}
+}
+
+func startTestStackServer(t *testing.T) (string, *exec.Cmd) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	sockPath := filepath.Join(t.TempDir(), "worker.sock")
+	cmd := exec.Command(exe, serveSocketTestArg, sockPath)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start ServeSocket subprocess: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	return sockPath, cmd
+}
+
+func TestHostTunOpFlushDNS(t *testing.T) {
+	guest, tapFD := newGuestTAPStack(t)
+	sockPath, _ := startTestStackServer(t)
+
+	mgr := NewManager(ManagerConfig{WorkerSocket: sockPath})
+	defer func() { _ = mgr.Close() }()
+
+	if err := mgr.FlushDNS(""); err == nil {
+		t.Fatal("FlushDNS(\"\") unexpectedly succeeded")
+	}
+	if err := mgr.FlushDNS("missing-pod"); err == nil {
+		t.Fatal("FlushDNS(missing-pod) unexpectedly succeeded")
+	}
+
+	const podUID = types.UID("pod-flush-dns")
+	h, err := mgr.Attach(AttachConfig{
+		PodID:       string(podUID),
+		TunFD:       tapFD,
+		MTU:         1500,
+		LinkMode:    LinkModeTAP,
+		ServeEgress: serveMockCONNECT("flush"),
+	})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	// 1. Resolve alpha.example -> synthetic ip1 and connect cleanly.
+	ip1 := resolveAOnGuestStack(t, guest, "alpha.example.")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c1, err := gonet.DialContextTCP(ctx, guest, tcpip.FullAddress{
+		Addr: tcpip.AddrFrom4(ip1.As4()),
+		Port: 8080,
+	}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatalf("pre-flush dial %s: %v", ip1, err)
+	}
+	_, _ = fmt.Fprintf(c1, "GET /before HTTP/1.1\r\nHost: alpha.example\r\nConnection: close\r\n\r\n")
+	resp1, err := http.ReadResponse(bufio.NewReader(c1), nil)
+	if err != nil {
+		_ = c1.Close()
+		t.Fatalf("pre-flush ReadResponse: %v", err)
+	}
+	body1, _ := io.ReadAll(resp1.Body)
+	_ = resp1.Body.Close()
+	_ = c1.Close()
+	if string(body1) != "flush:alpha.example:8080:/before" {
+		t.Fatalf("pre-flush body = %q, want flush:alpha.example:8080:/before", string(body1))
+	}
+
+	// 2. OpFlushDNS clears the synthetic mapping inside kube-netstack.
+	if err := mgr.FlushDNS(podUID); err != nil {
+		t.Fatalf("FlushDNS: %v", err)
+	}
+
+	// 3. Dialing the stale synthetic IP without re-resolving must fail closed.
+	failCtx, failCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer failCancel()
+	if staleConn, err := gonet.DialContextTCP(failCtx, guest, tcpip.FullAddress{
+		Addr: tcpip.AddrFrom4(ip1.As4()),
+		Port: 8080,
+	}, ipv4.ProtocolNumber); err == nil {
+		_ = staleConn.Close()
+		t.Fatalf("dial to flushed synthetic IP %s unexpectedly succeeded", ip1)
+	}
+
+	// 4. Re-resolving allocates a fresh non-quarantined synthetic IP that connects cleanly.
+	ip2 := resolveAOnGuestStack(t, guest, "alpha.example.")
+	if ip2 == ip1 {
+		t.Fatalf("expected post-flush resolution to quarantine %s and allocate a fresh IP", ip1)
+	}
+	c2, err := gonet.DialContextTCP(ctx, guest, tcpip.FullAddress{
+		Addr: tcpip.AddrFrom4(ip2.As4()),
+		Port: 8080,
+	}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatalf("post-flush dial %s: %v", ip2, err)
+	}
+	_, _ = fmt.Fprintf(c2, "GET /after HTTP/1.1\r\nHost: alpha.example\r\nConnection: close\r\n\r\n")
+	resp2, err := http.ReadResponse(bufio.NewReader(c2), nil)
+	if err != nil {
+		_ = c2.Close()
+		t.Fatalf("post-flush ReadResponse: %v", err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	_ = c2.Close()
+	if string(body2) != "flush:alpha.example:8080:/after" {
+		t.Fatalf("post-flush body = %q, want flush:alpha.example:8080:/after", string(body2))
+	}
+
+	// 5. Verify DoHVirtualDNS flush path directly in builtinWorker.
+	vdns := tun2connect.NewVirtualDNS()
+	doh := tun2connect.NewDoHVirtualDNS(vdns, nil)
+	dohIP, err := vdns.Resolve4("doh-cached.example")
+	if err != nil {
+		t.Fatalf("Resolve4: %v", err)
+	}
+	bw := &builtinWorker{
+		pods: map[string]*workerPod{
+			"pod-doh-flush": {vdns: vdns, dnsHandler: doh},
+		},
+	}
+	if err := bw.flushPodDNS("pod-doh-flush"); err != nil {
+		t.Fatalf("flushPodDNS DoH: %v", err)
+	}
+	if _, ok := vdns.Reverse(dohIP); ok {
+		t.Fatalf("expected DoHVirtualDNS.Flush to clear synthetic mapping %s", dohIP)
+	}
+}
+
+func TestHostTunAllowLiteralIPsAndIdleTimeoutPropagation(t *testing.T) {
+	sockPath, _ := startTestStackServer(t)
+	mgr := NewManager(ManagerConfig{WorkerSocket: sockPath})
+	defer func() { _ = mgr.Close() }()
+
+	// 1. Default AllowLiteralIPs=false fails closed locally without calling ServeEgress.
+	guestDenied, tapDenied := newGuestTAPStack(t)
+	var deniedEgressCalls atomic.Int32
+	baseServe := serveMockCONNECT("lit-ip")
+	hDenied, err := mgr.Attach(AttachConfig{
+		PodID:              "pod-lit-denied",
+		TunFD:              tapDenied,
+		MTU:                1500,
+		IdleTimeoutSeconds: 45,
+		LinkMode:           LinkModeTAP,
+		ServeEgress: func(c net.Conn) error {
+			deniedEgressCalls.Add(1)
+			return baseServe(c)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Attach denied: %v", err)
+	}
+	defer func() { _ = hDenied.Close() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if c, err := gonet.DialContextTCP(ctx, guestDenied, tcpip.FullAddress{
+		Addr: tcpip.AddrFrom4([4]byte{10, 99, 0, 1}),
+		Port: 8080,
+	}, ipv4.ProtocolNumber); err == nil {
+		_ = c.Close()
+		t.Fatal("literal IP TCP dial unexpectedly succeeded with default AllowLiteralIPs=false")
+	}
+	if got := deniedEgressCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 ServeEgress calls when AllowLiteralIPs=false, got %d", got)
+	}
+
+	// 2. AllowLiteralIPs=true propagates through OpAdd into tun2connect.Config.
+	guestAllowed, tapAllowed := newGuestTAPStack(t)
+	hAllowed, err := mgr.Attach(AttachConfig{
+		PodID:              "pod-lit-allowed",
+		TunFD:              tapAllowed,
+		MTU:                1500,
+		AllowLiteralIPs:    true,
+		IdleTimeoutSeconds: 120,
+		LinkMode:           LinkModeTAP,
+		ServeEgress:        serveMockCONNECT("lit-ok"),
+	})
+	if err != nil {
+		t.Fatalf("Attach allowed: %v", err)
+	}
+	defer func() { _ = hAllowed.Close() }()
+
+	c, err := gonet.DialContextTCP(ctx, guestAllowed, tcpip.FullAddress{
+		Addr: tcpip.AddrFrom4([4]byte{10, 99, 0, 1}),
+		Port: 8080,
+	}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatalf("literal IP TCP dial with AllowLiteralIPs=true failed: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = fmt.Fprintf(c, "GET /ok HTTP/1.1\r\nHost: 10.99.0.1\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("ReadResponse: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "lit-ok:10.99.0.1:8080:/ok" {
+		t.Fatalf("body = %q, want lit-ok:10.99.0.1:8080:/ok", string(body))
+	}
+
+	// 3. Verify ControlRequest JSON serialization of AllowLiteralIPs and IdleTimeoutSeconds.
+	req := buildAddRequest(AttachConfig{
+		PodID:              "pod-wire",
+		AllowLiteralIPs:    true,
+		IdleTimeoutSeconds: 77,
+	})
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal ControlRequest: %v", err)
+	}
+	var decoded ControlRequest
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal ControlRequest: %v", err)
+	}
+	if !decoded.AllowLiteralIPs || decoded.IdleTimeoutSeconds != 77 {
+		t.Fatalf("decoded ControlRequest = %+v, want AllowLiteralIPs=true IdleTimeoutSeconds=77", decoded)
+	}
+}
+
+func TestWatchSocketSetDeadlineAndStopNoDeadlockOnHungWorker(t *testing.T) {
+	// Helper starting a SOCK_SEQPACKET listener that accepts a connection,
+	// reads one request (signaling receivedCh), and intentionally hangs without replying.
+	startHungServer := func(t *testing.T) (string, <-chan struct{}, func()) {
+		t.Helper()
+		sockPath := filepath.Join(t.TempDir(), "hung.sock")
+		lnFD, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("socket: %v", err)
+		}
+		if err := unix.Bind(lnFD, &unix.SockaddrUnix{Name: sockPath}); err != nil {
+			_ = unix.Close(lnFD)
+			t.Fatalf("bind: %v", err)
+		}
+		if err := unix.Listen(lnFD, 4); err != nil {
+			_ = unix.Close(lnFD)
+			t.Fatalf("listen: %v", err)
+		}
+		lnFile := os.NewFile(uintptr(lnFD), "hung-listen")
+		receivedCh := make(chan struct{}, 1)
+		stopCh := make(chan struct{})
+		doneCh := make(chan struct{})
+
+		go func() {
+			defer close(doneCh)
+			connFD, err := acceptSeqPacket(lnFile)
+			if err != nil {
+				return
+			}
+			connFile := os.NewFile(uintptr(connFD), "hung-conn")
+			defer func() { _ = connFile.Close() }()
+			_, fds, err := recvMsgWithFDs(connFile, maxControlMsgBytes, 4)
+			closeFDs(fds)
+			if err != nil {
+				return
+			}
+			select {
+			case receivedCh <- struct{}{}:
+			default:
+			}
+			// Intentionally hang without sending a ControlResponse until cleanup.
+			<-stopCh
+		}()
+
+		cleanup := func() {
+			close(stopCh)
+			_ = lnFile.Close()
+			<-doneCh
+		}
+		return sockPath, receivedCh, cleanup
+	}
+
+	makeDummyTunFD := func(t *testing.T) int {
+		t.Helper()
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("socketpair: %v", err)
+		}
+		_ = unix.Close(fds[0])
+		return fds[1]
+	}
+
+	// 1. SetDeadline MUST remain active (watchSocket never called ctrlParent.Fd()):
+	// a hung worker must time out promptly with os.ErrDeadlineExceeded.
+	t.Run("SetDeadlineHonoredOnHungWorker", func(t *testing.T) {
+		sockPath, _, cleanup := startHungServer(t)
+		defer cleanup()
+
+		mgr := NewManager(ManagerConfig{
+			WorkerSocket:   sockPath,
+			ControlTimeout: 150 * time.Millisecond,
+		})
+		defer func() { _ = mgr.Close() }()
+
+		start := time.Now()
+		_, err := mgr.Attach(AttachConfig{
+			PodID:       "pod-hung-timeout",
+			TunFD:       makeDummyTunFD(t),
+			ServeEgress: serveMockCONNECT("hung"),
+		})
+		elapsed := time.Since(start)
+		if err == nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Attach against hung worker err = %v, want os.ErrDeadlineExceeded", err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("hung Attach took %v, want prompt ControlTimeout (~150ms)", elapsed)
+		}
+	})
+
+	// 2. Manager.Close() / workerProcess.stop() MUST NOT deadlock when a call()
+	// is blocked inside recvMsgWithFDs holding callMu against a hung worker.
+	t.Run("CloseUnblocksInFlightCallWithoutDeadlock", func(t *testing.T) {
+		sockPath, receivedCh, cleanup := startHungServer(t)
+		defer cleanup()
+
+		mgr := NewManager(ManagerConfig{
+			WorkerSocket:   sockPath,
+			ControlTimeout: 15 * time.Second,
+		})
+
+		attachErrCh := make(chan error, 1)
+		go func() {
+			_, err := mgr.Attach(AttachConfig{
+				PodID:       "pod-hung-close",
+				TunFD:       makeDummyTunFD(t),
+				ServeEgress: serveMockCONNECT("hung"),
+			})
+			attachErrCh <- err
+		}()
+
+		select {
+		case <-receivedCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for hung worker to receive OpAdd")
+		}
+
+		// Close() must immediately unblock the in-flight call() and return without deadlocking.
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- mgr.Close()
+		}()
+
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				t.Fatalf("Close returned error: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Manager.Close deadlocked while call() was blocked on hung worker")
+		}
+
+		select {
+		case err := <-attachErrCh:
+			if err == nil {
+				t.Fatal("Attach against hung worker unexpectedly succeeded after Close")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("in-flight Attach did not unblock after Manager.Close")
+		}
+	})
 }

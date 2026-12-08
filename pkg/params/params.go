@@ -45,6 +45,27 @@ const (
 
 	// MaxIdleTimeoutSeconds caps IdleTimeoutSeconds to 24 hours.
 	MaxIdleTimeoutSeconds int32 = 86400
+
+	// MaxAllowedNamespaces caps AllowedNamespaces entries in DeviceClass config.
+	MaxAllowedNamespaces = 64
+
+	// MaxCATrustSources caps CATrust.Sources and PEP TLS caCertificateRefs entries.
+	MaxCATrustSources = 8
+
+	// MaxIngressPorts caps IngressPorts entries per Pod.
+	MaxIngressPorts = 32
+
+	// MaxCustomAttributes caps Custom map entries.
+	MaxCustomAttributes = 32
+
+	// MaxCustomKeyLength caps individual Custom attribute key byte length.
+	MaxCustomKeyLength = 64
+
+	// MaxCustomValueLength caps individual Custom attribute value byte length.
+	MaxCustomValueLength = 256
+
+	// MaxCustomTotalBytes caps total combined key+value bytes across Custom.
+	MaxCustomTotalBytes = 4096
 )
 
 // NetworkParameters is the merged dra.agents.net/v1alpha1 DriverConfig for a
@@ -65,6 +86,48 @@ type NetworkParameters struct {
 	// Custom holds admin-attested string key-value attributes from DeviceClass
 	// forwarded in the RFC 8941 Agents-Net-Attributes header.
 	Custom map[string]string `json:"custom,omitempty"`
+	// AllowedNamespaces restricts which Pod namespaces may use this DeviceClass.
+	// Restricted strictly to DeviceClass (FromClass). Empty allows all namespaces.
+	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+	// AllowLiteralIPs permits guest connections to literal IP addresses rather than
+	// DNS hostnames. Restricted strictly to DeviceClass (FromClass).
+	AllowLiteralIPs bool `json:"allowLiteralIPs,omitempty"`
+}
+
+// DeepCopy returns a deep copy of p.
+func (p *NetworkParameters) DeepCopy() *NetworkParameters {
+	if p == nil {
+		return nil
+	}
+	out := *p
+	out.PolicyEnforcementPoint = p.PolicyEnforcementPoint.DeepCopy()
+	out.DNS = p.DNS.DeepCopy()
+	out.CATrust = p.CATrust.DeepCopy()
+	if p.IngressPorts != nil {
+		out.IngressPorts = slices.Clone(p.IngressPorts)
+	}
+	if p.MaxConnections != nil {
+		out.MaxConnections = new(*p.MaxConnections)
+	}
+	if p.IdleTimeoutSeconds != nil {
+		out.IdleTimeoutSeconds = new(*p.IdleTimeoutSeconds)
+	}
+	if p.Custom != nil {
+		out.Custom = maps.Clone(p.Custom)
+	}
+	if p.AllowedNamespaces != nil {
+		out.AllowedNamespaces = slices.Clone(p.AllowedNamespaces)
+	}
+	return &out
+}
+
+// AllowsNamespace reports whether ns is permitted by AllowedNamespaces.
+// When AllowedNamespaces is empty, all namespaces are allowed.
+func (p NetworkParameters) AllowsNamespace(ns string) bool {
+	if len(p.AllowedNamespaces) == 0 {
+		return true
+	}
+	return slices.Contains(p.AllowedNamespaces, ns)
 }
 
 // EffectiveNICBlockMode returns the configured NICBlockMode or the default (DropAll).
@@ -120,7 +183,8 @@ func Decode(configs []resourceapi.DeviceAllocationConfiguration, driverName stri
 // requestName (when non-empty), applying DeviceClass (FromClass) entries strictly
 // before ResourceClaim (FromClaim) entries. Security-sensitive fields (confinementMode,
 // nicBlockMode, dns, policyEnforcementPoint, podCertVolumeName, custom attributes,
-// HostPath CA sources, and resource limits) are restricted strictly to DeviceClass.
+// allowedNamespaces, allowLiteralIPs, HostPath CA sources, and resource limits) are
+// restricted strictly to DeviceClass.
 func DecodeForRequest(configs []resourceapi.DeviceAllocationConfiguration, driverName, requestName string) (NetworkParameters, error) {
 	out := Defaults()
 
@@ -141,29 +205,33 @@ func DecodeForRequest(configs []resourceapi.DeviceAllocationConfiguration, drive
 		}
 	}
 
-	apply := func(cfg resourceapi.DeviceAllocationConfiguration, fromClass bool) error {
+	for _, cfg := range classCfgs {
 		layer, err := unmarshalLayer(cfg.Opaque.Parameters.Raw, driverName)
 		if err != nil {
-			return err
-		}
-		if !fromClass {
-			if err := validateClaimLayer(&layer); err != nil {
-				return err
-			}
+			return out, err
 		}
 		Merge(&out, &layer)
-		return nil
 	}
 
-	for _, cfg := range classCfgs {
-		if err := apply(cfg, true); err != nil {
-			return out, err
+	var classCAMode apis.CATrustMode
+	var classCABundleMode apis.CABundleMode
+	if out.CATrust != nil {
+		classCAMode = out.CATrust.Mode
+		if classCAMode == "" && len(out.CATrust.Sources) > 0 {
+			classCAMode = apis.CATrustModeInjectEnv
 		}
+		classCABundleMode = out.CATrust.BundleMode
 	}
+
 	for _, cfg := range claimCfgs {
-		if err := apply(cfg, false); err != nil {
+		layer, err := unmarshalLayer(cfg.Opaque.Parameters.Raw, driverName)
+		if err != nil {
 			return out, err
 		}
+		if err := validateClaimLayer(&layer, classCAMode, classCABundleMode); err != nil {
+			return out, err
+		}
+		Merge(&out, &layer)
 	}
 	if err := out.Validate(); err != nil {
 		return out, err
@@ -193,9 +261,9 @@ func unmarshalLayer(raw []byte, driverName string) (NetworkParameters, error) {
 
 // validateClaimLayer enforces the trust boundary between cluster-admin DeviceClass
 // (FromClass) and namespace-scoped ResourceClaim (FromClaim) configuration.
-// Namespace claims may only configure workload-local ingressPorts, explicit proxy
-// port/noProxy, and non-HostPath caTrust sources.
-func validateClaimLayer(layer *NetworkParameters) error {
+// Namespace claims may only configure workload-local ingressPorts and non-HostPath
+// caTrust additions without weakening DeviceClass caTrust mode or bundleMode.
+func validateClaimLayer(layer *NetworkParameters, classCAMode apis.CATrustMode, classCABundleMode apis.CABundleMode) error {
 	if layer.ConfinementMode != "" {
 		return fmt.Errorf("confinementMode is restricted to DeviceClass configuration")
 	}
@@ -217,7 +285,30 @@ func validateClaimLayer(layer *NetworkParameters) error {
 	if len(layer.Custom) > 0 {
 		return fmt.Errorf("custom attested attributes are restricted to DeviceClass configuration")
 	}
+	if layer.AllowedNamespaces != nil {
+		return fmt.Errorf("allowedNamespaces is restricted to DeviceClass configuration")
+	}
+	if layer.AllowLiteralIPs {
+		return fmt.Errorf("allowLiteralIPs is restricted to DeviceClass configuration")
+	}
 	if layer.CATrust != nil {
+		switch layer.CATrust.Mode {
+		case "", apis.CATrustModeNone, apis.CATrustModeMountOnly, apis.CATrustModeInjectEnv:
+		default:
+			return fmt.Errorf("invalid caTrust.mode %q", layer.CATrust.Mode)
+		}
+		if classCAMode != "" && layer.CATrust.Mode != "" &&
+			caTrustModeStrength(layer.CATrust.Mode) < caTrustModeStrength(classCAMode) {
+			return fmt.Errorf("caTrust.mode %q cannot downgrade DeviceClass caTrust.mode %q", layer.CATrust.Mode, classCAMode)
+		}
+		switch layer.CATrust.BundleMode {
+		case "", apis.CABundleModeAppendSystemRoots, apis.CABundleModeReplace:
+		default:
+			return fmt.Errorf("invalid caTrust.bundleMode %q", layer.CATrust.BundleMode)
+		}
+		if classCABundleMode == apis.CABundleModeReplace && layer.CATrust.BundleMode == apis.CABundleModeAppendSystemRoots {
+			return fmt.Errorf("caTrust.bundleMode %q cannot widen DeviceClass caTrust.bundleMode %q", layer.CATrust.BundleMode, classCABundleMode)
+		}
 		for _, src := range layer.CATrust.Sources {
 			if src.Type == apis.CASourceTypeHostPath || src.HostPath != "" {
 				return fmt.Errorf("caTrust hostPath source is restricted to DeviceClass configuration")
@@ -225,6 +316,19 @@ func validateClaimLayer(layer *NetworkParameters) error {
 		}
 	}
 	return nil
+}
+
+func caTrustModeStrength(mode apis.CATrustMode) int {
+	switch mode {
+	case apis.CATrustModeNone:
+		return 1
+	case apis.CATrustModeMountOnly:
+		return 2
+	case apis.CATrustModeInjectEnv:
+		return 3
+	default:
+		return 0
+	}
 }
 
 // Validate checks bounds, enum values, mandatory mTLS rules, and safe identifiers.
@@ -268,6 +372,24 @@ func (p NetworkParameters) Validate() error {
 	if p.PodCertVolumeName != "" && !isDNS1123Label(p.PodCertVolumeName) {
 		return fmt.Errorf("invalid podCertVolumeName %q: must be a DNS-1123 label", p.PodCertVolumeName)
 	}
+	if len(p.AllowedNamespaces) > MaxAllowedNamespaces {
+		return fmt.Errorf("allowedNamespaces has %d entries, exceeding maximum of %d", len(p.AllowedNamespaces), MaxAllowedNamespaces)
+	}
+	if len(p.AllowedNamespaces) > 0 {
+		seenNS := make(map[string]struct{}, len(p.AllowedNamespaces))
+		for _, ns := range p.AllowedNamespaces {
+			if !isDNS1123Label(ns) {
+				return fmt.Errorf("invalid allowedNamespaces entry %q: must be a DNS-1123 label", ns)
+			}
+			if _, dup := seenNS[ns]; dup {
+				return fmt.Errorf("duplicate allowedNamespaces entry %q", ns)
+			}
+			seenNS[ns] = struct{}{}
+		}
+	}
+	if len(p.IngressPorts) > MaxIngressPorts {
+		return fmt.Errorf("ingressPorts has %d entries, exceeding maximum of %d", len(p.IngressPorts), MaxIngressPorts)
+	}
 	for _, port := range p.IngressPorts {
 		if port.Port < 1 || port.Port > 65535 {
 			return fmt.Errorf("ingressPort %d out of range [1, 65535]", port.Port)
@@ -292,11 +414,123 @@ func (p NetworkParameters) Validate() error {
 		default:
 			return fmt.Errorf("invalid caTrust.bundleMode %q", p.CATrust.BundleMode)
 		}
+		if len(p.CATrust.Sources) > MaxCATrustSources {
+			return fmt.Errorf("caTrust.sources has %d entries, exceeding maximum of %d", len(p.CATrust.Sources), MaxCATrustSources)
+		}
+	}
+	if err := validateCustom(p.Custom); err != nil {
+		return err
 	}
 	return nil
 }
 
+func validateCustom(custom map[string]string) error {
+	if len(custom) == 0 {
+		return nil
+	}
+	if len(custom) > MaxCustomAttributes {
+		return fmt.Errorf("custom has %d entries, exceeding maximum of %d", len(custom), MaxCustomAttributes)
+	}
+	keys := make([]string, 0, len(custom))
+	for k := range custom {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	seenNorm := make(map[string]string, len(custom))
+	totalBytes := 0
+	for _, k := range keys {
+		v := custom[k]
+		if len(k) == 0 || len(k) > MaxCustomKeyLength {
+			return fmt.Errorf("invalid custom key %q: length must be 1..%d", k, MaxCustomKeyLength)
+		}
+		if !isSafeCustomKey(k) {
+			return fmt.Errorf("invalid custom key %q: must match [a-zA-Z0-9._-]+", k)
+		}
+		norm := normalizeCustomKey(k)
+		if norm == "" {
+			return fmt.Errorf("invalid custom key %q: must contain at least one ASCII letter", k)
+		}
+		if prev, dup := seenNorm[norm]; dup {
+			return fmt.Errorf("duplicate custom keys %q and %q after normalization to %q", prev, k, norm)
+		}
+		seenNorm[norm] = k
+
+		if len(v) > MaxCustomValueLength {
+			return fmt.Errorf("custom value for key %q exceeds maximum length of %d bytes", k, MaxCustomValueLength)
+		}
+		if !isSafeCustomValue(v) {
+			return fmt.Errorf("invalid custom value for key %q: must contain only printable ASCII (0x20..0x7e)", k)
+		}
+		totalBytes += len(k) + len(v)
+		if totalBytes > MaxCustomTotalBytes {
+			return fmt.Errorf("custom attributes exceed maximum total size of %d bytes", MaxCustomTotalBytes)
+		}
+	}
+	return nil
+}
+
+func isSafeCustomKey(k string) bool {
+	for i := range len(k) {
+		c := k[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeCustomValue(v string) bool {
+	for i := range len(v) {
+		c := v[i]
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeCustomKey mirrors pkg/auth.sanitizeSFKey (RFC 8941 key normalization:
+// ASCII lowercase and stripping leading non-letter bytes).
+func normalizeCustomKey(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := range len(raw) {
+		c := raw[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+		if !ok {
+			continue
+		}
+		if b.Len() == 0 && (c < 'a' || c > 'z') {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func validatePEP(pep *apis.PolicyEnforcementPointConfig) error {
+	if pep.TLS != nil {
+		if len(pep.TLS.CACertificateRefs) > MaxCATrustSources {
+			return fmt.Errorf("policyEnforcementPoint.tls.caCertificateRefs has %d entries, exceeding maximum of %d", len(pep.TLS.CACertificateRefs), MaxCATrustSources)
+		}
+		for i, src := range pep.TLS.CACertificateRefs {
+			switch src.Type {
+			case apis.CASourceTypeHostPath, apis.CASourceTypeClusterTrustBundle:
+				if src.ConfigMapRef != nil {
+					return fmt.Errorf("policyEnforcementPoint.tls.caCertificateRefs[%d]: configMapRef is forbidden for PEP server CA verification", i)
+				}
+			case apis.CASourceTypeConfigMap:
+				return fmt.Errorf("policyEnforcementPoint.tls.caCertificateRefs[%d]: ConfigMap CA source is forbidden for PEP server CA verification (only HostPath and ClusterTrustBundle are allowed)", i)
+			default:
+				return fmt.Errorf("policyEnforcementPoint.tls.caCertificateRefs[%d]: unsupported CA source type %q (only HostPath and ClusterTrustBundle are allowed)", i, src.Type)
+			}
+		}
+	}
 	rawURL := strings.TrimSpace(pep.URL)
 	if rawURL == "" {
 		return nil
@@ -383,6 +617,12 @@ func Merge(dst, src *NetworkParameters) {
 			dst.Custom = make(map[string]string, len(src.Custom))
 		}
 		maps.Copy(dst.Custom, src.Custom)
+	}
+	if len(src.AllowedNamespaces) > 0 {
+		dst.AllowedNamespaces = slices.Clone(src.AllowedNamespaces)
+	}
+	if src.AllowLiteralIPs {
+		dst.AllowLiteralIPs = true
 	}
 }
 

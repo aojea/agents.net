@@ -16,7 +16,10 @@ package driver
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/aojea/agents.net/pkg/apis"
 	"github.com/aojea/agents.net/pkg/params"
@@ -61,5 +64,51 @@ func TestWriteHostTunResolvConf(t *testing.T) {
 	got3, _ := os.ReadFile(p3)
 	if want := "nameserver 198.19.255.253\n"; string(got3) != want {
 		t.Fatalf("DoH preserveSearchDomains=false resolv.conf = %q, want %q", got3, want)
+	}
+}
+
+func TestWriteHostTunResolvConfNoFollowAndSkipRewrite(t *testing.T) {
+	// 1. Rewriting identical content must skip writing (preserve mtime).
+	dir := t.TempDir()
+	p, err := writeHostTunResolvConf(dir, "agents", params.Defaults())
+	if err != nil {
+		t.Fatalf("first writeHostTunResolvConf: %v", err)
+	}
+	past := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(p, past, past); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	if _, err := writeHostTunResolvConf(dir, "agents", params.Defaults()); err != nil {
+		t.Fatalf("second writeHostTunResolvConf: %v", err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("identical writeHostTunResolvConf modified mtime from %v to %v", past, info.ModTime())
+	}
+
+	// 2. Symlink at resolv.conf must be rejected via O_NOFOLLOW without modifying target.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	symDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "host-file")
+	if err := os.WriteFile(target, []byte("original-secret\n"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(symDir, "resolv.conf")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if _, err := writeHostTunResolvConf(symDir, "agents", params.Defaults()); err == nil {
+		t.Fatal("expected writeHostTunResolvConf to reject symlink via O_NOFOLLOW")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(got) != "original-secret\n" {
+		t.Fatalf("symlink target was modified: %q", string(got))
 	}
 }

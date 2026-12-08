@@ -120,8 +120,13 @@ type testNet struct {
 
 func newTestNet(t *testing.T) *testNet {
 	t.Helper()
+	return newTestNetWithLiteralIPs(t, false)
+}
+
+func newTestNetWithLiteralIPs(t *testing.T, allowLiteralIPs bool) *testNet {
+	t.Helper()
 	dialer := &recordingDialer{}
-	n := newTestNetWithDialer(t, dialer)
+	n := newTestNetWithDialerAndLiteralIPs(t, dialer, allowLiteralIPs)
 	n.dialer = dialer
 	return n
 }
@@ -130,17 +135,23 @@ func newTestNet(t *testing.T) *testNet {
 // channel endpoints, with any Dialer behind the engine.
 func newTestNetWithDialer(t *testing.T, dialer Dialer) *testNet {
 	t.Helper()
+	return newTestNetWithDialerAndLiteralIPs(t, dialer, false)
+}
+
+func newTestNetWithDialerAndLiteralIPs(t *testing.T, dialer Dialer, allowLiteralIPs bool) *testNet {
+	t.Helper()
 	engEP := channel.New(512, 1500, "")
 	guestEP := channel.New(512, 1500, "")
 
 	dns := NewVirtualDNS()
 	eng, err := New(Config{
-		Device:         engEP,
-		Dialer:         dialer,
-		DNS:            dns,
-		EnableUDP:      true,
-		DialTimeout:    5 * time.Second,
-		UDPIdleTimeout: 2 * time.Second,
+		Device:          engEP,
+		Dialer:          dialer,
+		DNS:             dns,
+		EnableUDP:       true,
+		DialTimeout:     5 * time.Second,
+		UDPIdleTimeout:  2 * time.Second,
+		AllowLiteralIPs: allowLiteralIPs,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +230,7 @@ func TestEngineIPLiteralUsesBoundary(t *testing.T) {
 		{"203.0.113.10", true},
 	} {
 		t.Run(fmt.Sprintf("%s/refuse=%v", test.address, test.refuse), func(t *testing.T) {
-			network := newTestNet(t)
+			network := newTestNetWithLiteralIPs(t, true)
 			network.dialer.refuse = test.refuse
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -254,7 +265,7 @@ func TestEngineIPLiteralUsesBoundary(t *testing.T) {
 }
 
 func TestEngineUDPIPLiteralUsesBoundary(t *testing.T) {
-	network := newTestNet(t)
+	network := newTestNetWithLiteralIPs(t, true)
 	destination := fullAddr(netip.MustParseAddr("203.0.113.10"), 3478)
 	conn, err := gonet.DialUDP(network.guest, nil, &destination, ipv4.ProtocolNumber)
 	if err != nil {
@@ -340,7 +351,7 @@ func TestEngineCloseCancelsBoundaryHandshake(t *testing.T) {
 		io.Copy(io.Discard, reader)
 		close(finished)
 	})
-	network := newTestNetWithDialer(t, boundary)
+	network := newTestNetWithDialerAndLiteralIPs(t, boundary, true)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	dialDone := make(chan error, 1)
@@ -481,4 +492,135 @@ func TestForwarderUDPRelayBoundaryClose(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("boundary close did not stop the guest UDP read")
 	}
+}
+
+func TestEngineDefaultDeniesLiteralIPsAndDirectDNS(t *testing.T) {
+	n := newTestNet(t) // default AllowLiteralIPs: false
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Default AllowLiteralIPs=false blocks ClusterIP, cloud metadata, and external DNS locally.
+	for _, target := range []string{"10.96.0.1:443", "169.254.169.254:80", "8.8.8.8:53"} {
+		ap := netip.MustParseAddrPort(target)
+		if _, err := n.eng.forwarder.DialTCP(ctx, ap); !errors.Is(err, ErrLiteralIPDenied) {
+			t.Fatalf("Forwarder.DialTCP(%s) = %v, want ErrLiteralIPDenied", target, err)
+		}
+		conn, err := gonet.DialContextTCP(ctx, n.guest, fullAddr(ap.Addr(), ap.Port()), ipv4.ProtocolNumber)
+		if err == nil {
+			conn.Close()
+			t.Fatalf("guest TCP dial to literal %s unexpectedly succeeded", target)
+		}
+	}
+	if _, err := n.eng.forwarder.DialUDP(ctx, netip.MustParseAddrPort("10.96.0.1:443")); !errors.Is(err, ErrLiteralIPDenied) {
+		t.Fatalf("Forwarder.DialUDP(10.96.0.1:443) = %v, want ErrLiteralIPDenied", err)
+	}
+
+	// 2. Direct TCP/53, TCP/853, and UDP/853 are blocked locally even for resolved synthetic names.
+	synIP, err := n.dns.Resolve4("dns.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, port := range []uint16{53, 853} {
+		if _, err := n.eng.forwarder.DialTCP(ctx, netip.AddrPortFrom(synIP, port)); !errors.Is(err, ErrDirectDNSDenied) {
+			t.Fatalf("Forwarder.DialTCP(synthetic:%d) = %v, want ErrDirectDNSDenied", port, err)
+		}
+		conn, err := gonet.DialContextTCP(ctx, n.guest, fullAddr(synIP, port), ipv4.ProtocolNumber)
+		if err == nil {
+			conn.Close()
+			t.Fatalf("guest TCP/%d to synthetic IP unexpectedly succeeded", port)
+		}
+	}
+	if _, err := n.eng.forwarder.DialUDP(ctx, netip.AddrPortFrom(synIP, 853)); !errors.Is(err, ErrDirectDNSDenied) {
+		t.Fatalf("Forwarder.DialUDP(synthetic:853) = %v, want ErrDirectDNSDenied", err)
+	}
+	udp853 := fullAddr(synIP, 853)
+	udpConn, err := gonet.DialUDP(n.guest, nil, &udp853, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpConn.Close()
+	udpConn.SetDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := udpConn.Write([]byte("doq-probe")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 32)
+	if _, err := udpConn.Read(buf); err == nil {
+		t.Fatal("guest UDP/853 unexpectedly reached boundary")
+	}
+
+	// 3. Even with AllowLiteralIPs=true, direct TCP/53 and TCP/UDP 853 remain denied locally.
+	fwdAllow := &Forwarder{Dialer: n.dialer, DNS: n.dns, AllowLiteralIPs: true}
+	for _, ap := range []netip.AddrPort{
+		netip.MustParseAddrPort("8.8.8.8:53"),
+		netip.MustParseAddrPort("8.8.8.8:853"),
+	} {
+		if _, err := fwdAllow.DialTCP(ctx, ap); !errors.Is(err, ErrDirectDNSDenied) {
+			t.Fatalf("AllowLiteralIPs Forwarder.DialTCP(%s) = %v, want ErrDirectDNSDenied", ap, err)
+		}
+		if _, err := fwdAllow.DialUDP(ctx, ap); !errors.Is(err, ErrDirectDNSDenied) {
+			t.Fatalf("AllowLiteralIPs Forwarder.DialUDP(%s) = %v, want ErrDirectDNSDenied", ap, err)
+		}
+	}
+
+	n.dialer.mu.Lock()
+	defer n.dialer.mu.Unlock()
+	if len(n.dialer.dials) != 0 {
+		t.Fatalf("blocked literal IP / direct DNS dials reached PEP: %v", n.dialer.dials)
+	}
+}
+
+type blockingDNSHandler struct {
+	gotDeadline chan bool
+	canceled    chan error
+}
+
+func (h *blockingDNSHandler) HandleQueryContext(ctx context.Context, _ []byte) ([]byte, error) {
+	_, hasDeadline := ctx.Deadline()
+	h.gotDeadline <- hasDeadline
+	<-ctx.Done()
+	h.canceled <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+func TestForwarderServeDNSAppliesDialTimeout(t *testing.T) {
+	handler := &blockingDNSHandler{
+		gotDeadline: make(chan bool, 1),
+		canceled:    make(chan error, 1),
+	}
+	f := &Forwarder{
+		DNSHandler:  handler,
+		DialTimeout: 50 * time.Millisecond,
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.ServeDNS(ctx, server)
+	}()
+
+	if _, err := client.Write(buildQuery(t, "slow.example.", dnsmessage.TypeA)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case hasDeadline := <-handler.gotDeadline:
+		if !hasDeadline {
+			t.Fatal("ServeDNS did not attach a deadline via dialContext")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("handler never invoked")
+	}
+	select {
+	case err := <-handler.canceled:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("handler ctx err = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ServeDNS did not time out blocked HandleQueryContext")
+	}
+	cancel()
+	<-done
 }

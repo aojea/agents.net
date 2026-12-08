@@ -47,6 +47,10 @@ type Config struct {
 	UDPIdleTimeout time.Duration
 	// DialTimeout bounds one boundary dial (default 15s).
 	DialTimeout time.Duration
+	// AllowLiteralIPs permits forwarding connections to non-synthetic literal
+	// IP destinations. False by default so guests must resolve names via DNS
+	// and literal-IP traffic fails closed locally without dialing the PEP.
+	AllowLiteralIPs bool
 }
 
 // Engine terminates guest TCP/IP and tunnels each flow to the boundary,
@@ -88,11 +92,12 @@ func New(cfg Config) (*Engine, error) {
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
 	e := &Engine{cfg: cfg, stack: s, forwarder: &Forwarder{
-		Dialer:         cfg.Dialer,
-		DNS:            cfg.DNS,
-		DNSHandler:     cfg.DNSHandler,
-		DialTimeout:    cfg.DialTimeout,
-		UDPIdleTimeout: cfg.UDPIdleTimeout,
+		Dialer:          cfg.Dialer,
+		DNS:             cfg.DNS,
+		DNSHandler:      cfg.DNSHandler,
+		DialTimeout:     cfg.DialTimeout,
+		UDPIdleTimeout:  cfg.UDPIdleTimeout,
+		AllowLiteralIPs: cfg.AllowLiteralIPs,
 	}}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.sessions = make(chan struct{}, cfg.MaxConnections)
@@ -212,6 +217,10 @@ func toNetip(a tcpip.Address) (netip.Addr, bool) {
 
 func (e *Engine) handleTCP(r *tcp.ForwarderRequest) {
 	id := r.ID()
+	if isBlockedDNSPort(id.LocalPort) {
+		r.Complete(true)
+		return
+	}
 	dst, ok := toNetip(id.LocalAddress)
 	if !ok {
 		r.Complete(true)
@@ -264,7 +273,7 @@ func (e *Engine) handleUDP(r *udp.ForwarderRequest) bool {
 	}
 	// Unhandled requests get an ICMP port unreachable from the stack:
 	// refusals surface to the guest immediately instead of timing out.
-	if !e.cfg.EnableUDP {
+	if !e.cfg.EnableUDP || id.LocalPort == 853 {
 		e.release()
 		return false
 	}

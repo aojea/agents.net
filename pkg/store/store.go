@@ -19,9 +19,8 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"sync"
 	"time"
 
@@ -30,6 +29,10 @@ import (
 	"github.com/aojea/agents.net/pkg/catrust"
 	"github.com/aojea/agents.net/pkg/params"
 )
+
+// ErrClaimConflict is returned by Upsert when a PodUID is already bound to a
+// different non-empty DRA ResourceClaim UID.
+var ErrClaimConflict = errors.New("pod already bound to a different claim UID")
 
 // SocketPaths holds the per-Pod host directories and Unix socket paths created
 // during DRA PrepareResourceClaims and bind-mounted by NRI CreateContainer.
@@ -42,23 +45,24 @@ type SocketPaths struct {
 
 // PodConfig holds the checkpointed plumbing state for one sandbox Pod on this node.
 type PodConfig struct {
-	PodUID          types.UID                  `json:"podUID"`
-	PodName         string                     `json:"podName,omitempty"`
-	PodNamespace    string                     `json:"podNamespace,omitempty"`
-	ServiceAccount  string                     `json:"serviceAccount,omitempty"`
-	ClaimUID        types.UID                  `json:"claimUID"`
-	ClaimNamespace  string                     `json:"claimNamespace"`
-	ClaimName       string                     `json:"claimName"`
-	DeviceName      string                     `json:"deviceName"`
-	PoolName        string                     `json:"poolName"`
-	ShareID         string                     `json:"shareID,omitempty"`
-	SandboxID       string                     `json:"sandboxID,omitempty"`
-	NetNS           string                     `json:"netNS,omitempty"`
-	GuestIP         string                     `json:"guestIP,omitempty"`
-	Parameters      params.NetworkParameters   `json:"parameters"`
-	SocketPaths     SocketPaths                `json:"socketPaths"`
-	CABundle        catrust.MaterializedBundle `json:"caBundle,omitzero"`
-	LastNRIActivity time.Time                  `json:"lastNRIActivity,omitzero"`
+	PodUID            types.UID                  `json:"podUID"`
+	PodName           string                     `json:"podName,omitempty"`
+	PodNamespace      string                     `json:"podNamespace,omitempty"`
+	ServiceAccount    string                     `json:"serviceAccount,omitempty"`
+	ClaimUID          types.UID                  `json:"claimUID"`
+	ClaimNamespace    string                     `json:"claimNamespace"`
+	ClaimName         string                     `json:"claimName"`
+	DeviceName        string                     `json:"deviceName"`
+	PoolName          string                     `json:"poolName"`
+	ShareID           string                     `json:"shareID,omitempty"`
+	SandboxID         string                     `json:"sandboxID,omitempty"`
+	ConfinedSandboxID string                     `json:"confinedSandboxID,omitempty"`
+	NetNS             string                     `json:"netNS,omitempty"`
+	GuestIP           string                     `json:"guestIP,omitempty"`
+	Parameters        params.NetworkParameters   `json:"parameters"`
+	SocketPaths       SocketPaths                `json:"socketPaths"`
+	CABundle          catrust.MaterializedBundle `json:"caBundle,omitzero"`
+	LastNRIActivity   time.Time                  `json:"lastNRIActivity,omitzero"`
 }
 
 // Backend abstracts persistent checkpoint storage (BoltDB on tmpfs in production, nil in memory-only tests).
@@ -116,6 +120,9 @@ func (s *PodConfigStore) Upsert(cfg PodConfig) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if prev, ok := s.byPod[cloned.PodUID]; ok && prev.ClaimUID != "" && cloned.ClaimUID != "" && prev.ClaimUID != cloned.ClaimUID {
+		return fmt.Errorf("%w: pod %s already bound to claim %s, rejecting claim %s", ErrClaimConflict, cloned.PodUID, prev.ClaimUID, cloned.ClaimUID)
+	}
 	if s.backend != nil {
 		data, err := json.Marshal(cloned)
 		if err != nil {
@@ -194,9 +201,29 @@ func (s *PodConfigStore) UpdateSandbox(podUID types.UID, sandboxID, netNS string
 	}
 	cfg.SandboxID = sandboxID
 	cfg.NetNS = netNS
+	if sandboxID == "" || (cfg.ConfinedSandboxID != "" && cfg.ConfinedSandboxID != sandboxID) {
+		cfg.ConfinedSandboxID = ""
+	}
 	if !now.IsZero() {
 		cfg.LastNRIActivity = now
 	}
+	if err := s.persistLocked(podUID, cfg); err != nil {
+		return err
+	}
+	s.byPod[podUID] = cfg
+	return nil
+}
+
+// UpdateConfinedSandbox records the CRI PodSandbox ID whose network namespace
+// confinement succeeded (or clears it when sandboxID is empty).
+func (s *PodConfigStore) UpdateConfinedSandbox(podUID types.UID, sandboxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg, ok := s.byPod[podUID]
+	if !ok {
+		return nil
+	}
+	cfg.ConfinedSandboxID = sandboxID
 	if err := s.persistLocked(podUID, cfg); err != nil {
 		return err
 	}
@@ -317,24 +344,8 @@ func (s *PodConfigStore) Close() error {
 
 func clonePodConfig(cfg PodConfig) PodConfig {
 	out := cfg
-	if cfg.Parameters.PolicyEnforcementPoint != nil {
-		out.Parameters.PolicyEnforcementPoint = cfg.Parameters.PolicyEnforcementPoint.DeepCopy()
-	}
-	if cfg.Parameters.CATrust != nil {
-		out.Parameters.CATrust = cfg.Parameters.CATrust.DeepCopy()
-	}
-	if cfg.Parameters.DNS != nil {
-		out.Parameters.DNS = cfg.Parameters.DNS.DeepCopy()
-	}
-	out.Parameters.IngressPorts = slices.Clone(cfg.Parameters.IngressPorts)
-	if cfg.Parameters.MaxConnections != nil {
-		out.Parameters.MaxConnections = new(*cfg.Parameters.MaxConnections)
-	}
-	if cfg.Parameters.IdleTimeoutSeconds != nil {
-		out.Parameters.IdleTimeoutSeconds = new(*cfg.Parameters.IdleTimeoutSeconds)
-	}
-	if cfg.Parameters.Custom != nil {
-		out.Parameters.Custom = maps.Clone(cfg.Parameters.Custom)
+	if dp := cfg.Parameters.DeepCopy(); dp != nil {
+		out.Parameters = *dp
 	}
 	return out
 }

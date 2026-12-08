@@ -133,7 +133,7 @@ spec:
             - --socket-root=/run/dra-agents-net/pods
             - --checkpoint-path=/run/dra-agents-net/state.db
             - --kubelet-root-dir=/var/lib/kubelet
-            - --metrics-addr=:9102
+            - --metrics-addr=127.0.0.1:9102
             - --host-tun-socket=/run/hosttun/worker.sock
             # To enable the node ingress bridge (mandatory mTLS), mount server cert/key
             # and client CA and pass:
@@ -163,12 +163,14 @@ spec:
               memory: 512Mi
           startupProbe:
             httpGet:
+              host: 127.0.0.1
               path: /healthz
               port: metrics
             failureThreshold: 20
             periodSeconds: 5
           readinessProbe:
             httpGet:
+              host: 127.0.0.1
               path: /healthz
               port: metrics
             periodSeconds: 5

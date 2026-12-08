@@ -26,13 +26,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -47,22 +52,40 @@ import (
 
 func main() {
 	var (
-		kubeconfig       string
-		listenAddr       string
-		driverName       string
-		bridgeCA         string
-		bridgeClientCert string
-		bridgeClientKey  string
+		kubeconfig        string
+		listenAddr        string
+		driverName        string
+		namespace         string
+		routingModeRaw    string
+		bridgeCA          string
+		bridgeClientCert  string
+		bridgeClientKey   string
+		bridgeServerName  string
+		allowedBridgePort int
+		validateNodeIPs   bool
 	)
 
 	klog.InitFlags(nil)
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "Path to kubeconfig (defaults to in-cluster config)")
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "HTTP listen address for inbound ingress requests and /healthz")
 	flag.StringVar(&driverName, "driver-name", apis.DriverName, "DRA driver name to read from ResourceClaim.status.devices")
+	flag.StringVar(&namespace, "namespace", "", "Optional namespace to scope the ResourceClaim informer (empty watches all namespaces)")
+	flag.StringVar(&routingModeRaw, "routing-mode", string(gateway.RoutingModePath), "Inbound routing mode: path, headers, or both")
 	flag.StringVar(&bridgeCA, "bridge-ca", "", "PEM CA certificate path for verifying node ingress bridge TLS (required)")
 	flag.StringVar(&bridgeClientCert, "bridge-client-cert", "", "PEM client certificate path for mandatory mTLS to node ingress bridges (required)")
 	flag.StringVar(&bridgeClientKey, "bridge-client-key", "", "PEM client private key path for mandatory mTLS to node ingress bridges (required)")
+	flag.StringVar(&bridgeServerName, "bridge-server-name", "", "Optional pinned TLS ServerName for verifying node ingress bridge certificates (overrides ResourceClaim status)")
+	flag.IntVar(&allowedBridgePort, "allowed-bridge-port", 0, "Optional exact TCP port required on node ingress bridge endpoints (e.g. 15080; 0 allows any valid port)")
+	flag.BoolVar(&validateNodeIPs, "validate-node-ips", false, "Watch cluster Nodes and require ingress bridge endpoint hosts to be registered Node IPs (requires nodes get/list/watch RBAC)")
 	flag.Parse()
+
+	routingMode, err := gateway.ParseRoutingMode(routingModeRaw)
+	if err != nil {
+		klog.Fatalf("invalid --routing-mode: %v", err)
+	}
+	if allowedBridgePort < 0 || allowedBridgePort > 65535 {
+		klog.Fatalf("invalid --allowed-bridge-port %d (must be 0..65535)", allowedBridgePort)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -76,42 +99,50 @@ func main() {
 		klog.Fatalf("create kubernetes client: %v", err)
 	}
 
-	tlsCfg, err := buildBridgeMTLSConfig(bridgeCA, bridgeClientCert, bridgeClientKey)
+	tlsCfg, err := buildBridgeMTLSConfig(bridgeCA, bridgeClientCert, bridgeClientKey, bridgeServerName)
 	if err != nil {
 		klog.Fatalf("configure mandatory bridge mTLS: %v", err)
 	}
 
 	reg := gateway.NewRegistry(driverName)
-	factory := informers.NewSharedInformerFactory(kubeClient, 30*time.Second)
-	claimInf := factory.Resource().V1().ResourceClaims().Informer()
-	_, _ = claimInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			if claim, ok := obj.(*resourceapi.ResourceClaim); ok {
-				reg.SyncClaim(claim)
-			}
-		},
-		UpdateFunc: func(_, newObj any) {
-			if claim, ok := newObj.(*resourceapi.ResourceClaim); ok {
-				reg.SyncClaim(claim)
-			}
-		},
-		DeleteFunc: func(obj any) {
-			if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-				obj = tomb.Obj
-			}
-			if claim, ok := obj.(*resourceapi.ResourceClaim); ok {
-				reg.DeleteClaim(claim.Namespace, claim.Name)
-			}
-		},
-	})
-	factory.Start(ctx.Done())
-	if !cache.WaitForCacheSync(ctx.Done(), claimInf.HasSynced) {
-		klog.Fatalf("failed to sync ResourceClaim informer cache")
+	claimFactory := newClaimInformerFactory(kubeClient, namespace)
+	claimInf := claimFactory.Resource().V1().ResourceClaims().Informer()
+	if err := attachClaimHandlers(claimInf, reg, namespace); err != nil {
+		klog.Fatalf("register ResourceClaim informer handler: %v", err)
+	}
+	syncFns := []cache.InformerSynced{claimInf.HasSynced}
+
+	var nodeTracker *nodeIPTracker
+	var nodeFactory informers.SharedInformerFactory
+	if validateNodeIPs {
+		nodeTracker = newNodeIPTracker()
+		nodeFactory = informers.NewSharedInformerFactory(kubeClient, 30*time.Second)
+		nodeInf := nodeFactory.Core().V1().Nodes().Informer()
+		if err := attachNodeHandlers(nodeInf, nodeTracker); err != nil {
+			klog.Fatalf("register Node informer handler: %v", err)
+		}
+		syncFns = append(syncFns, nodeInf.HasSynced)
+	}
+
+	validateEndpoint, err := buildEndpointValidator(allowedBridgePort, nodeTracker)
+	if err != nil {
+		klog.Fatalf("configure bridge endpoint validator: %v", err)
+	}
+
+	claimFactory.Start(ctx.Done())
+	if nodeFactory != nil {
+		nodeFactory.Start(ctx.Done())
+	}
+	if !cache.WaitForCacheSync(ctx.Done(), syncFns...) {
+		klog.Fatalf("failed to sync Kubernetes informer caches")
 	}
 
 	handler, err := gateway.NewHandler(gateway.Config{
-		Registry:  reg,
-		TLSConfig: tlsCfg,
+		Registry:         reg,
+		TLSConfig:        tlsCfg,
+		RoutingMode:      routingMode,
+		BridgeServerName: bridgeServerName,
+		ValidateEndpoint: validateEndpoint,
 	})
 	if err != nil {
 		klog.Fatalf("create gateway handler: %v", err)
@@ -126,7 +157,14 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		klog.InfoS("kube-inbound listening", "addr", listenAddr, "driver", driverName)
+		klog.InfoS("kube-inbound listening",
+			"addr", listenAddr,
+			"driver", driverName,
+			"namespace", namespace,
+			"routingMode", routingMode,
+			"bridgeServerName", bridgeServerName,
+			"allowedBridgePort", allowedBridgePort,
+			"validateNodeIPs", validateNodeIPs)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -143,6 +181,178 @@ func main() {
 			klog.Fatalf("gateway server failed: %v", err)
 		}
 	}
+}
+
+func newClaimInformerFactory(kubeClient kubernetes.Interface, namespace string) informers.SharedInformerFactory {
+	if namespace != "" {
+		return informers.NewSharedInformerFactoryWithOptions(kubeClient, 30*time.Second, informers.WithNamespace(namespace))
+	}
+	return informers.NewSharedInformerFactory(kubeClient, 30*time.Second)
+}
+
+func attachClaimHandlers(inf cache.SharedIndexInformer, reg *gateway.Registry, namespace string) error {
+	_, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if claim, ok := obj.(*resourceapi.ResourceClaim); ok {
+				if namespace != "" && claim.Namespace != namespace {
+					return
+				}
+				reg.SyncClaim(claim)
+			}
+		},
+		UpdateFunc: func(_, newObj any) {
+			if claim, ok := newObj.(*resourceapi.ResourceClaim); ok {
+				if namespace != "" && claim.Namespace != namespace {
+					return
+				}
+				reg.SyncClaim(claim)
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = tomb.Obj
+			}
+			if claim, ok := obj.(*resourceapi.ResourceClaim); ok {
+				if namespace != "" && claim.Namespace != namespace {
+					return
+				}
+				reg.DeleteClaim(claim.Namespace, claim.Name)
+			}
+		},
+	})
+	return err
+}
+
+// nodeIPTracker maintains the live set of cluster Node InternalIP and ExternalIP
+// addresses used to restrict ingress bridge dialing against SSRF.
+type nodeIPTracker struct {
+	mu      sync.RWMutex
+	byNode  map[string]map[netip.Addr]struct{}
+	ipCount map[netip.Addr]int
+}
+
+func newNodeIPTracker() *nodeIPTracker {
+	return &nodeIPTracker{
+		byNode:  make(map[string]map[netip.Addr]struct{}),
+		ipCount: make(map[netip.Addr]int),
+	}
+}
+
+func (t *nodeIPTracker) SyncNode(node *corev1.Node) {
+	if node == nil || node.Name == "" {
+		return
+	}
+	addrs := make(map[netip.Addr]struct{})
+	for _, a := range node.Status.Addresses {
+		if a.Type != corev1.NodeInternalIP && a.Type != corev1.NodeExternalIP {
+			continue
+		}
+		ip, err := netip.ParseAddr(strings.TrimSpace(a.Address))
+		if err != nil || ip.Zone() != "" {
+			continue
+		}
+		addrs[ip.Unmap()] = struct{}{}
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.deleteLocked(node.Name)
+	if len(addrs) == 0 {
+		return
+	}
+	t.byNode[node.Name] = addrs
+	for ip := range addrs {
+		t.ipCount[ip]++
+	}
+}
+
+func (t *nodeIPTracker) DeleteNode(name string) {
+	if name == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.deleteLocked(name)
+}
+
+func (t *nodeIPTracker) deleteLocked(name string) {
+	prev, ok := t.byNode[name]
+	if !ok {
+		return
+	}
+	delete(t.byNode, name)
+	for ip := range prev {
+		if t.ipCount[ip] <= 1 {
+			delete(t.ipCount, ip)
+		} else {
+			t.ipCount[ip]--
+		}
+	}
+}
+
+func (t *nodeIPTracker) HasIP(ip netip.Addr) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.ipCount[ip.Unmap()] > 0
+}
+
+func attachNodeHandlers(inf cache.SharedIndexInformer, tracker *nodeIPTracker) error {
+	_, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if node, ok := obj.(*corev1.Node); ok {
+				tracker.SyncNode(node)
+			}
+		},
+		UpdateFunc: func(_, newObj any) {
+			if node, ok := newObj.(*corev1.Node); ok {
+				tracker.SyncNode(node)
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = tomb.Obj
+			}
+			if node, ok := obj.(*corev1.Node); ok {
+				tracker.DeleteNode(node.Name)
+			}
+		},
+	})
+	return err
+}
+
+func buildEndpointValidator(allowedPort int, tracker *nodeIPTracker) (func(string) error, error) {
+	if allowedPort < 0 || allowedPort > 65535 {
+		return nil, fmt.Errorf("invalid allowed bridge port %d (must be 0..65535)", allowedPort)
+	}
+	if allowedPort == 0 && tracker == nil {
+		return nil, nil
+	}
+	return func(endpoint string) error {
+		host, portStr, err := net.SplitHostPort(endpoint)
+		if err != nil {
+			return fmt.Errorf("invalid bridge endpoint %q: %w", endpoint, err)
+		}
+		if len(portStr) == 0 || portStr[0] == '0' {
+			return fmt.Errorf("invalid bridge endpoint port %q", portStr)
+		}
+		port, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("invalid bridge endpoint port %q", portStr)
+		}
+		if allowedPort > 0 && int(port) != allowedPort {
+			return fmt.Errorf("bridge endpoint port %d does not match allowed port %d", port, allowedPort)
+		}
+		if tracker != nil {
+			ip, err := netip.ParseAddr(host)
+			if err != nil || ip.Zone() != "" {
+				return fmt.Errorf("bridge endpoint host %q must be a literal cluster Node IP", host)
+			}
+			if !tracker.HasIP(ip) {
+				return fmt.Errorf("bridge endpoint IP %s is not a registered cluster Node address", ip)
+			}
+		}
+		return nil
+	}, nil
 }
 
 func loadRestConfig(kubeconfig string) (*rest.Config, error) {
@@ -171,9 +381,10 @@ func statTLSFile(path string) (tlsFileStamp, error) {
 }
 
 type rotatingBridgeTLS struct {
-	caFile   string
-	certFile string
-	keyFile  string
+	caFile     string
+	certFile   string
+	keyFile    string
+	serverName string
 
 	mu        sync.Mutex
 	cert      *tls.Certificate
@@ -242,8 +453,12 @@ func (r *rotatingBridgeTLS) verifyServerConnection(cs tls.ConnectionState) error
 	for _, cert := range cs.PeerCertificates[1:] {
 		intermediates.AddCert(cert)
 	}
+	dnsName := r.serverName
+	if dnsName == "" {
+		dnsName = cs.ServerName
+	}
 	opts := x509.VerifyOptions{
-		DNSName:       cs.ServerName,
+		DNSName:       dnsName,
 		Roots:         pool,
 		Intermediates: intermediates,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -254,14 +469,15 @@ func (r *rotatingBridgeTLS) verifyServerConnection(cs tls.ConnectionState) error
 	return nil
 }
 
-func buildBridgeMTLSConfig(caPath, certPath, keyPath string) (*tls.Config, error) {
+func buildBridgeMTLSConfig(caPath, certPath, keyPath, serverName string) (*tls.Config, error) {
 	if caPath == "" || certPath == "" || keyPath == "" {
 		return nil, errors.New("--bridge-ca, --bridge-client-cert, and --bridge-client-key are all required (mTLS is mandatory)")
 	}
 	loader := &rotatingBridgeTLS{
-		caFile:   caPath,
-		certFile: certPath,
-		keyFile:  keyPath,
+		caFile:     caPath,
+		certFile:   certPath,
+		keyFile:    keyPath,
+		serverName: serverName,
 	}
 	// Validate initial files eagerly at startup so broken paths fail fast.
 	if _, err := loader.loadCAPool(); err != nil {
@@ -272,6 +488,7 @@ func buildBridgeMTLSConfig(caPath, certPath, keyPath string) (*tls.Config, error
 	}
 	return &tls.Config{
 		MinVersion:           tls.VersionTLS12,
+		ServerName:           serverName,
 		InsecureSkipVerify:   true, // Verified in VerifyConnection against hot-reloaded CA pool.
 		GetClientCertificate: loader.getClientCertificate,
 		VerifyConnection:     loader.verifyServerConnection,

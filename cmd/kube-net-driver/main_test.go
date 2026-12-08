@@ -36,8 +36,20 @@ func TestBuildIngressMTLSConfigAndClientSANVerification(t *testing.T) {
 	if _, err := buildIngressMTLSConfig("", "", "", nil); err == nil {
 		t.Fatal("expected error when ingress mTLS flags are empty")
 	}
-	if _, err := buildIngressMTLSConfig("cert", "key", "", nil); err == nil {
+	if _, err := buildIngressMTLSConfig("cert", "key", "", []string{"kube-inbound"}); err == nil {
 		t.Fatal("expected error when --ingress-client-ca is missing")
+	}
+	if _, err := validateIngressFlags(":15080", "cert", "key", "ca", ""); err == nil {
+		t.Fatal("expected error when --ingress-addr is set without --ingress-allowed-client-san")
+	}
+	if _, err := validateIngressFlags(":15080", "cert", "key", "ca", " , "); err == nil {
+		t.Fatal("expected error when --ingress-allowed-client-san contains only whitespace/commas")
+	}
+	if sans, err := validateIngressFlags("", "", "", "", ""); err != nil || len(sans) != 0 {
+		t.Fatalf("validateIngressFlags disabled = (%v, %v), want (nil, nil)", sans, err)
+	}
+	if sans, err := validateIngressFlags(":15080", "cert", "key", "ca", "kube-inbound, spiffe://cluster.local/ns/kube-system/sa/gw"); err != nil || len(sans) != 2 {
+		t.Fatalf("validateIngressFlags valid = (%v, %v), want 2 SANs", sans, err)
 	}
 
 	// Generate CA + server cert + authorized client + unauthorized client.
@@ -99,6 +111,16 @@ func TestBuildIngressMTLSConfigAndClientSANVerification(t *testing.T) {
 	_ = os.WriteFile(caFile, caPEM, 0o600)
 	_ = os.WriteFile(certFile, srvCertPEM, 0o600)
 	_ = os.WriteFile(keyFile, srvKeyPEM, 0o600)
+
+	if _, err := buildIngressMTLSConfig(certFile, keyFile, caFile, nil); err == nil {
+		t.Fatal("expected buildIngressMTLSConfig to fail closed when allowedClientSANs is empty")
+	}
+	if _, err := buildIngressMTLSConfig(certFile, keyFile, caFile, parseCSVList(" , ")); err == nil {
+		t.Fatal("expected buildIngressMTLSConfig to fail closed when allowedClientSANs parses empty")
+	}
+	if err := (&rotatingIngressTLS{}).verifyClientSAN(tls.ConnectionState{}); err == nil {
+		t.Fatal("expected verifyClientSAN to fail closed when allowedClientSANs is empty")
+	}
 
 	tlsCfg, err := buildIngressMTLSConfig(certFile, keyFile, caFile, []string{"spiffe://cluster.local/ns/kube-system/sa/gateway"})
 	if err != nil {

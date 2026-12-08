@@ -15,6 +15,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -65,8 +66,11 @@ func TestBoltStoreCheckpointAndReload(t *testing.T) {
 	if err := s1.Upsert(cfg); err != nil {
 		t.Fatalf("Upsert: %v", err)
 	}
-	if err := s1.UpdateNetNS(podUID, "/var/run/netns/cni-1", time.Now().UTC()); err != nil {
-		t.Fatalf("UpdateNetNS: %v", err)
+	if err := s1.UpdateSandbox(podUID, "sb-id-1", "/var/run/netns/cni-1", time.Now().UTC()); err != nil {
+		t.Fatalf("UpdateSandbox: %v", err)
+	}
+	if err := s1.UpdateConfinedSandbox(podUID, "sb-id-1"); err != nil {
+		t.Fatalf("UpdateConfinedSandbox: %v", err)
 	}
 	if err := s1.UpdateGuestIP(podUID, "10.244.0.8"); err != nil {
 		t.Fatalf("UpdateGuestIP: %v", err)
@@ -95,6 +99,22 @@ func TestBoltStoreCheckpointAndReload(t *testing.T) {
 	if got.ServiceAccount != "coding-sa" || got.ShareID != "11111111-1111-1111-1111-111111111111" || got.GuestIP != "10.244.0.8" {
 		t.Fatalf("identity/shareID/guestIP lost after reload: %+v", got)
 	}
+	if got.SandboxID != "sb-id-1" || got.ConfinedSandboxID != "sb-id-1" {
+		t.Fatalf("sandboxID/confinedSandboxID lost after reload: sandboxID=%q confinedSandboxID=%q", got.SandboxID, got.ConfinedSandboxID)
+	}
+	// Updating with the same sandbox ID preserves ConfinedSandboxID; changing or clearing it clears ConfinedSandboxID.
+	if err := s2.UpdateSandbox(podUID, "sb-id-1", "/var/run/netns/cni-1", time.Time{}); err != nil {
+		t.Fatalf("UpdateSandbox same id: %v", err)
+	}
+	if afterSame, _ := s2.Get(podUID); afterSame.ConfinedSandboxID != "sb-id-1" {
+		t.Fatalf("ConfinedSandboxID cleared on same sandbox ID: %+v", afterSame)
+	}
+	if err := s2.UpdateSandbox(podUID, "sb-id-2", "/var/run/netns/cni-2", time.Time{}); err != nil {
+		t.Fatalf("UpdateSandbox new id: %v", err)
+	}
+	if afterNew, _ := s2.Get(podUID); afterNew.ConfinedSandboxID != "" {
+		t.Fatalf("ConfinedSandboxID not cleared when sandbox ID changed: %+v", afterNew)
+	}
 	if got.Parameters.PolicyEnforcementPoint == nil || got.Parameters.PolicyEnforcementPoint.URL != "https://portal.sandbox-system.svc:8443" {
 		t.Fatalf("policyEnforcementPoint lost after reload: %+v", got.Parameters.PolicyEnforcementPoint)
 	}
@@ -110,5 +130,82 @@ func TestBoltStoreCheckpointAndReload(t *testing.T) {
 	}
 	if _, ok := s2.Get(podUID); ok {
 		t.Fatalf("expected pod deleted")
+	}
+}
+
+func TestUpsertRejectsConflictingClaimAndAllowsIdempotentRetry(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "conflict.db")
+	backend, err := OpenBolt(dbPath)
+	if err != nil {
+		t.Fatalf("OpenBolt: %v", err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	st, err := New(backend)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	const (
+		podUID = types.UID("pod-shared-uid")
+		claimA = types.UID("claim-a")
+		claimB = types.UID("claim-b")
+	)
+
+	if err := st.Upsert(PodConfig{
+		PodUID:            podUID,
+		ClaimUID:          claimA,
+		ClaimName:         "net-a",
+		SandboxID:         "sb-1",
+		ConfinedSandboxID: "sb-1",
+	}); err != nil {
+		t.Fatalf("initial Upsert: %v", err)
+	}
+
+	// Conflicting ClaimUID for the same PodUID must fail with ErrClaimConflict
+	// and leave both memory and BoltDB state untouched.
+	err = st.Upsert(PodConfig{
+		PodUID:    podUID,
+		ClaimUID:  claimB,
+		ClaimName: "net-b",
+	})
+	if !errors.Is(err, ErrClaimConflict) {
+		t.Fatalf("conflicting Upsert err = %v, want ErrClaimConflict", err)
+	}
+
+	got, ok := st.Get(podUID)
+	if !ok || got.ClaimUID != claimA || got.ClaimName != "net-a" || got.ConfinedSandboxID != "sb-1" {
+		t.Fatalf("pod config mutated after conflict: ok=%v got=%+v", ok, got)
+	}
+	if byA, ok := st.GetByClaimUID(claimA); !ok || byA.PodUID != podUID {
+		t.Fatalf("claimA index evicted after conflict: ok=%v got=%+v", ok, byA)
+	}
+	if _, ok := st.GetByClaimUID(claimB); ok {
+		t.Fatalf("claimB unexpectedly indexed after conflict")
+	}
+
+	// Idempotent retry for the same ClaimUID must succeed.
+	if err := st.Upsert(PodConfig{
+		PodUID:            podUID,
+		ClaimUID:          claimA,
+		ClaimName:         "net-a-updated",
+		SandboxID:         "sb-1",
+		ConfinedSandboxID: "sb-1",
+	}); err != nil {
+		t.Fatalf("idempotent retry Upsert failed: %v", err)
+	}
+	got, ok = st.Get(podUID)
+	if !ok || got.ClaimName != "net-a-updated" || got.ConfinedSandboxID != "sb-1" {
+		t.Fatalf("idempotent retry not reflected: ok=%v got=%+v", ok, got)
+	}
+
+	// Reload from BoltDB and verify conflict did not corrupt persisted checkpoint.
+	reloaded, err := New(backend)
+	if err != nil {
+		t.Fatalf("New reload: %v", err)
+	}
+	gotReloaded, ok := reloaded.Get(podUID)
+	if !ok || gotReloaded.ClaimUID != claimA || gotReloaded.ClaimName != "net-a-updated" || gotReloaded.ConfinedSandboxID != "sb-1" {
+		t.Fatalf("reloaded pod config = (ok=%v, %+v), want claimA/net-a-updated/sb-1", ok, gotReloaded)
 	}
 }

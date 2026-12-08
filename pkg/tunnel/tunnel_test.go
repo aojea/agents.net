@@ -435,6 +435,7 @@ func TestTunnelHTTP1ConnectUDPAndMTLS(t *testing.T) {
 			PodUID:    podUID,
 			NodeName:  "node-1",
 		},
+		AllowLiteralIPs: true,
 		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
 			URL: "https://" + ln.Addr().String(),
 			TLS: &apis.PEPTLS{
@@ -589,6 +590,7 @@ func TestTunnelExplicitHTTPProxyViaConnect(t *testing.T) {
 			PodName:   "http-sb",
 			PodUID:    podUID,
 		},
+		AllowLiteralIPs: true,
 		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
 			URL: "unix://" + upSock,
 		},
@@ -716,7 +718,8 @@ func TestTunnelHTTP2Multiplexing(t *testing.T) {
 
 	podUID := types.UID("pod-h2-mux")
 	paths, err := mgr.EnsureListener(ctx, podUID, ListenerConfig{
-		Identity: auth.WorkloadIdentity{Namespace: "agents", PodName: "h2-sb", PodUID: podUID},
+		Identity:        auth.WorkloadIdentity{Namespace: "agents", PodName: "h2-sb", PodUID: podUID},
+		AllowLiteralIPs: true,
 		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
 			URL: "https://" + baseLn.Addr().String(),
 			TLS: &apis.PEPTLS{
@@ -839,7 +842,8 @@ func TestTunnelHTTPSAutomaticALPNFallbackToHTTP1(t *testing.T) {
 
 	podUID := types.UID("pod-alpn-h1")
 	paths, err := mgr.EnsureListener(ctx, podUID, ListenerConfig{
-		Identity: auth.WorkloadIdentity{Namespace: "agents", PodName: "alpn-sb", PodUID: podUID},
+		Identity:        auth.WorkloadIdentity{Namespace: "agents", PodName: "alpn-sb", PodUID: podUID},
+		AllowLiteralIPs: true,
 		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
 			URL: "https://" + baseLn.Addr().String(),
 			TLS: &apis.PEPTLS{
@@ -1100,6 +1104,7 @@ func TestTunnelHTTP2ConnectUDP(t *testing.T) {
 			PodUID:    podUID,
 			SandboxID: "gen-udp-1",
 		},
+		AllowLiteralIPs: true,
 		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
 			URL: "https://" + baseLn.Addr().String(),
 			TLS: &apis.PEPTLS{
@@ -1220,7 +1225,8 @@ func TestTunnelSpecProtocolCompliance(t *testing.T) {
 		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
 			URL: "unix://" + upSock,
 		},
-		MaxConnections: 2,
+		MaxConnections:  2,
+		AllowLiteralIPs: true,
 	})
 	if err != nil {
 		t.Fatalf("EnsureListener: %v", err)
@@ -1424,4 +1430,340 @@ func TestServeConnAdmissionAndRevocation(t *testing.T) {
 	if !strings.HasPrefix(revResp, "HTTP/1.1 503 ") || !strings.Contains(revResp, "reason=listener-revoked") {
 		t.Fatalf("revoked response = %q, want 503 reason=listener-revoked", revResp)
 	}
+}
+
+func TestTunnelLiteralIPDeniedByDefault(t *testing.T) {
+	ctx := t.Context()
+
+	var upstreamDialed atomic.Int32
+	upSock := filepath.Join(t.TempDir(), "pep-litip.sock")
+	upLn, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatalf("listen upstream unix: %v", err)
+	}
+	defer func() { _ = upLn.Close() }()
+	go func() {
+		for {
+			c, err := upLn.Accept()
+			if err != nil {
+				return
+			}
+			upstreamDialed.Add(1)
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				br := bufio.NewReader(conn)
+				if _, err := http.ReadRequest(br); err != nil {
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				_, _ = io.Copy(conn, br)
+			}(c)
+		}
+	}()
+
+	mgr, err := NewManager(t.TempDir(), nil, WithAuditWriter(io.Discard), WithTimeouts(2*time.Second, 2*time.Second))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+
+	const podUID = types.UID("pod-no-lit-ip")
+	paths, err := mgr.EnsureListener(ctx, podUID, ListenerConfig{
+		Identity: auth.WorkloadIdentity{Namespace: "agents", PodName: "sb-no-ip", PodUID: podUID},
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL: "unix://" + upSock,
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnsureListener: %v", err)
+	}
+
+	// Literal IPv4/IPv6 targets across CONNECT, connect-udp, and explicit HTTP proxy must fail closed with 403 literal-ip-denied.
+	deniedReqs := []string{
+		"CONNECT 10.96.0.1:443 HTTP/1.1\r\nHost: 10.96.0.1:443\r\n\r\n",
+		"CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n",
+		"CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n\r\n",
+		"GET /.well-known/masque/udp/10.96.0.1/53/ HTTP/1.1\r\nHost: egress.local\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n",
+		"GET http://169.254.169.254/latest/meta-data HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n",
+	}
+	for _, raw := range deniedReqs {
+		resp := sendRawRequest(t, paths.EgressSocketPath, raw)
+		if !strings.HasPrefix(resp, "HTTP/1.1 403 ") || !strings.Contains(resp, "reason=literal-ip-denied") {
+			t.Fatalf("literal IP request %q got %q, want 403 reason=literal-ip-denied", raw, resp)
+		}
+	}
+
+	// Trailing-dot IPv4 and numeric/hex IPv4 aliases must also fail closed (400 malformed-authority).
+	aliasReqs := []string{
+		"CONNECT 169.254.169.254.:80 HTTP/1.1\r\nHost: 169.254.169.254.:80\r\n\r\n",
+		"CONNECT 2130706433:80 HTTP/1.1\r\nHost: 2130706433:80\r\n\r\n",
+		"CONNECT 0x7f000001:80 HTTP/1.1\r\nHost: 0x7f000001:80\r\n\r\n",
+		"CONNECT 0177.0.0.1:80 HTTP/1.1\r\nHost: 0177.0.0.1:80\r\n\r\n",
+	}
+	for _, raw := range aliasReqs {
+		resp := sendRawRequest(t, paths.EgressSocketPath, raw)
+		if !strings.HasPrefix(resp, "HTTP/1.1 400 ") {
+			t.Fatalf("numeric IP alias request %q got %q, want 400", raw, resp)
+		}
+	}
+
+	if got := upstreamDialed.Load(); got != 0 {
+		t.Fatalf("expected 0 upstream dials for denied literal IPs, got %d", got)
+	}
+
+	// Valid DNS hostname still succeeds.
+	c, err := net.DialTimeout("unix", paths.EgressSocketPath, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial egress.sock: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.WriteString(c, "CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\n\r\n")
+	br := bufio.NewReader(c)
+	status, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(status, "HTTP/1.1 200 ") {
+		t.Fatalf("hostname CONNECT got (%q, %v), want 200", status, err)
+	}
+}
+
+func TestTunnelIsSafeHeaderValueRejectsDELAndNonASCII(t *testing.T) {
+	if !isSafeHeaderValue("normal-value\twith tab 123!~") {
+		t.Fatal("expected visible ASCII + tab to be accepted")
+	}
+	for _, bad := range []string{
+		"del\x7fchar",
+		"obs\x80text",
+		"utf8-\xc3\xa9",
+		"high\xffbyte",
+		"nul\x00byte",
+		"cr\rchar",
+	} {
+		if isSafeHeaderValue(bad) {
+			t.Fatalf("isSafeHeaderValue(%q) = true, want false", bad)
+		}
+	}
+
+	ctx := t.Context()
+	mgr, err := NewManager(t.TempDir(), nil, WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+	paths, err := mgr.EnsureListener(ctx, "pod-hdr-ascii", ListenerConfig{})
+	if err != nil {
+		t.Fatalf("EnsureListener: %v", err)
+	}
+	for _, raw := range []string{
+		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nX-Bad: val\x7f\r\n\r\n",
+		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nX-Bad: val\x80\r\n\r\n",
+		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nX-Bad: caf\xc3\xa9\r\n\r\n",
+	} {
+		resp := sendRawRequest(t, paths.EgressSocketPath, raw)
+		if !strings.HasPrefix(resp, "HTTP/1.1 400 ") {
+			t.Fatalf("non-ASCII header request %q got %q, want 400", raw, resp)
+		}
+	}
+}
+
+func TestTunnelFilesystemSocketHardeningAndDisable(t *testing.T) {
+	ctx := t.Context()
+
+	// 1. When enabled, egressDir must be 0700, egress.sock must be 0600, and SO_PEERCRED rejects mismatched UID.
+	mgrEnabled, err := NewManager(t.TempDir(), nil, WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager enabled: %v", err)
+	}
+	defer mgrEnabled.Close()
+
+	paths, err := mgrEnabled.EnsureListener(ctx, "pod-fs-perms", ListenerConfig{})
+	if err != nil {
+		t.Fatalf("EnsureListener enabled: %v", err)
+	}
+	dirInfo, err := os.Stat(paths.EgressDir)
+	if err != nil {
+		t.Fatalf("stat egressDir: %v", err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("egressDir mode = %#o, want 0700", got)
+	}
+	sockInfo, err := os.Stat(paths.EgressSocketPath)
+	if err != nil {
+		t.Fatalf("stat egress.sock: %v", err)
+	}
+	if got := sockInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("egress.sock mode = %#o, want 0600", got)
+	}
+
+	// Simulate SO_PEERCRED UID mismatch: acceptLoop must close the connection immediately without serving it.
+	mgrEnabled.expectedPeerUID.Store(uint32(os.Geteuid()) + 1)
+	c, err := net.DialTimeout("unix", paths.EgressSocketPath, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial egress.sock: %v", err)
+	}
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	rawResp, _ := io.ReadAll(c)
+	_ = c.Close()
+	if len(rawResp) != 0 {
+		t.Fatalf("expected peer UID mismatch connection to be dropped with empty response, got %q", string(rawResp))
+	}
+
+	// 2. When DisableFilesystemSocket is set on Manager or ListenerConfig, no egress dir or egress.sock is created,
+	// and ServeConn continues to work cleanly.
+	upSock := filepath.Join(t.TempDir(), "pep-nofs.sock")
+	upLn, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatalf("listen upstream unix: %v", err)
+	}
+	defer func() { _ = upLn.Close() }()
+	go func() {
+		for {
+			conn, err := upLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(uc net.Conn) {
+				defer func() { _ = uc.Close() }()
+				br := bufio.NewReader(uc)
+				if _, err := http.ReadRequest(br); err != nil {
+					return
+				}
+				_, _ = io.WriteString(uc, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				_, _ = io.Copy(uc, br)
+			}(conn)
+		}
+	}()
+
+	mgrDisabled, err := NewManager(t.TempDir(), nil, WithAuditWriter(io.Discard), WithDisableFilesystemSocket(true))
+	if err != nil {
+		t.Fatalf("NewManager disabled: %v", err)
+	}
+	defer mgrDisabled.Close()
+
+	const podNoFS = types.UID("pod-no-fs-sock")
+	noFSPaths, err := mgrDisabled.EnsureListener(ctx, podNoFS, ListenerConfig{
+		Identity: auth.WorkloadIdentity{Namespace: "agents", PodName: "nofs", PodUID: podNoFS},
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL: "unix://" + upSock,
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnsureListener disabled: %v", err)
+	}
+	if noFSPaths.EgressDir != "" || noFSPaths.EgressSocketPath != "" {
+		t.Fatalf("expected empty EgressDir/EgressSocketPath when disabled, got %+v", noFSPaths)
+	}
+	if _, err := os.Stat(filepath.Join(noFSPaths.PodRootDir, "egress")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no egress directory on disk, stat err = %v", err)
+	}
+
+	cliPipe, srvPipe := net.Pipe()
+	defer func() { _ = cliPipe.Close() }()
+	if err := mgrDisabled.ServeConn(podNoFS, srvPipe); err != nil {
+		t.Fatalf("ServeConn with DisableFilesystemSocket: %v", err)
+	}
+	_ = cliPipe.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.WriteString(cliPipe, "CONNECT api.example:443 HTTP/1.1\r\nHost: api.example:443\r\n\r\n")
+	br := bufio.NewReader(cliPipe)
+	status, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(status, "HTTP/1.1 200 ") {
+		t.Fatalf("ServeConn without fs socket got (%q, %v), want 200", status, err)
+	}
+}
+
+func TestTunnelGlobalMaxTotalConnectionsCap(t *testing.T) {
+	ctx := t.Context()
+
+	upSock := filepath.Join(t.TempDir(), "pep-globalcap.sock")
+	upLn, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatalf("listen upstream unix: %v", err)
+	}
+	defer func() { _ = upLn.Close() }()
+	go func() {
+		for {
+			conn, err := upLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(uc net.Conn) {
+				defer func() { _ = uc.Close() }()
+				br := bufio.NewReader(uc)
+				if _, err := http.ReadRequest(br); err != nil {
+					return
+				}
+				_, _ = io.WriteString(uc, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				_, _ = io.Copy(uc, br)
+			}(conn)
+		}
+	}()
+
+	mgr, err := NewManager(t.TempDir(), nil,
+		WithAuditWriter(io.Discard),
+		WithDisableFilesystemSocket(true),
+		WithMaxTotalConnections(2),
+	)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+
+	pep := &apis.PolicyEnforcementPointConfig{URL: "unix://" + upSock}
+	for _, podUID := range []types.UID{"pod-cap-1", "pod-cap-2"} {
+		if _, err := mgr.EnsureListener(ctx, podUID, ListenerConfig{
+			Identity:               auth.WorkloadIdentity{Namespace: "agents", PodName: string(podUID), PodUID: podUID},
+			PolicyEnforcementPoint: pep,
+			MaxConnections:         10,
+		}); err != nil {
+			t.Fatalf("EnsureListener(%s): %v", podUID, err)
+		}
+	}
+
+	openActive := func(podUID types.UID) net.Conn {
+		t.Helper()
+		cli, srv := net.Pipe()
+		if err := mgr.ServeConn(podUID, srv); err != nil {
+			_ = cli.Close()
+			t.Fatalf("ServeConn(%s): %v", podUID, err)
+		}
+		_ = cli.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.WriteString(cli, "CONNECT api.example:443 HTTP/1.1\r\nHost: api.example:443\r\n\r\n")
+		br := bufio.NewReader(cli)
+		line, err := br.ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, "HTTP/1.1 200 ") {
+			_ = cli.Close()
+			t.Fatalf("CONNECT(%s) = (%q, %v), want 200", podUID, line, err)
+		}
+		_, _ = br.ReadString('\n')
+		return cli
+	}
+
+	c1 := openActive("pod-cap-1")
+	defer func() { _ = c1.Close() }()
+	c2 := openActive("pod-cap-2")
+	defer func() { _ = c2.Close() }()
+
+	// Third concurrent connection across the node must hit global cap (2) and return 503 busy.
+	c3, s3 := net.Pipe()
+	busyCh := make(chan string, 1)
+	go func() {
+		raw, _ := io.ReadAll(c3)
+		_ = c3.Close()
+		busyCh <- string(raw)
+	}()
+	if err := mgr.ServeConn("pod-cap-1", s3); err == nil {
+		t.Fatal("expected global maxTotalConnections cap to reject 3rd connection")
+	}
+	if resp := <-busyCh; !strings.HasPrefix(resp, "HTTP/1.1 503 ") || !strings.Contains(resp, "reason=busy") {
+		t.Fatalf("global cap response = %q, want 503 reason=busy", resp)
+	}
+
+	// Closing one active connection releases a global slot so a new connection succeeds.
+	_ = c1.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && mgr.activeConns.Load() >= 2 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	c4 := openActive("pod-cap-2")
+	_ = c4.Close()
 }

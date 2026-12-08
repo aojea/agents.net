@@ -18,13 +18,15 @@ import (
 
 // descriptor is the reference JSON policy descriptor (conformance/schema/policy.schema.json).
 type descriptor struct {
-	Schema            int              `json:"agents_net_policy"`
-	Version           string           `json:"version"`
-	Sandbox           string           `json:"sandbox"`
-	Default           string           `json:"default"`
-	Rules             []descriptorRule `json:"rules"`
-	ResolvedAddresses []descriptorRule `json:"resolved_addresses"`
-	Features          struct {
+	Schema                 int              `json:"agents_net_policy"`
+	Version                string           `json:"version"`
+	Sandbox                string           `json:"sandbox"`
+	Default                string           `json:"default"`
+	AllowedNamespaces      []string         `json:"allowed_namespaces,omitempty"`
+	AllowedServiceAccounts []string         `json:"allowed_service_accounts,omitempty"`
+	Rules                  []descriptorRule `json:"rules"`
+	ResolvedAddresses      []descriptorRule `json:"resolved_addresses"`
+	Features               struct {
 		UDP bool `json:"udp"`
 		H2  bool `json:"h2"`
 		DoH bool `json:"doh"`
@@ -149,7 +151,9 @@ type suffixRule struct {
 // policy is a loaded descriptor bound to one listener.
 type policy struct {
 	version, sandbox, generation string
-	udp, doh                     bool
+	udp, h2, doh                 bool
+	allowedNamespaces            map[string]struct{}
+	allowedServiceAccounts       map[string]struct{}
 	names                        map[string][]*rule
 	suffixes                     []suffixRule
 	wildcard                     []*rule
@@ -161,8 +165,19 @@ type policy struct {
 // Handlers from an earlier test may still read it while a test replaces it.
 var current atomic.Pointer[policy]
 
+// rootedLookup wraps r.LookupNetIP so hostnames are always queried as rooted
+// FQDNs (trailing dot), preventing resolv.conf search-domain expansion.
+func rootedLookup(r *net.Resolver) func(context.Context, string, string) ([]netip.Addr, error) {
+	return func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		if host != "" && !strings.HasSuffix(host, ".") {
+			host += "."
+		}
+		return r.LookupNetIP(ctx, network, host)
+	}
+}
+
 // lookupNetIP resolves permitted hostnames; tests substitute it.
-var lookupNetIP = net.DefaultResolver.LookupNetIP
+var lookupNetIP = rootedLookup(net.DefaultResolver)
 
 // pinnedResolver returns a resolver that sends every query to server,
 // bypassing resolv.conf, hosts files, and search domains.
@@ -208,7 +223,34 @@ func loadDescriptor(data []byte, generation string) (*policy, error) {
 	if d.Default != "deny" {
 		return nil, fmt.Errorf("policy descriptor: default must be \"deny\", got %q", d.Default)
 	}
-	p := &policy{version: d.Version, sandbox: d.Sandbox, generation: generation, udp: d.Features.UDP, doh: d.Features.DoH, names: map[string][]*rule{}}
+	p := &policy{
+		version:    d.Version,
+		sandbox:    d.Sandbox,
+		generation: generation,
+		udp:        d.Features.UDP,
+		h2:         d.Features.H2,
+		doh:        d.Features.DoH,
+		names:      map[string][]*rule{},
+	}
+	if len(d.AllowedNamespaces) > 0 {
+		p.allowedNamespaces = make(map[string]struct{}, len(d.AllowedNamespaces))
+		for i, ns := range d.AllowedNamespaces {
+			if !isValidK8sNamespace(ns) {
+				return nil, fmt.Errorf("policy descriptor: allowed_namespaces %d: invalid namespace %q", i, ns)
+			}
+			p.allowedNamespaces[ns] = struct{}{}
+		}
+	}
+	if len(d.AllowedServiceAccounts) > 0 {
+		p.allowedServiceAccounts = make(map[string]struct{}, len(d.AllowedServiceAccounts))
+		for i, raw := range d.AllowedServiceAccounts {
+			ns, sa, ok := strings.Cut(raw, "/")
+			if !ok || !isValidK8sNamespace(ns) || !isValidK8sServiceAccount(sa) {
+				return nil, fmt.Errorf("policy descriptor: allowed_service_accounts %d: want <namespace>/<service-account>, got %q", i, raw)
+			}
+			p.allowedServiceAccounts[ns+"/"+sa] = struct{}{}
+		}
+	}
 	for i, dr := range d.Rules {
 		if err := p.addRule(dr); err != nil {
 			return nil, fmt.Errorf("policy descriptor: rule %d: %w", i, err)
@@ -330,29 +372,31 @@ var nameProfile = idna.New(idna.MapForLookup(), idna.StrictDomainName(false), id
 
 // normalizeName lowercases a hostname, removes one trailing dot, converts
 // U-labels to A-labels, and checks the result against the label syntax
-// (SPEC.md). Addresses are not names.
+// (SPEC.md). Addresses (including post-IDNA literals) are not names.
 func normalizeName(host string) (string, bool) {
 	name := strings.TrimSuffix(strings.ToLower(host), ".")
 	if name == "" {
-		return "", false
-	}
-	if _, err := netip.ParseAddr(name); err == nil {
 		return "", false
 	}
 	ascii, err := nameProfile.ToASCII(name)
 	if err != nil {
 		return "", false
 	}
+	if _, err := netip.ParseAddr(ascii); err == nil {
+		return "", false
+	}
 	return ascii, validName(ascii)
 }
 
 // validName accepts a normalized hostname: dot-separated non-empty labels
-// of letters, digits, hyphens, and underscores, within DNS length limits.
+// of letters, digits, hyphens, and underscores, within DNS length limits,
+// rejecting numeric and 0x-hex final labels (RFC 3696 Section 2).
 func validName(name string) bool {
 	if name == "" || len(name) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(name, ".") {
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
 		if label == "" || len(label) > 63 {
 			return false
 		}
@@ -362,7 +406,33 @@ func validName(name string) bool {
 			}
 		}
 	}
-	return true
+	return !isNumericLabel(labels[len(labels)-1])
+}
+
+func isNumericLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	allDigits := true
+	for i := range len(label) {
+		if label[i] < '0' || label[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	if strings.HasPrefix(label, "0x") {
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func parsePort(value string) (uint16, error) {
@@ -382,10 +452,13 @@ var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 	netip.MustParsePrefix("100::/64"),
@@ -447,12 +520,12 @@ func selectRule(candidates []*rule, port uint16, network string) (selected *rule
 	return nil, reason
 }
 
-// literalRule returns a literal rule covering address on port, ignoring
-// transport: a literal permission also admits the address as a resolution
-// result for that port.
-func (p *policy) literalRule(address netip.Addr, port uint16) *rule {
+// literalRule returns a literal rule covering address on port and network:
+// a literal permission only admits the address as a resolution result for
+// the same port and transport.
+func (p *policy) literalRule(address netip.Addr, port uint16, network string) *rule {
 	for _, r := range p.literals {
-		if r.prefix.Contains(address) && r.ports.permits(port) {
+		if r.prefix.Contains(address) && r.ports.permits(port) && r.transports.has(network) {
 			return r
 		}
 	}
@@ -551,7 +624,7 @@ func (p *policy) authorize(ctx context.Context, host, port, network string) verd
 		if address.Zone() != "" {
 			continue
 		}
-		if listed(selected.resolve, address) || p.literalRule(address, number) != nil || p.excepted(address, number) || publicAddress(address) {
+		if listed(selected.resolve, address) || p.literalRule(address, number, network) != nil || p.excepted(address, number) || publicAddress(address) {
 			v.addresses = append(v.addresses, address)
 		}
 	}
@@ -647,6 +720,346 @@ func (p *policy) anyLiteralOrException(address netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// authorizeIdentity enforces policy.allowedNamespaces and
+// policy.allowedServiceAccounts against the attested Agents-Net-Principal and
+// Agents-Net-Attributes headers on s. When both lists are empty, every request
+// is permitted.
+func (p *policy) authorizeIdentity(s session) (string, bool) {
+	needNS := len(p.allowedNamespaces) > 0
+	needSA := len(p.allowedServiceAccounts) > 0
+	if !needNS && !needSA {
+		return "", true
+	}
+	if s.malformedIdentity {
+		if needNS {
+			return "namespace-not-allowed", false
+		}
+		return "service-account-not-allowed", false
+	}
+	var principalNS, principalSA string
+	hasPrincipal := s.principal != ""
+	if hasPrincipal {
+		ns, sa, ok := parsePrincipalIdentity(s.principal)
+		if !ok {
+			if needNS {
+				return "namespace-not-allowed", false
+			}
+			return "service-account-not-allowed", false
+		}
+		principalNS, principalSA = ns, sa
+	}
+	var (
+		attrNS, attrSA   string
+		hasAttrNS, hasSA bool
+	)
+	if s.attributes != "" {
+		ns, pNS, sa, pSA, valid := parseAttributesIdentity(s.attributes)
+		if !valid {
+			if needNS {
+				return "namespace-not-allowed", false
+			}
+			return "service-account-not-allowed", false
+		}
+		attrNS, hasAttrNS, attrSA, hasSA = ns, pNS, sa, pSA
+	}
+	var ns string
+	switch {
+	case hasPrincipal && hasAttrNS:
+		if principalNS != attrNS {
+			return "namespace-not-allowed", false
+		}
+		ns = principalNS
+	case hasPrincipal:
+		ns = principalNS
+	case hasAttrNS:
+		ns = attrNS
+	default:
+		if needNS {
+			return "namespace-not-allowed", false
+		}
+		return "service-account-not-allowed", false
+	}
+	if needNS {
+		if _, allowed := p.allowedNamespaces[ns]; !allowed {
+			return "namespace-not-allowed", false
+		}
+	}
+	if needSA {
+		var sa string
+		hasPrincipalSA := principalSA != ""
+		switch {
+		case hasPrincipalSA && hasSA:
+			if principalSA != attrSA {
+				return "service-account-not-allowed", false
+			}
+			sa = principalSA
+		case hasPrincipalSA:
+			sa = principalSA
+		case hasSA:
+			sa = attrSA
+		default:
+			return "service-account-not-allowed", false
+		}
+		if _, allowed := p.allowedServiceAccounts[ns+"/"+sa]; !allowed {
+			return "service-account-not-allowed", false
+		}
+	}
+	return "", true
+}
+
+// isValidK8sNamespace validates a Kubernetes DNS-1123 namespace label.
+func isValidK8sNamespace(ns string) bool {
+	if len(ns) == 0 || len(ns) > 63 {
+		return false
+	}
+	for i := range len(ns) {
+		c := ns[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+		if !ok || ((i == 0 || i == len(ns)-1) && c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidK8sServiceAccount validates a Kubernetes DNS-1123 subdomain name used
+// by ServiceAccounts (up to 253 bytes of dot-separated DNS-1123 labels).
+func isValidK8sServiceAccount(sa string) bool {
+	if len(sa) == 0 || len(sa) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(sa, ".") {
+		if !isValidK8sNamespace(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// parsePrincipalIdentity extracts (<ns>, <sa>) from k8s://<ns>/<sa>/<pod> (or
+// (<ns>, "") from k8s://<ns>/<pod> when ServiceAccount is absent).
+func parsePrincipalIdentity(principal string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(principal, "k8s://")
+	if !ok {
+		return "", "", false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || len(parts) > 3 {
+		return "", "", false
+	}
+	ns := parts[0]
+	if !isValidK8sNamespace(ns) {
+		return "", "", false
+	}
+	for _, seg := range parts[1:] {
+		if seg == "" {
+			return "", "", false
+		}
+		for i := range len(seg) {
+			c := seg[i]
+			if c <= 0x20 || c >= 0x7f || c == '?' || c == '#' || c == '@' {
+				return "", "", false
+			}
+		}
+	}
+	if len(parts) == 3 {
+		sa := parts[1]
+		if !isValidK8sServiceAccount(sa) {
+			return "", "", false
+		}
+		return ns, sa, true
+	}
+	return ns, "", true
+}
+
+// parseAttributesIdentity parses an RFC 8941 Structured Fields dictionary and
+// extracts the quoted string values of the "ns" and "sa" members. It rejects
+// malformed syntax, duplicate "ns"/"sa" keys, non-string values, and invalid
+// Kubernetes names so quoted commas inside other attributes cannot spoof them.
+func parseAttributesIdentity(attrs string) (ns string, hasNS bool, sa string, hasSA bool, valid bool) {
+	i := 0
+	n := len(attrs)
+	skipOWS := func() {
+		for i < n && (attrs[i] == ' ' || attrs[i] == '\t') {
+			i++
+		}
+	}
+	parseKey := func() (string, bool) {
+		start := i
+		if i >= n {
+			return "", false
+		}
+		c := attrs[i]
+		if !((c >= 'a' && c <= 'z') || c == '*') {
+			return "", false
+		}
+		i++
+		for i < n {
+			c = attrs[i]
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '*' {
+				i++
+				continue
+			}
+			break
+		}
+		return attrs[start:i], true
+	}
+	parseQuotedString := func() (string, bool) {
+		if i >= n || attrs[i] != '"' {
+			return "", false
+		}
+		i++
+		var b strings.Builder
+		for i < n {
+			c := attrs[i]
+			if c == '"' {
+				i++
+				return b.String(), true
+			}
+			if c == '\\' {
+				i++
+				if i >= n || (attrs[i] != '"' && attrs[i] != '\\') {
+					return "", false
+				}
+				b.WriteByte(attrs[i])
+				i++
+				continue
+			}
+			if c < 0x20 || c >= 0x7f {
+				return "", false
+			}
+			b.WriteByte(c)
+			i++
+		}
+		return "", false
+	}
+	skipBareItem := func() bool {
+		if i >= n {
+			return false
+		}
+		if attrs[i] == '"' {
+			_, ok := parseQuotedString()
+			return ok
+		}
+		start := i
+		for i < n {
+			c := attrs[i]
+			if c == ',' || c == ';' || c == ' ' || c == '\t' || c == ')' {
+				break
+			}
+			if c < 0x20 || c >= 0x7f {
+				return false
+			}
+			i++
+		}
+		return i > start
+	}
+	skipParams := func() bool {
+		for i < n && attrs[i] == ';' {
+			i++
+			skipOWS()
+			if _, ok := parseKey(); !ok {
+				return false
+			}
+			if i < n && attrs[i] == '=' {
+				i++
+				if !skipBareItem() {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	skipInnerList := func() bool {
+		if i >= n || attrs[i] != '(' {
+			return false
+		}
+		i++
+		for {
+			skipOWS()
+			if i >= n {
+				return false
+			}
+			if attrs[i] == ')' {
+				i++
+				return true
+			}
+			if !skipBareItem() || !skipParams() {
+				return false
+			}
+			if i < n && attrs[i] != ' ' && attrs[i] != ')' {
+				return false
+			}
+		}
+	}
+
+	skipOWS()
+	if i == n {
+		return "", false, "", false, false
+	}
+	for {
+		key, ok := parseKey()
+		if !ok {
+			return "", false, "", false, false
+		}
+		var (
+			val      string
+			isString bool
+		)
+		if i < n && attrs[i] == '=' {
+			i++
+			if i >= n {
+				return "", false, "", false, false
+			}
+			switch attrs[i] {
+			case '"':
+				val, ok = parseQuotedString()
+				if !ok {
+					return "", false, "", false, false
+				}
+				isString = true
+			case '(':
+				if !skipInnerList() {
+					return "", false, "", false, false
+				}
+			default:
+				if !skipBareItem() {
+					return "", false, "", false, false
+				}
+			}
+		}
+		if !skipParams() {
+			return "", false, "", false, false
+		}
+		if key == "ns" {
+			if hasNS || !isString || !isValidK8sNamespace(val) {
+				return "", false, "", false, false
+			}
+			ns = val
+			hasNS = true
+		}
+		if key == "sa" {
+			if hasSA || !isString || !isValidK8sServiceAccount(val) {
+				return "", false, "", false, false
+			}
+			sa = val
+			hasSA = true
+		}
+		skipOWS()
+		if i == n {
+			return ns, hasNS, sa, hasSA, true
+		}
+		if attrs[i] != ',' {
+			return "", false, "", false, false
+		}
+		i++
+		skipOWS()
+		if i == n {
+			return "", false, "", false, false
+		}
+	}
 }
 
 // authorize applies the current policy to a TCP destination and reports

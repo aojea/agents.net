@@ -392,6 +392,91 @@ func TestNilServerAllowAndRevokeNoPanic(t *testing.T) {
 	srv.Allow("pod-uid-nil")
 }
 
+func TestIngressIdleTimeoutClosesStalledConnection(t *testing.T) {
+	st, err := store.New(nil)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	const podUID = types.UID("pod-idle-timeout")
+	if err := st.Upsert(store.PodConfig{
+		PodUID:  podUID,
+		GuestIP: "10.244.0.9",
+		Parameters: params.NetworkParameters{
+			IngressPorts: []apis.IngressPort{{Port: 8080}},
+		},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	srv, err := NewServer(Config{
+		ListenAddr:  "127.0.0.1:0",
+		Store:       st,
+		IdleTimeout: 150 * time.Millisecond,
+		DialGuest: func(_ context.Context, _ types.UID, _ netip.Addr, _ uint16) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				defer func() { _ = c2.Close() }()
+				_, _ = io.Copy(c2, c2)
+			}()
+			return c1, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	addr, err := srv.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	conn, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial ingress: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = fmt.Fprintf(conn, "CONNECT %s:8080 HTTP/1.1\r\nHost: %s:8080\r\n\r\n", podUID, podUID)
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(status, "HTTP/1.1 200 ") {
+		t.Fatalf("CONNECT status = (%q, %v), want 200", status, err)
+	}
+	_, _ = br.ReadString('\n')
+
+	// Active traffic refreshes the idle timer so the connection stays alive past 2x IdleTimeout.
+	for i := range 5 {
+		time.Sleep(50 * time.Millisecond)
+		msg := fmt.Sprintf("keepalive-%d\n", i)
+		if _, err := io.WriteString(conn, msg); err != nil {
+			t.Fatalf("write keepalive %d: %v", i, err)
+		}
+		got, err := br.ReadString('\n')
+		if err != nil || got != msg {
+			t.Fatalf("read keepalive %d = (%q, %v), want %q", i, got, err, msg)
+		}
+	}
+
+	// Once traffic stops, the idle timer must close the tunnel promptly and release activeConns.
+	idleStart := time.Now()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 8)
+	if n, err := br.Read(buf); err == nil {
+		t.Fatalf("expected idle connection to close, read %d bytes (%q)", n, string(buf[:n]))
+	}
+	if elapsed := time.Since(idleStart); elapsed > 1500*time.Millisecond {
+		t.Fatalf("idle connection took %v to close, want ~150ms", elapsed)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && srv.activeConns.Load() != 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := srv.activeConns.Load(); got != 0 {
+		t.Fatalf("activeConns after idle timeout = %d, want 0", got)
+	}
+}
+
 func rawConnect(t *testing.T, addr, req string) string {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)

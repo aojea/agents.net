@@ -391,7 +391,8 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (*ClientConf
 }
 
 // buildServerTLSConfig constructs a tls.Config verifying the PEP server certificate
-// against the configured CA bundle (or system roots) and optional SPIFFE ID constraints.
+// against the configured CA bundle (HostPath or ClusterTrustBundle) and optional
+// SPIFFE ID constraints.
 func (r *Resolver) buildServerTLSConfig(ctx context.Context, tlsSpec *apis.PEPTLS, namespace string) (*tls.Config, error) {
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -402,6 +403,18 @@ func (r *Resolver) buildServerTLSConfig(ctx context.Context, tlsSpec *apis.PEPTL
 	cfg.ServerName = tlsSpec.ServerName
 
 	if len(tlsSpec.CACertificateRefs) > 0 {
+		for i, src := range tlsSpec.CACertificateRefs {
+			switch src.Type {
+			case apis.CASourceTypeHostPath, apis.CASourceTypeClusterTrustBundle:
+				if src.ConfigMapRef != nil {
+					return nil, fmt.Errorf("upstream TLS caCertificateRefs[%d]: configMapRef is forbidden for PEP server CA verification", i)
+				}
+			case apis.CASourceTypeConfigMap:
+				return nil, fmt.Errorf("upstream TLS caCertificateRefs[%d]: ConfigMap CA source is forbidden for PEP server CA verification (only HostPath and ClusterTrustBundle are allowed)", i)
+			default:
+				return nil, fmt.Errorf("upstream TLS caCertificateRefs[%d]: unsupported CA source type %q (only HostPath and ClusterTrustBundle are allowed)", i, src.Type)
+			}
+		}
 		pemBytes, err := catrust.LoadSourcesPEM(ctx, r.kubeClient, tlsSpec.CACertificateRefs, namespace)
 		if err != nil {
 			return nil, fmt.Errorf("load upstream TLS caCertificateRefs: %w", err)
@@ -418,12 +431,17 @@ func (r *Resolver) buildServerTLSConfig(ctx context.Context, tlsSpec *apis.PEPTL
 		if err != nil {
 			return nil, err
 		}
-		// When verifying by SPIFFE URI SAN without DNS hostname match, perform chain
-		// verification explicitly against RootCAs and validate the peer's SPIFFE ID.
+		if cfg.RootCAs == nil {
+			return nil, errors.New("SPIFFE server verification requires explicit policyEnforcementPoint.tls.caCertificateRefs (HostPath or ClusterTrustBundle); refusing to fall back to system roots")
+		}
+		// When verifying by SPIFFE URI SAN, perform chain verification explicitly
+		// against RootCAs, enforce optional ServerName hostname check, and validate
+		// the peer's SPIFFE ID.
 		cfg.InsecureSkipVerify = true
 		roots := cfg.RootCAs
+		serverName := tlsSpec.ServerName
 		cfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			return verifySPIFFEPeerChain(rawCerts, roots, allowedDomain, allowedIDs)
+			return verifySPIFFEPeerChain(rawCerts, roots, serverName, allowedDomain, allowedIDs)
 		}
 	}
 
@@ -450,7 +468,10 @@ func parseSPIFFEConstraints(tlsSpec *apis.PEPTLS) ([]spiffeid.ID, spiffeid.Trust
 	return allowedIDs, allowedDomain, nil
 }
 
-func verifySPIFFEPeerChain(rawCerts [][]byte, roots *x509.CertPool, allowedDomain spiffeid.TrustDomain, allowedIDs []spiffeid.ID) error {
+func verifySPIFFEPeerChain(rawCerts [][]byte, roots *x509.CertPool, serverName string, allowedDomain spiffeid.TrustDomain, allowedIDs []spiffeid.ID) error {
+	if roots == nil {
+		return errors.New("SPIFFE server verification requires explicit root CAs")
+	}
 	if len(rawCerts) == 0 {
 		return errors.New("upstream presented no certificates")
 	}
@@ -473,6 +494,11 @@ func verifySPIFFEPeerChain(rawCerts [][]byte, roots *x509.CertPool, allowedDomai
 	}
 	if _, err := certs[0].Verify(opts); err != nil {
 		return fmt.Errorf("verify upstream certificate chain: %w", err)
+	}
+	if serverName != "" {
+		if err := certs[0].VerifyHostname(serverName); err != nil {
+			return fmt.Errorf("verify upstream hostname %q: %w", serverName, err)
+		}
 	}
 
 	peerID, err := x509svid.IDFromCert(certs[0])

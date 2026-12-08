@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +147,169 @@ func TestReservedTopOfPoolIsNeverAllocated(t *testing.T) {
 	}
 	if hdr.RCode != dnsmessage.RCodeServerFailure {
 		t.Fatalf("want SERVFAIL when exhausted, got %v", hdr.RCode)
+	}
+}
+
+func TestVirtualDNSRejectsInvalidHostnamesAndIPLiterals(t *testing.T) {
+	if maxSyntheticNames != 4096 {
+		t.Fatalf("maxSyntheticNames = %d, want 4096", maxSyntheticNames)
+	}
+	d := NewVirtualDNS()
+	badNames := []string{
+		"",
+		".",
+		"a..b.example",
+		"foo.example..",
+		"-leading.example",
+		"trailing-.example",
+		"foo/bar.example",
+		"foo:443",
+		"foo%20bar.example",
+		"foo bar.example",
+		"foo\tbar.example",
+		"foo\r\nbar.example",
+		"foo\x00bar.example",
+		"foo_bar.example",
+		"ex*ample.com",
+		"bücher.example",
+		"8.8.8。8",
+		"10.96.0.1",
+		"169.254.169.254",
+		"::1",
+		"2001:db8::1",
+		"127.1",
+		"0177.0.0.1",
+		"2130706433",
+		"0x7f000001",
+		strings.Repeat("a", 64) + ".example",
+		strings.Repeat("a.", 128) + "com",
+	}
+	for _, name := range badNames {
+		if addr, err := d.Resolve4(name); !errors.Is(err, ErrInvalidHostname) {
+			t.Errorf("Resolve4(%q) = (%v, %v), want ErrInvalidHostname", name, addr, err)
+		}
+		if addr, err := d.Resolve6(name); !errors.Is(err, ErrInvalidHostname) {
+			t.Errorf("Resolve6(%q) = (%v, %v), want ErrInvalidHostname", name, addr, err)
+		}
+	}
+	if len(d.reverse) != 0 || d.v4.last != v4Pool.Addr() || d.v6.last != v6Pool.Addr() {
+		t.Fatalf("invalid hostnames allocated synthetic state: reverse=%d v4.last=%v v6.last=%v", len(d.reverse), d.v4.last, d.v6.last)
+	}
+
+	// Wire DNS query with invalid name (IP literal) returns FORMERR and allocates nothing.
+	resp, err := d.HandleQuery(buildQuery(t, "10.96.0.1.", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p dnsmessage.Parser
+	hdr, err := p.Start(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr.RCode != dnsmessage.RCodeFormatError {
+		t.Fatalf("wire invalid hostname RCode = %v, want FORMERR", hdr.RCode)
+	}
+	if len(d.reverse) != 0 {
+		t.Fatalf("wire invalid hostname allocated %d reverse entries", len(d.reverse))
+	}
+}
+
+func TestVirtualDNSIPv4QuarantineReuseAfter2TTL(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	d := NewVirtualDNS()
+	d.TTL = 30 * time.Second
+	d.clock = func() time.Time { return now }
+
+	var first netip.Addr
+	for i := range maxSyntheticNames {
+		addr, err := d.Resolve4(fmt.Sprintf("h%d.example", i))
+		if err != nil {
+			t.Fatalf("Resolve4(%d): %v", i, err)
+		}
+		if i == 0 {
+			first = addr
+		}
+	}
+	// Leave exactly one fresh address before v4Reserved.
+	d.v4.last = v4Reserved.Addr().Prev().Prev()
+
+	// Evicts h0.example (first) into quarantine at t=0.
+	if _, err := d.Resolve4("overflow1.example"); err != nil {
+		t.Fatalf("overflow1 failed: %v", err)
+	}
+	if _, ok := d.Reverse(first); ok {
+		t.Fatalf("evicted address %v still in reverse map", first)
+	}
+
+	// At exactly 2*TTL (not strictly greater), fresh pool is exhausted and
+	// quarantined address must NOT yet be reused.
+	now = now.Add(2 * d.TTL)
+	if _, err := d.Resolve4("overflow2.example"); !errors.Is(err, ErrPoolExhausted) {
+		t.Fatalf("at exactly 2*TTL got err=%v, want ErrPoolExhausted", err)
+	}
+
+	// Strictly after > 2*TTL, the quarantined IPv4 address is safely reused.
+	now = now.Add(time.Nanosecond)
+	reused, err := d.Resolve4("overflow2.example")
+	if err != nil {
+		t.Fatalf("after >2*TTL Resolve4 failed: %v", err)
+	}
+	if reused != first {
+		t.Fatalf("reused = %v, want quarantined %v", reused, first)
+	}
+	if name, ok := d.Reverse(reused); !ok || name != "overflow2.example" {
+		t.Fatalf("Reverse(%v) = (%q, %v), want overflow2.example", reused, name, ok)
+	}
+}
+
+func TestVirtualDNSFlush(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	d := NewVirtualDNS()
+	d.TTL = 30 * time.Second
+	d.clock = func() time.Time { return now }
+
+	a4, err := d.Resolve4("tenant-a.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a6, err := d.Resolve6("tenant-a.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d.Flush()
+
+	if name, ok := d.Reverse(a4); ok {
+		t.Fatalf("flushed v4 %v still reverses to %q", a4, name)
+	}
+	if name, ok := d.Reverse(a6); ok {
+		t.Fatalf("flushed v6 %v still reverses to %q", a6, name)
+	}
+
+	// Immediately after Flush, new names get fresh addresses (no premature collision).
+	b4, err := d.Resolve4("tenant-b.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b4 == a4 {
+		t.Fatalf("Flush immediately reused pre-flush v4 address %v within quarantine window", a4)
+	}
+	b6, err := d.Resolve6("tenant-b.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b6 == a6 {
+		t.Fatalf("Flush reused pre-flush v6 address %v", a6)
+	}
+
+	// After > 2*TTL, the pre-flush v4 address becomes eligible for reuse.
+	now = now.Add(2*d.TTL + time.Second)
+	c4, err := d.Resolve4("tenant-c.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c4 != a4 {
+		t.Fatalf("after >2*TTL got %v, want recycled pre-flush %v", c4, a4)
 	}
 }
 

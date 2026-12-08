@@ -48,24 +48,61 @@ func NewDoHVirtualDNS(virtual *VirtualDNS, query DoHQueryFunc) *DoHVirtualDNS {
 	}
 }
 
-// HandleQueryContext forwards query to the upstream DoH PEP, preserves
-// non-NOERROR response codes (such as NXDOMAIN or REFUSED), and rewrites
-// positive A/AAAA answers into synthetic addresses in VirtualDNS.
+// Flush clears all synthetic DNS mappings in the underlying VirtualDNS
+// (for example, during warm-pool sandbox rebinding).
+func (d *DoHVirtualDNS) Flush() {
+	if d != nil && d.virtual != nil {
+		d.virtual.Flush()
+	}
+}
+
+func (d *DoHVirtualDNS) ttl() time.Duration {
+	if d != nil && d.virtual != nil {
+		return d.virtual.TTL
+	}
+	return DefaultTTL
+}
+
+// HandleQueryContext validates the incoming query (QR=0, QDCOUNT=1, ClassINET,
+// TypeA/TypeAAAA only, valid hostname), rebuilds a clean minimal RFC 1035 wire
+// query, forwards it to the upstream DoH PEP, preserves non-NOERROR response
+// codes (such as NXDOMAIN or REFUSED), and rewrites positive A/AAAA answers
+// into synthetic addresses in VirtualDNS.
 func (d *DoHVirtualDNS) HandleQueryContext(ctx context.Context, query []byte) ([]byte, error) {
 	var qp dnsmessage.Parser
 	qhdr, err := qp.Start(query)
 	if err != nil {
 		return nil, err
 	}
+	if qhdr.Response || qhdr.OpCode != 0 {
+		return buildDNSErrorResponse(qhdr, dnsmessage.RCodeFormatError)
+	}
 	q, err := qp.Question()
 	if err != nil {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			return buildDNSErrorResponse(qhdr, dnsmessage.RCodeFormatError)
+		}
 		return nil, err
+	}
+	if _, extraErr := qp.Question(); !errors.Is(extraErr, dnsmessage.ErrSectionDone) {
+		return buildDNSErrorResponse(qhdr, dnsmessage.RCodeFormatError)
+	}
+	if q.Class != dnsmessage.ClassINET || (q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA) {
+		return buildDNSResponse(qhdr, q, dnsmessage.RCodeRefused, netip.Addr{}, false, d.ttl())
+	}
+	if !validHostname(canonical(q.Name.String())) {
+		return buildDNSResponse(qhdr, q, dnsmessage.RCodeFormatError, netip.Addr{}, false, d.ttl())
 	}
 	if d.virtual == nil || d.query == nil {
 		return buildDNSResponse(qhdr, q, dnsmessage.RCodeServerFailure, netip.Addr{}, false, DefaultTTL)
 	}
 
-	rawResp, err := d.query(ctx, query)
+	cleanQuery, err := buildCleanDNSQuery(q)
+	if err != nil {
+		return buildDNSResponse(qhdr, q, dnsmessage.RCodeFormatError, netip.Addr{}, false, d.virtual.TTL)
+	}
+
+	rawResp, err := d.query(ctx, cleanQuery)
 	if err != nil {
 		return buildDNSResponse(qhdr, q, dnsmessage.RCodeServerFailure, netip.Addr{}, false, d.virtual.TTL)
 	}
@@ -82,7 +119,7 @@ func (d *DoHVirtualDNS) HandleQueryContext(ctx context.Context, query []byte) ([
 	// matching the requested address family (preventing broken Happy Eyeballs
 	// synthetic AAAA answers for IPv4-only services) and never echo non-A/AAAA
 	// payloads back into the sandbox.
-	if q.Class == dnsmessage.ClassINET && hasMatch {
+	if hasMatch {
 		var (
 			addr   netip.Addr
 			resErr error
@@ -92,8 +129,6 @@ func (d *DoHVirtualDNS) HandleQueryContext(ctx context.Context, query []byte) ([
 			addr, resErr = d.virtual.Resolve4(q.Name.String())
 		case dnsmessage.TypeAAAA:
 			addr, resErr = d.virtual.Resolve6(q.Name.String())
-		default:
-			return buildDNSResponse(qhdr, q, dnsmessage.RCodeSuccess, netip.Addr{}, false, d.virtual.TTL)
 		}
 		if resErr != nil {
 			return buildDNSResponse(qhdr, q, dnsmessage.RCodeServerFailure, netip.Addr{}, false, d.virtual.TTL)
@@ -102,6 +137,33 @@ func (d *DoHVirtualDNS) HandleQueryContext(ctx context.Context, query []byte) ([
 	}
 
 	return buildDNSResponse(qhdr, q, dnsmessage.RCodeSuccess, netip.Addr{}, false, d.virtual.TTL)
+}
+
+func buildCleanDNSQuery(q dnsmessage.Question) ([]byte, error) {
+	b := dnsmessage.NewBuilder(make([]byte, 0, 128), dnsmessage.Header{
+		ID:               0, // RFC 8484 Section 4.1 recommends ID=0 for DoH queries.
+		RecursionDesired: true,
+	})
+	if err := b.StartQuestions(); err != nil {
+		return nil, err
+	}
+	if err := b.Question(q); err != nil {
+		return nil, err
+	}
+	return b.Finish()
+}
+
+func buildDNSErrorResponse(qhdr dnsmessage.Header, rcode dnsmessage.RCode) ([]byte, error) {
+	b := dnsmessage.NewBuilder(make([]byte, 0, 64), dnsmessage.Header{
+		ID:                 qhdr.ID,
+		Response:           true,
+		OpCode:             qhdr.OpCode,
+		Authoritative:      true,
+		RecursionDesired:   qhdr.RecursionDesired,
+		RecursionAvailable: true,
+		RCode:              rcode,
+	})
+	return b.Finish()
 }
 
 func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type) (dnsmessage.RCode, bool, error) {

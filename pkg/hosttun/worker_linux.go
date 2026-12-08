@@ -40,7 +40,14 @@ import (
 	"github.com/aojea/agents.net/pkg/tun2connect"
 )
 
-const builtinStackName = "gvisor-netstack"
+const (
+	builtinStackName = "gvisor-netstack"
+	// dialInboundTimeout bounds OpDialInbound inside the sequential
+	// SOCK_SEQPACKET control loop so an unresponsive guest cannot stall
+	// OpAdd/OpRemove beyond 2s while preserving synchronous 200 vs 502
+	// error reporting and BYOS wire-protocol compatibility.
+	dialInboundTimeout = 2 * time.Second
+)
 
 // IsWorkerEnv reports whether the current process was self-reexec'd as a
 // HostTun userspace stack worker (used in TestMain and dra-agents-net main).
@@ -291,9 +298,11 @@ func allThreadsOrCurrentSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) error {
 }
 
 type workerPod struct {
-	eng    *tun2connect.Engine
-	tunFD  int
-	broker *brokerDialClient
+	eng        *tun2connect.Engine
+	vdns       *tun2connect.VirtualDNS
+	dnsHandler tun2connect.DNSHandler
+	tunFD      int
+	broker     *brokerDialClient
 }
 
 func (p *workerPod) close() {
@@ -354,6 +363,16 @@ func (w *builtinWorker) handleRequest(payload []byte, fds []int) ControlResponse
 			return ControlResponse{OK: false, Error: fmt.Sprintf("expected 1 FD [streamFD], got %d", len(fds))}
 		}
 		if err := w.dialInbound(req, fds[0]); err != nil {
+			return ControlResponse{OK: false, Error: err.Error()}
+		}
+		return ControlResponse{OK: true, Stack: builtinStackName}
+
+	case OpFlushDNS:
+		closeFDs(fds)
+		if req.PodID == "" {
+			return ControlResponse{OK: false, Error: "pod_id is required"}
+		}
+		if err := w.flushPodDNS(req.PodID); err != nil {
 			return ControlResponse{OK: false, Error: err.Error()}
 		}
 		return ControlResponse{OK: true, Stack: builtinStackName}
@@ -436,14 +455,20 @@ func (w *builtinWorker) addPod(req ControlRequest, tunFD, brokerFD int) error {
 	if req.DNSMode == DNSModeDoH {
 		dnsHandler = tun2connect.NewDoHVirtualDNS(vdns, client.QueryDoH)
 	}
+	var udpIdleTimeout time.Duration
+	if req.IdleTimeoutSeconds > 0 {
+		udpIdleTimeout = time.Duration(req.IdleTimeoutSeconds) * time.Second
+	}
 	eng, err := tun2connect.New(tun2connect.Config{
-		Device:         dev,
-		Addresses:      addresses,
-		Dialer:         client,
-		DNS:            vdns,
-		DNSHandler:     dnsHandler,
-		EnableUDP:      req.EnableUDP,
-		MaxConnections: req.MaxConnections,
+		Device:          dev,
+		Addresses:       addresses,
+		Dialer:          client,
+		DNS:             vdns,
+		DNSHandler:      dnsHandler,
+		EnableUDP:       req.EnableUDP,
+		UDPIdleTimeout:  udpIdleTimeout,
+		MaxConnections:  req.MaxConnections,
+		AllowLiteralIPs: req.AllowLiteralIPs,
 	})
 	if err != nil {
 		broker.close()
@@ -454,9 +479,11 @@ func (w *builtinWorker) addPod(req ControlRequest, tunFD, brokerFD int) error {
 
 	cleanup = false
 	entry := &workerPod{
-		eng:    eng,
-		tunFD:  tunFD,
-		broker: broker,
+		eng:        eng,
+		vdns:       vdns,
+		dnsHandler: dnsHandler,
+		tunFD:      tunFD,
+		broker:     broker,
 	}
 	w.mu.Lock()
 	prev := w.pods[req.PodID]
@@ -487,7 +514,11 @@ func (w *builtinWorker) dialInbound(req ControlRequest, streamFD int) error {
 		return fmt.Errorf("unknown pod %q", req.PodID)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Bound DialGuestTCP tightly because serveControlFile handles requests
+	// sequentially over SOCK_SEQPACKET (required by the BYOS wire protocol and
+	// so Manager.DialInbound reports guest dial failures synchronously before
+	// ingress returns HTTP 200 Connection Established).
+	ctx, cancel := context.WithTimeout(context.Background(), dialInboundTimeout)
 	defer cancel()
 	guestConn, err := pod.eng.DialGuestTCP(ctx, addr, req.Port)
 	if err != nil {
@@ -524,6 +555,21 @@ func relayPair(a, b net.Conn) {
 	wg.Wait()
 	_ = a.Close()
 	_ = b.Close()
+}
+
+func (w *builtinWorker) flushPodDNS(podID string) error {
+	w.mu.Lock()
+	pod := w.pods[podID]
+	w.mu.Unlock()
+	if pod == nil {
+		return fmt.Errorf("unknown pod %q", podID)
+	}
+	if flusher, ok := pod.dnsHandler.(interface{ Flush() }); ok {
+		flusher.Flush()
+	} else if pod.vdns != nil {
+		pod.vdns.Flush()
+	}
+	return nil
 }
 
 func (w *builtinWorker) removePod(podID string) {

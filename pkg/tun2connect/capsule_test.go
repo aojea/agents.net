@@ -2,6 +2,7 @@ package tun2connect
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"testing"
 )
@@ -59,6 +60,67 @@ func TestCapsuleRejectsOversizedLength(t *testing.T) {
 	s := NewCapsuleStream(&buf)
 	if _, err := s.ReadDatagram(); err == nil {
 		t.Fatal("oversized capsule length must be rejected")
+	}
+}
+
+func TestCapsuleRejectsTooManySkippedCapsules(t *testing.T) {
+	t.Run("unknown capsule types", func(t *testing.T) {
+		var buf bytes.Buffer
+		for range maxSkippedCapsules + 1 {
+			raw := appendVarint(nil, 0x17)
+			raw = appendVarint(raw, 1)
+			raw = append(raw, 0xaa)
+			buf.Write(raw)
+		}
+		s := NewCapsuleStream(&buf)
+		if err := s.WriteDatagram([]byte("never-reached")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReadDatagram(); !errors.Is(err, errTooManySkippedCapsules) {
+			t.Fatalf("ReadDatagram err = %v, want errTooManySkippedCapsules", err)
+		}
+	})
+
+	t.Run("non-zero datagram context IDs", func(t *testing.T) {
+		var buf bytes.Buffer
+		for range maxSkippedCapsules + 1 {
+			raw := appendVarint(nil, capsuleTypeDatagram)
+			raw = appendVarint(raw, 2)
+			raw = appendVarint(raw, 7)
+			raw = append(raw, 0xff)
+			buf.Write(raw)
+		}
+		s := NewCapsuleStream(&buf)
+		if err := s.WriteDatagram([]byte("never-reached")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReadDatagram(); !errors.Is(err, errTooManySkippedCapsules) {
+			t.Fatalf("ReadDatagram err = %v, want errTooManySkippedCapsules", err)
+		}
+	})
+}
+
+func TestCapsuleDiscardSkipsLargeUnknownCapsules(t *testing.T) {
+	var buf bytes.Buffer
+	const skipCount = 16
+	const skipSize = 32768
+	zeros := make([]byte, skipSize)
+	for range skipCount {
+		hdr := appendVarint(nil, 0x29)
+		hdr = appendVarint(hdr, skipSize)
+		buf.Write(hdr)
+		buf.Write(zeros)
+	}
+	s := NewCapsuleStream(&buf)
+	if err := s.WriteDatagram([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ReadDatagram()
+	if err != nil {
+		t.Fatalf("ReadDatagram: %v", err)
+	}
+	if string(got) != "ok" {
+		t.Fatalf("got %q, want ok", got)
 	}
 }
 

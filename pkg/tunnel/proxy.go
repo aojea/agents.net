@@ -299,7 +299,7 @@ func readCRLFLine(br *bufio.Reader) (string, error) {
 func isSafeHeaderValue(v string) bool {
 	for i := range len(v) {
 		c := v[i]
-		if (c < 0x20 && c != '\t') || c == 0x7f {
+		if (c < 0x20 && c != '\t') || c >= 0x7f {
 			return false
 		}
 	}
@@ -333,6 +333,7 @@ func isValidTargetHost(host string) bool {
 	if len(trimmed) == 0 {
 		return false
 	}
+	var lastLabel string
 	for label := range strings.SplitSeq(trimmed, ".") {
 		if len(label) == 0 || len(label) > 63 {
 			return false
@@ -347,8 +348,44 @@ func isValidTargetHost(host string) bool {
 				return false
 			}
 		}
+		lastLabel = label
 	}
-	return true
+	// Reject numeric or 0x-hex final labels (RFC 3696 §2) so trailing-dot IPv4
+	// literals and octal/decimal/hex IPv4 aliases cannot bypass literal-IP checks.
+	return !isNumericDNSLabel(lastLabel)
+}
+
+func isNumericDNSLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	allDigits := true
+	for i := range len(label) {
+		if label[i] < '0' || label[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	if len(label) > 2 && (strings.HasPrefix(label, "0x") || strings.HasPrefix(label, "0X")) {
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// isLiteralIPTarget reports whether host parses as a literal IPv4 or IPv6 address.
+func isLiteralIPTarget(host string) bool {
+	trimmed := strings.TrimSuffix(host, ".")
+	_, err := netip.ParseAddr(trimmed)
+	return err == nil
 }
 
 func splitStrictAuthority(authority string) (string, string, error) {
@@ -531,10 +568,11 @@ var errALPNFallbackHTTP1 = errors.New("PEP negotiated non-h2 ALPN; falling back 
 // configured Policy Enforcement Point (PEP), negotiating HTTP/2 vs HTTP/1.1 via TLS ALPN
 // on https:// URLs and using HTTP/1.1 on http:// or unix:// URLs.
 type upstreamDialer struct {
-	target    parsedUpstream
-	clientCfg *auth.ClientConfig
-	dialTime  time.Duration
-	dialNet   func(ctx context.Context, network, addr string) (net.Conn, error)
+	target        parsedUpstream
+	clientCfg     *auth.ClientConfig
+	ownsClientCfg bool
+	dialTime      time.Duration
+	dialNet       func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	mu       sync.Mutex
 	closed   bool
@@ -557,11 +595,29 @@ func newUpstreamDialer(
 		dialNet = (&net.Dialer{Timeout: dialTimeout}).DialContext
 	}
 	return &upstreamDialer{
-		target:    parsed,
-		clientCfg: clientCfg,
-		dialTime:  dialTimeout,
-		dialNet:   dialNet,
+		target:        parsed,
+		clientCfg:     clientCfg,
+		ownsClientCfg: true,
+		dialTime:      dialTimeout,
+		dialNet:       dialNet,
 	}, nil
+}
+
+// cloneWithSeparateTransport constructs a distinct upstreamDialer sharing the
+// same resolved auth.ClientConfig but owning an independent HTTP/2 transport
+// and TCP connection pool (used so DoH cannot be head-of-line blocked by bulk
+// CONNECT streams on the same upstream PEP).
+func (u *upstreamDialer) cloneWithSeparateTransport() *upstreamDialer {
+	if u == nil {
+		return nil
+	}
+	return &upstreamDialer{
+		target:        u.target,
+		clientCfg:     u.clientCfg,
+		ownsClientCfg: false,
+		dialTime:      u.dialTime,
+		dialNet:       u.dialNet,
+	}
 }
 
 func (u *upstreamDialer) negotiatedProtocol(isUDP bool) string {
@@ -582,6 +638,9 @@ func (u *upstreamDialer) Close() error {
 	u.mu.Unlock()
 	if tr != nil {
 		tr.CloseIdleConnections()
+	}
+	if !u.ownsClientCfg {
+		return nil
 	}
 	return u.clientCfg.Close()
 }

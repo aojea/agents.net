@@ -25,6 +25,7 @@ package hosttun
 import (
 	"fmt"
 	"net"
+	"time"
 )
 
 const (
@@ -52,6 +53,9 @@ const (
 	// guest (for example an L2 microVM over virtio-net/TAP) and bridge it to the
 	// parent-supplied AF_UNIX SOCK_STREAM descriptor sent via SCM_RIGHTS.
 	OpDialInbound = "dial_inbound"
+	// OpFlushDNS clears all cached synthetic DNS mappings for a sandbox inside
+	// the userspace stack worker (for example on warm-pool claim rebinding).
+	OpFlushDNS = "flush_dns"
 
 	// LinkModeTUN wraps raw L3 IP packets (no Ethernet header, default for container tun0).
 	LinkModeTUN = "tun"
@@ -106,17 +110,19 @@ func ParseIsolationMode(raw string) (IsolationMode, error) {
 // file descriptors: [tunFD, brokerFD]. OpDialInbound accompanies 1 SCM_RIGHTS
 // file descriptor: [streamFD].
 type ControlRequest struct {
-	Op             string   `json:"op"`
-	PodID          string   `json:"pod_id"`
-	MTU            int      `json:"mtu,omitempty"`
-	MaxConnections int      `json:"max_connections,omitempty"`
-	EnableUDP      bool     `json:"enable_udp,omitempty"`
-	DNSMode        string   `json:"dns_mode,omitempty"`
-	LinkMode       string   `json:"link_mode,omitempty"`
-	MAC            string   `json:"mac,omitempty"`
-	Addresses      []string `json:"addresses,omitempty"`
-	Addr           string   `json:"addr,omitempty"`
-	Port           uint16   `json:"port,omitempty"`
+	Op                 string   `json:"op"`
+	PodID              string   `json:"pod_id"`
+	MTU                int      `json:"mtu,omitempty"`
+	MaxConnections     int      `json:"max_connections,omitempty"`
+	EnableUDP          bool     `json:"enable_udp,omitempty"`
+	AllowLiteralIPs    bool     `json:"allow_literal_ips,omitempty"`
+	IdleTimeoutSeconds int      `json:"idle_timeout_seconds,omitempty"`
+	DNSMode            string   `json:"dns_mode,omitempty"`
+	LinkMode           string   `json:"link_mode,omitempty"`
+	MAC                string   `json:"mac,omitempty"`
+	Addresses          []string `json:"addresses,omitempty"`
+	Addr               string   `json:"addr,omitempty"`
+	Port               uint16   `json:"port,omitempty"`
 }
 
 // ControlResponse is the worker's JSON reply datagram for one ControlRequest.
@@ -142,21 +148,26 @@ type ManagerConfig struct {
 	WorkerBin string
 	// WorkerArgs optionally specifies arguments for WorkerBin.
 	WorkerArgs []string
+	// ControlTimeout optionally overrides the per-RPC deadline on the worker
+	// control socket (defaults to 10s).
+	ControlTimeout time.Duration
 }
 
 // AttachConfig supplies one sandbox's TUN/TAP file descriptor and egress callback
 // for attachment to an unprivileged worker. Manager takes ownership of TunFD
 // and closes it in the parent immediately after SCM_RIGHTS handoff.
 type AttachConfig struct {
-	PodID          string
-	TunFD          int
-	MTU            int
-	MaxConnections int
-	EnableUDP      bool
-	DNSMode        string
-	LinkMode       string
-	MAC            string
-	Addresses      []string
+	PodID              string
+	TunFD              int
+	MTU                int
+	MaxConnections     int
+	EnableUDP          bool
+	AllowLiteralIPs    bool
+	IdleTimeoutSeconds int
+	DNSMode            string
+	LinkMode           string
+	MAC                string
+	Addresses          []string
 
 	// ServeEgress admits a parent-side kernel socketpair directly into the Pod's
 	// tunnel listener so the worker needs zero filesystem access.

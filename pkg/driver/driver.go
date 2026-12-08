@@ -19,6 +19,7 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +41,7 @@ import (
 	"github.com/containerd/nri/pkg/stub"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -112,16 +115,18 @@ const (
 // an L3 persistent tun0 device (standard containers) or an L2 isolated veth
 // peer (gVisor runsc).
 type HostTunRequest struct {
-	PodUID            types.UID
-	NetNSPath         string
-	RuntimeHandler    string
-	PodIPs            []string
-	PodRootDir        string
-	EgressSocketPath  string
-	ServeEgress       func(net.Conn) error
-	MaxConnections    int
-	PreserveNICReturn bool
-	DNSMode           string
+	PodUID             types.UID
+	NetNSPath          string
+	RuntimeHandler     string
+	PodIPs             []string
+	PodRootDir         string
+	EgressSocketPath   string
+	ServeEgress        func(net.Conn) error
+	MaxConnections     int
+	IdleTimeoutSeconds int
+	AllowLiteralIPs    bool
+	PreserveNICReturn  bool
+	DNSMode            string
 }
 
 // NetNSManager abstracts Pod network namespace inspection, route flushing,
@@ -134,6 +139,7 @@ type NetNSManager interface {
 	VerifyNonLoopbackNICsBlocked(netnsPath string, allowTunTap bool) (bool, error)
 	StartHostTun(req HostTunRequest) (closer io.Closer, guestIP string, err error)
 	CleanupHostTun(netnsPath, podRootDir string) error
+	FlushDNS(podUID types.UID) error
 }
 
 type hostTunEntry struct {
@@ -252,7 +258,7 @@ func New(cfg Config) (*Driver, error) {
 	}
 	nriIdx := cfg.NRIPluginIdx
 	if nriIdx == "" {
-		nriIdx = "00"
+		nriIdx = "99"
 	}
 	maxSandboxes := max(cfg.MaxSandboxes, 0)
 	netnsMgr := cfg.NetNS
@@ -599,6 +605,48 @@ func hostTunDNSMode(mode apis.DNSMode) string {
 	return hosttun.DNSModeSynthetic
 }
 
+// writeFileNoFollowIfChanged writes content to path without following symlinks
+// and skips rewriting when the existing regular file already contains identical
+// bytes so live bind mounts are never transiently truncated.
+func writeFileNoFollowIfChanged(path string, content []byte, perm os.FileMode) error {
+	f, err := openReadWriteNoFollow(path, perm)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return fmt.Errorf("path %q is not a regular file", path)
+	}
+	if info.Size() == int64(len(content)) {
+		existing, err := io.ReadAll(io.LimitReader(f, int64(len(content))+1))
+		if err != nil {
+			_ = f.Close()
+			return err
+		}
+		if bytes.Equal(existing, content) {
+			return f.Close()
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Truncate(int64(len(content))); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func writeHostTunResolvConf(podRootDir, podNamespace string, netParams params.NetworkParameters) (string, error) {
 	path := filepath.Join(podRootDir, "resolv.conf")
 	var b strings.Builder
@@ -613,7 +661,7 @@ func writeHostTunResolvConf(podRootDir, podNamespace string, netParams params.Ne
 		fmt.Fprintf(&b, "search %s\n", strings.Join(searches, " "))
 		b.WriteString("options ndots:5\n")
 	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+	if err := writeFileNoFollowIfChanged(path, []byte(b.String()), 0o644); err != nil {
 		return "", fmt.Errorf("write resolv.conf %q: %w", path, err)
 	}
 	return path, nil
@@ -626,7 +674,16 @@ func (d *Driver) hasHostTun(podUID types.UID) bool {
 	return ok
 }
 
-func (d *Driver) startHostTun(podUID types.UID, netnsPath, runtimeHandler string, podIPs []string, podRootDir, egressSocketPath string, maxConns int, preserveNICReturn bool, dnsMode apis.DNSMode) (string, error) {
+func (d *Driver) flushHostTunDNS(podUID types.UID) {
+	if !d.hasHostTun(podUID) {
+		return
+	}
+	if err := d.netns.FlushDNS(podUID); err != nil {
+		klog.V(2).InfoS("failed to flush HostTun DNS cache on identity change", "podUID", podUID, "err", err)
+	}
+}
+
+func (d *Driver) startHostTun(podUID types.UID, netnsPath, runtimeHandler string, podIPs []string, podRootDir, egressSocketPath string, maxConns, idleTimeoutSeconds int, allowLiteralIPs, preserveNICReturn bool, dnsMode apis.DNSMode) (string, error) {
 	// Detach any prior kube-netstack attachment for this Pod before re-attaching.
 	d.stopHostTun(podUID, false)
 	closer, guestIP, err := d.netns.StartHostTun(HostTunRequest{
@@ -639,9 +696,11 @@ func (d *Driver) startHostTun(podUID types.UID, netnsPath, runtimeHandler string
 		ServeEgress: func(conn net.Conn) error {
 			return d.tunnel.ServeConn(podUID, conn)
 		},
-		MaxConnections:    maxConns,
-		PreserveNICReturn: preserveNICReturn,
-		DNSMode:           hostTunDNSMode(dnsMode),
+		MaxConnections:     maxConns,
+		IdleTimeoutSeconds: idleTimeoutSeconds,
+		AllowLiteralIPs:    allowLiteralIPs,
+		PreserveNICReturn:  preserveNICReturn,
+		DNSMode:            hostTunDNSMode(dnsMode),
 	})
 	if err != nil {
 		return "", err
@@ -751,6 +810,26 @@ func (d *Driver) lookupPod(namespace, name string) *corev1.Pod {
 	return pod
 }
 
+func (d *Driver) resolvePod(ctx context.Context, namespace, name string, expectedUID types.UID) (*corev1.Pod, error) {
+	if pod := d.lookupPod(namespace, name); pod != nil && (expectedUID == "" || pod.UID == expectedUID) {
+		return pod, nil
+	}
+	if d.kubeClient == nil || namespace == "" || name == "" {
+		return nil, nil
+	}
+	pod, err := d.kubeClient.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if expectedUID != "" && pod.UID != expectedUID {
+		return nil, nil
+	}
+	return pod, nil
+}
+
 // SyncPod updates attested Pod metadata (name, namespace, ServiceAccount) for a
 // tracked Pod on this node from the node-scoped Pod informer.
 func (d *Driver) SyncPod(pod *corev1.Pod) {
@@ -761,17 +840,23 @@ func (d *Driver) SyncPod(pod *corev1.Pod) {
 	if !ok {
 		return
 	}
+	prevSA := cfg.ServiceAccount
+	newSA := pod.Spec.ServiceAccountName
 	metaChanged := cfg.PodName != pod.Name ||
 		cfg.PodNamespace != pod.Namespace ||
-		cfg.ServiceAccount != pod.Spec.ServiceAccountName
+		prevSA != newSA
 
 	if !metaChanged {
 		return
 	}
-	if err := d.store.UpdateIdentity(pod.UID, pod.Name, pod.Namespace, pod.Spec.ServiceAccountName); err != nil {
+	if err := d.store.UpdateIdentity(pod.UID, pod.Name, pod.Namespace, newSA); err != nil {
 		klog.ErrorS(err, "failed to checkpoint updated Pod identity", "podUID", pod.UID)
 	}
-	d.tunnel.UpdateIdentity(pod.UID, d.buildWorkloadIdentity(pod.UID, cfg.SandboxID, pod.Name, pod.Namespace, pod.Spec.ServiceAccountName, cfg.Parameters.Custom), false)
+	revokeActive := prevSA != newSA && newSA != ""
+	d.tunnel.UpdateIdentity(pod.UID, d.buildWorkloadIdentity(pod.UID, cfg.SandboxID, pod.Name, pod.Namespace, newSA, cfg.Parameters.Custom), revokeActive)
+	if revokeActive {
+		d.flushHostTunDNS(pod.UID)
+	}
 }
 
 // resolveNodeInfo discovers the node's consumable sandbox capacity and routable IP
@@ -925,6 +1010,139 @@ func (d *Driver) SetHealthy(ctx context.Context, healthy bool) error {
 	return d.PublishResourceSlice(ctx)
 }
 
+var (
+	unixSocketPathPattern = regexp.MustCompile(`unix:///[^\s"'),;]+`)
+	absHostPathPattern    = regexp.MustCompile(`(^|[\s"'(=])(/[A-Za-z0-9._~+@%-]+(?:/[A-Za-z0-9._~+@%-]*)*)`)
+)
+
+// sanitizeEventError redacts host filesystem paths from namespace-visible
+// Kubernetes Warning Event messages while keeping policy and validation reasons
+// intact. Full errors remain in node-local driver logs.
+func sanitizeEventError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := unixSocketPathPattern.ReplaceAllString(err.Error(), "unix://<redacted-path>")
+	msg = absHostPathPattern.ReplaceAllString(msg, "${1}<redacted-path>")
+	return msg
+}
+
+func effectiveMaxConnections(p params.NetworkParameters) int {
+	if p.MaxConnections != nil && *p.MaxConnections > 0 {
+		return int(*p.MaxConnections)
+	}
+	return int(params.DefaultMaxConnections)
+}
+
+func effectiveIdleTimeoutSeconds(p params.NetworkParameters) int {
+	if p.IdleTimeoutSeconds != nil && *p.IdleTimeoutSeconds > 0 {
+		return int(*p.IdleTimeoutSeconds)
+	}
+	return int(params.DefaultIdleTimeoutSeconds)
+}
+
+func requestDeviceClassName(claim *resourceapi.ResourceClaim, requestName string) string {
+	if claim != nil {
+		mainReq, subReq, hasSub := strings.Cut(requestName, "/")
+		for i := range claim.Spec.Devices.Requests {
+			req := &claim.Spec.Devices.Requests[i]
+			if !hasSub {
+				if req.Name == requestName && req.Exactly != nil && req.Exactly.DeviceClassName != "" {
+					return req.Exactly.DeviceClassName
+				}
+				continue
+			}
+			if req.Name != mainReq {
+				continue
+			}
+			for j := range req.FirstAvailable {
+				if req.FirstAvailable[j].Name == subReq && req.FirstAvailable[j].DeviceClassName != "" {
+					return req.FirstAvailable[j].DeviceClassName
+				}
+			}
+		}
+	}
+	if requestName != "" {
+		return requestName
+	}
+	return apis.DefaultDeviceClassName
+}
+
+func isForbiddenCapability(capName corev1.Capability) bool {
+	norm := strings.ToUpper(strings.TrimSpace(string(capName)))
+	norm = strings.TrimPrefix(norm, "CAP_")
+	switch norm {
+	case "NET_ADMIN", "NET_RAW", "ALL":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateContainerSecurityContext(containerName string, sc *corev1.SecurityContext) error {
+	if sc == nil {
+		return nil
+	}
+	if sc.Privileged != nil && *sc.Privileged {
+		return fmt.Errorf("container %q requests privileged mode, which is forbidden by dra-agents-net", containerName)
+	}
+	if sc.Capabilities != nil {
+		for _, capName := range sc.Capabilities.Add {
+			if isForbiddenCapability(capName) {
+				return fmt.Errorf("container %q requests forbidden capability %q (CAP_NET_ADMIN and CAP_NET_RAW are forbidden by dra-agents-net)", containerName, capName)
+			}
+		}
+	}
+	return nil
+}
+
+func validatePodContainerCapabilities(pod *corev1.Pod) error {
+	if pod == nil {
+		return nil
+	}
+	for i := range pod.Spec.InitContainers {
+		c := &pod.Spec.InitContainers[i]
+		if err := validateContainerSecurityContext(c.Name, c.SecurityContext); err != nil {
+			return err
+		}
+	}
+	for i := range pod.Spec.Containers {
+		c := &pod.Spec.Containers[i]
+		if err := validateContainerSecurityContext(c.Name, c.SecurityContext); err != nil {
+			return err
+		}
+	}
+	for i := range pod.Spec.EphemeralContainers {
+		c := &pod.Spec.EphemeralContainers[i]
+		if err := validateContainerSecurityContext(c.Name, c.SecurityContext); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func findContainerSecurityContext(pod *corev1.Pod, containerName string) (*corev1.SecurityContext, bool) {
+	if pod == nil || containerName == "" {
+		return nil, false
+	}
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == containerName {
+			return pod.Spec.Containers[i].SecurityContext, true
+		}
+	}
+	for i := range pod.Spec.InitContainers {
+		if pod.Spec.InitContainers[i].Name == containerName {
+			return pod.Spec.InitContainers[i].SecurityContext, true
+		}
+	}
+	for i := range pod.Spec.EphemeralContainers {
+		if pod.Spec.EphemeralContainers[i].Name == containerName {
+			return pod.Spec.EphemeralContainers[i].SecurityContext, true
+		}
+	}
+	return nil, false
+}
+
 // PrepareResourceClaims runs on the DRA slow path BEFORE CRI RunPodSandbox.
 // It refuses non-empty batches while the NRI plugin is disconnected so kubelet
 // cannot proceed to create an unconfined Pod sandbox.
@@ -946,9 +1164,13 @@ func (d *Driver) PrepareResourceClaims(ctx context.Context, claims []*resourceap
 	for _, claim := range claims {
 		res, status := d.prepareResourceClaim(ctx, claim)
 		metrics.DRAPluginRequestsTotal.WithLabelValues(methodPrepareResourceClaims, status).Inc()
-		if res.Err != nil && d.eventRecorder != nil {
-			d.eventRecorder.Eventf(claim, corev1.EventTypeWarning, eventReasonPrepareFailed,
-				"failed to prepare agents.net claim %s/%s: %v", claim.Namespace, claim.Name, res.Err)
+		if res.Err != nil {
+			klog.ErrorS(res.Err, "failed to prepare agents.net claim",
+				"claim", klog.KRef(claim.Namespace, claim.Name), "claimUID", claim.UID)
+			if d.eventRecorder != nil {
+				d.eventRecorder.Eventf(claim, corev1.EventTypeWarning, eventReasonPrepareFailed,
+					"failed to prepare agents.net claim %s/%s: %s", claim.Namespace, claim.Name, sanitizeEventError(res.Err))
+			}
 		}
 		results[claim.UID] = res
 	}
@@ -983,23 +1205,60 @@ func (d *Driver) prepareResourceClaim(ctx context.Context, claim *resourceapi.Re
 	var matchedResult *resourceapi.DeviceRequestAllocationResult
 	for i := range claim.Status.Allocation.Devices.Results {
 		res := &claim.Status.Allocation.Devices.Results[i]
-		if res.Driver == d.driverName {
-			matchedResult = res
-			break
+		if res.Driver != d.driverName {
+			continue
 		}
+		if matchedResult != nil {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("claim %s/%s contains multiple %s device allocations; only one is allowed per claim", claim.Namespace, claim.Name, d.driverName),
+			}, metrics.StatusFailed
+		}
+		matchedResult = res
 	}
 	if matchedResult == nil {
 		return kubeletplugin.PrepareResult{}, metrics.StatusNoop
+	}
+	if matchedResult.AdminAccess != nil && *matchedResult.AdminAccess {
+		return kubeletplugin.PrepareResult{
+			Err: fmt.Errorf("claim %s/%s requests adminAccess for %s, which is forbidden", claim.Namespace, claim.Name, d.driverName),
+		}, metrics.StatusFailed
 	}
 
 	netParams, err := params.DecodeForRequest(claim.Status.Allocation.Devices.Config, d.driverName, matchedResult.Request)
 	if err != nil {
 		return kubeletplugin.PrepareResult{Err: fmt.Errorf("decode dra-agents-net parameters for claim %s/%s: %w", claim.Namespace, claim.Name, err)}, metrics.StatusFailed
 	}
+	if !netParams.AllowsNamespace(claim.Namespace) {
+		return kubeletplugin.PrepareResult{
+			Err: fmt.Errorf("namespace %q is not allowed by DeviceClass %q", claim.Namespace, requestDeviceClassName(claim, matchedResult.Request)),
+		}, metrics.StatusFailed
+	}
 
 	existing, existed := d.store.Get(podUID)
+	if existed && existing.ClaimUID != "" && existing.ClaimUID != claim.UID {
+		return kubeletplugin.PrepareResult{
+			Err: fmt.Errorf("multiple %s ResourceClaims per pod are forbidden (pod %s already bound to claim %s, rejecting %s)", d.driverName, podUID, existing.ClaimUID, claim.UID),
+		}, metrics.StatusFailed
+	}
+
 	serviceAccount := existing.ServiceAccount
-	if podObj := d.lookupPod(claim.Namespace, reserved.Name); podObj != nil && podObj.UID == podUID {
+	podObj, err := d.resolvePod(ctx, claim.Namespace, reserved.Name, podUID)
+	if err != nil {
+		return kubeletplugin.PrepareResult{
+			Err: fmt.Errorf("lookup pod %s/%s for claim %s/%s: %w", claim.Namespace, reserved.Name, claim.Namespace, claim.Name, err),
+		}, metrics.StatusFailed
+	}
+	if podObj != nil {
+		if podObj.Spec.HostNetwork {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("dra-agents-net forbids hostNetwork pods (%s/%s)", claim.Namespace, reserved.Name),
+			}, metrics.StatusFailed
+		}
+		if err := validatePodContainerCapabilities(podObj); err != nil {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("pod %s/%s: %w", claim.Namespace, reserved.Name, err),
+			}, metrics.StatusFailed
+		}
 		if podObj.Spec.ServiceAccountName != "" {
 			serviceAccount = podObj.Spec.ServiceAccountName
 		}
@@ -1009,6 +1268,27 @@ func (d *Driver) prepareResourceClaim(ctx context.Context, claim *resourceapi.Re
 	if netParams.DNS != nil {
 		dnsEP = netParams.DNS.EnforcementPoint
 	}
+	for _, ep := range []*apis.PolicyEnforcementPointConfig{netParams.PolicyEnforcementPoint, dnsEP} {
+		if ep == nil || ep.Auth == nil || ep.Auth.Type != apis.PEPAuthTypePodCertificate {
+			continue
+		}
+		if ep.Auth.PodCertificate == nil || ep.Auth.PodCertificate.SignerName == "" {
+			return kubeletplugin.PrepareResult{
+				Err: errors.New("podCertificate.signerName is required when auth.type is PodCertificate"),
+			}, metrics.StatusFailed
+		}
+		if podObj == nil {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("pod %s/%s (uid %s) is required to validate PodCertificate volume", claim.Namespace, reserved.Name, podUID),
+			}, metrics.StatusFailed
+		}
+		if err := auth.ValidatePodCertificateVolume(podObj, netParams.PodCertVolumeName, ep.Auth.PodCertificate.SignerName); err != nil {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("validate PodCertificate volume for pod %s/%s: %w", claim.Namespace, reserved.Name, err),
+			}, metrics.StatusFailed
+		}
+	}
+
 	identity := d.buildWorkloadIdentity(podUID, existing.SandboxID, reserved.Name, claim.Namespace, serviceAccount, netParams.Custom)
 	paths, err := d.tunnel.EnsureListener(ctx, podUID, tunnel.ListenerConfig{
 		Identity:               identity,
@@ -1016,8 +1296,9 @@ func (d *Driver) prepareResourceClaim(ctx context.Context, claim *resourceapi.Re
 		DNSMode:                netParams.EffectiveDNSMode(),
 		DNSEnforcementPoint:    dnsEP,
 		PodCertVolumeName:      netParams.PodCertVolumeName,
-		MaxConnections:         int(*netParams.MaxConnections),
-		IdleTimeoutSeconds:     int(*netParams.IdleTimeoutSeconds),
+		MaxConnections:         effectiveMaxConnections(netParams),
+		IdleTimeoutSeconds:     effectiveIdleTimeoutSeconds(netParams),
+		AllowLiteralIPs:        netParams.AllowLiteralIPs,
 	})
 	if err != nil {
 		return kubeletplugin.PrepareResult{Err: fmt.Errorf("start agents.net listener for pod %s: %w", podUID, err)}, metrics.StatusFailed
@@ -1045,26 +1326,27 @@ func (d *Driver) prepareResourceClaim(ctx context.Context, claim *resourceapi.Re
 		shareID = string(*matchedResult.ShareID)
 	}
 	podCfg := store.PodConfig{
-		PodUID:          podUID,
-		PodName:         reserved.Name,
-		PodNamespace:    claim.Namespace,
-		ServiceAccount:  serviceAccount,
-		ClaimUID:        claim.UID,
-		ClaimNamespace:  claim.Namespace,
-		ClaimName:       claim.Name,
-		DeviceName:      matchedResult.Device,
-		PoolName:        matchedResult.Pool,
-		ShareID:         shareID,
-		SandboxID:       existing.SandboxID,
-		NetNS:           existing.NetNS,
-		GuestIP:         existing.GuestIP,
-		Parameters:      netParams,
-		SocketPaths:     paths,
-		CABundle:        caBundle,
-		LastNRIActivity: existing.LastNRIActivity,
+		PodUID:            podUID,
+		PodName:           reserved.Name,
+		PodNamespace:      claim.Namespace,
+		ServiceAccount:    serviceAccount,
+		ClaimUID:          claim.UID,
+		ClaimNamespace:    claim.Namespace,
+		ClaimName:         claim.Name,
+		DeviceName:        matchedResult.Device,
+		PoolName:          matchedResult.Pool,
+		ShareID:           shareID,
+		SandboxID:         existing.SandboxID,
+		ConfinedSandboxID: existing.ConfinedSandboxID,
+		NetNS:             existing.NetNS,
+		GuestIP:           existing.GuestIP,
+		Parameters:        netParams,
+		SocketPaths:       paths,
+		CABundle:          caBundle,
+		LastNRIActivity:   existing.LastNRIActivity,
 	}
 	if err := d.store.Upsert(podCfg); err != nil {
-		if !existed {
+		if !existed && !errors.Is(err, store.ErrClaimConflict) {
 			_ = d.tunnel.Remove(podUID)
 		}
 		return kubeletplugin.PrepareResult{Err: fmt.Errorf("checkpoint pod config for %s: %w", podUID, err)}, metrics.StatusFailed
@@ -1174,7 +1456,7 @@ func (d *Driver) Synchronize(ctx context.Context, pods []*nriapi.PodSandbox, con
 			if d.ingress != nil {
 				d.ingress.Revoke(uid)
 			}
-			d.stopHostTun(uid, false)
+			d.stopHostTun(uid, true)
 			_ = d.tunnel.Remove(uid)
 			if err := d.store.Delete(uid); err == nil && d.ingress != nil {
 				d.ingress.Allow(uid)
@@ -1187,14 +1469,8 @@ func (d *Driver) Synchronize(ctx context.Context, pods []*nriapi.PodSandbox, con
 			_ = d.store.UpdateSandbox(uid, pod.GetId(), ns, time.Time{})
 		}
 
-		maxConns := int(params.DefaultMaxConnections)
-		if cfg.Parameters.MaxConnections != nil {
-			maxConns = int(*cfg.Parameters.MaxConnections)
-		}
-		idleSecs := int(params.DefaultIdleTimeoutSeconds)
-		if cfg.Parameters.IdleTimeoutSeconds != nil {
-			idleSecs = int(*cfg.Parameters.IdleTimeoutSeconds)
-		}
+		maxConns := effectiveMaxConnections(cfg.Parameters)
+		idleSecs := effectiveIdleTimeoutSeconds(cfg.Parameters)
 
 		identity := d.buildWorkloadIdentity(
 			uid,
@@ -1216,20 +1492,60 @@ func (d *Driver) Synchronize(ctx context.Context, pods []*nriapi.PodSandbox, con
 			PodCertVolumeName:      cfg.Parameters.PodCertVolumeName,
 			MaxConnections:         maxConns,
 			IdleTimeoutSeconds:     idleSecs,
+			AllowLiteralIPs:        cfg.Parameters.AllowLiteralIPs,
 		}); err != nil {
 			klog.ErrorS(err, "failed to restore agents.net listener during Synchronize", "podUID", uid)
+			_ = d.store.UpdateConfinedSandbox(uid, "")
 			continue
 		}
 
-		if ns != "" && !d.hasHostTun(uid) {
-			preserveNICReturn := cfg.Parameters.ConfinementMode == apis.ConfinementModeNetworkPolicyDenyAll &&
+		if ns == "" {
+			klog.ErrorS(nil, "live prepared Pod has no network namespace during Synchronize; revoking tunnel",
+				"pod", klog.KRef(pod.GetNamespace(), pod.GetName()), "podUID", uid)
+			d.stopHostTun(uid, false)
+			d.tunnel.Revoke(uid)
+			if d.ingress != nil {
+				d.ingress.Revoke(uid)
+			}
+			_ = d.store.UpdateConfinedSandbox(uid, "")
+			continue
+		}
+
+		if err := d.enforcePodConfinement(pod, cfg, ns, true); err != nil {
+			klog.ErrorS(err, "failed to enforce Pod confinement during Synchronize; revoking tunnel",
+				"pod", klog.KRef(pod.GetNamespace(), pod.GetName()), "podUID", uid)
+			d.stopHostTun(uid, false)
+			d.tunnel.Revoke(uid)
+			if d.ingress != nil {
+				d.ingress.Revoke(uid)
+			}
+			_ = d.store.UpdateConfinedSandbox(uid, "")
+			continue
+		}
+
+		if !d.hasHostTun(uid) {
+			preserveNICReturn := !isL2VethRuntime(pod.GetRuntimeHandler()) &&
+				cfg.Parameters.ConfinementMode == apis.ConfinementModeNetworkPolicyDenyAll &&
 				cfg.Parameters.EffectiveNICBlockMode() == apis.NICBlockModeDisabled
-			guestIP, err := d.startHostTun(uid, ns, pod.GetRuntimeHandler(), pod.GetIps(), cfg.SocketPaths.PodRootDir, cfg.SocketPaths.EgressSocketPath, maxConns, preserveNICReturn, cfg.Parameters.EffectiveDNSMode())
+			guestIP, err := d.startHostTun(uid, ns, pod.GetRuntimeHandler(), pod.GetIps(), cfg.SocketPaths.PodRootDir, cfg.SocketPaths.EgressSocketPath, maxConns, idleSecs, cfg.Parameters.AllowLiteralIPs, preserveNICReturn, cfg.Parameters.EffectiveDNSMode())
 			if err != nil {
-				klog.ErrorS(err, "failed to restore kube-netstack attachment during Synchronize", "podUID", uid)
-			} else if guestIP != "" && guestIP != cfg.GuestIP {
+				klog.ErrorS(err, "failed to restore kube-netstack attachment during Synchronize; revoking tunnel",
+					"pod", klog.KRef(pod.GetNamespace(), pod.GetName()), "podUID", uid)
+				d.tunnel.Revoke(uid)
+				if d.ingress != nil {
+					d.ingress.Revoke(uid)
+				}
+				_ = d.store.UpdateConfinedSandbox(uid, "")
+				continue
+			}
+			if guestIP != "" && guestIP != cfg.GuestIP {
 				_ = d.store.UpdateGuestIP(uid, guestIP)
 			}
+		}
+
+		if err := d.store.UpdateConfinedSandbox(uid, pod.GetId()); err != nil {
+			klog.ErrorS(err, "failed to record confined sandbox during Synchronize",
+				"pod", klog.KRef(pod.GetNamespace(), pod.GetName()), "podUID", uid)
 		}
 	}
 
@@ -1263,7 +1579,7 @@ func (d *Driver) reportMissingPlumbing(pod *nriapi.PodSandbox, runningCtrs []*nr
 	ns := getNetworkNamespace(pod)
 	if ns == "" {
 		missing = append(missing, "pod-netns")
-	} else if !isL2VethRuntime(pod.GetRuntimeHandler()) {
+	} else {
 		mode := cfg.Parameters.ConfinementMode
 		if mode == "" {
 			mode = apis.ConfinementModePodNetworkIsolated
@@ -1274,7 +1590,7 @@ func (d *Driver) reportMissingPlumbing(pod *nriapi.PodSandbox, runningCtrs []*nr
 				missing = append(missing, "loopback-only-netns")
 			}
 		case apis.ConfinementModeNetworkPolicyDenyAll:
-			if cfg.Parameters.EffectiveNICBlockMode() == apis.NICBlockModeDropAll {
+			if !isL2VethRuntime(pod.GetRuntimeHandler()) && cfg.Parameters.EffectiveNICBlockMode() == apis.NICBlockModeDropAll {
 				hasRoutes, err := d.netns.HasNonLoopbackRoutes(ns)
 				if err != nil {
 					klog.ErrorS(err, "failed to inspect Pod routes during Synchronize",
@@ -1352,6 +1668,37 @@ func podObjectRef(pod *nriapi.PodSandbox) *corev1.ObjectReference {
 	}
 }
 
+func (d *Driver) enforcePodConfinement(pod *nriapi.PodSandbox, cfg store.PodConfig, ns string, allowExistingHostTun bool) error {
+	mode := cfg.Parameters.ConfinementMode
+	if mode == "" {
+		mode = apis.ConfinementModePodNetworkIsolated
+	}
+
+	runtimeHandler := pod.GetRuntimeHandler()
+	switch mode {
+	case apis.ConfinementModePodNetworkIsolated:
+		if err := d.netns.VerifyLoopbackOnly(ns, allowExistingHostTun); err != nil {
+			return fmt.Errorf("PodNetworkIsolated check failed for pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
+		}
+	case apis.ConfinementModeNetworkPolicyDenyAll:
+		// Under nicBlockMode=Disabled, defer eth0 isolation to CNI NetworkPolicy
+		// so host-to-Pod kubelet probes and CNI drop visibility keep working.
+		// For L2 veth runtimes (gVisor runsc), startL2VethHostTun verifies a single
+		// veth interface and severs host kernel routing by moving the host peer.
+		if !isL2VethRuntime(runtimeHandler) && cfg.Parameters.EffectiveNICBlockMode() == apis.NICBlockModeDropAll {
+			if err := d.netns.FlushNonLoopbackRoutes(ns); err != nil {
+				return fmt.Errorf("NetworkPolicyDenyAll route flush failed for pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
+			}
+			if err := d.netns.BlockNonLoopbackNICs(ns, true); err != nil {
+				return fmt.Errorf("NetworkPolicyDenyAll tc NIC blocking failed for pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported confinementMode %q for pod %s/%s", mode, pod.GetNamespace(), pod.GetName())
+	}
+	return nil
+}
+
 // RunPodSandbox runs synchronously once per Pod before any container starts.
 // For standard containers it confines the Pod netns (verifying loopback-only or
 // flushing routes and blocking non-loopback NICs) and injects a persistent tun0
@@ -1377,40 +1724,9 @@ func (d *Driver) RunPodSandbox(_ context.Context, pod *nriapi.PodSandbox) error 
 		return fmt.Errorf("dra-agents-net forbids hostNetwork pods (%s/%s)", pod.GetNamespace(), pod.GetName())
 	}
 
-	mode := cfg.Parameters.ConfinementMode
-	if mode == "" {
-		mode = apis.ConfinementModePodNetworkIsolated
-	}
-
-	runtimeHandler := pod.GetRuntimeHandler()
-	if !isL2VethRuntime(runtimeHandler) {
-		switch mode {
-		case apis.ConfinementModePodNetworkIsolated:
-			allowExistingHostTun := cfg.NetNS == ns
-			if err := d.netns.VerifyLoopbackOnly(ns, allowExistingHostTun); err != nil {
-				status = metrics.StatusFailed
-				return fmt.Errorf("PodNetworkIsolated check failed for pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
-			}
-		case apis.ConfinementModeNetworkPolicyDenyAll:
-			// Under nicBlockMode=Disabled, defer eth0 isolation to CNI NetworkPolicy
-			// so host-to-Pod kubelet probes and CNI drop visibility keep working.
-			if cfg.Parameters.EffectiveNICBlockMode() == apis.NICBlockModeDropAll {
-				if err := d.netns.FlushNonLoopbackRoutes(ns); err != nil {
-					status = metrics.StatusFailed
-					return fmt.Errorf("NetworkPolicyDenyAll route flush failed for pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
-				}
-				if err := d.netns.BlockNonLoopbackNICs(ns, true); err != nil {
-					status = metrics.StatusFailed
-					return fmt.Errorf("NetworkPolicyDenyAll tc NIC blocking failed for pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
-				}
-			}
-		default:
-			status = metrics.StatusFailed
-			return fmt.Errorf("unsupported confinementMode %q for pod %s/%s", mode, pod.GetNamespace(), pod.GetName())
-		}
-	} else if mode != apis.ConfinementModePodNetworkIsolated && mode != apis.ConfinementModeNetworkPolicyDenyAll {
+	if err := d.enforcePodConfinement(pod, cfg, ns, cfg.NetNS == ns); err != nil {
 		status = metrics.StatusFailed
-		return fmt.Errorf("unsupported confinementMode %q for pod %s/%s", mode, pod.GetNamespace(), pod.GetName())
+		return err
 	}
 
 	// Re-arm the tunnel and ingress state in case kubelet is recreating the PodSandbox
@@ -1420,22 +1736,31 @@ func (d *Driver) RunPodSandbox(_ context.Context, pod *nriapi.PodSandbox) error 
 		d.ingress.Allow(podUID)
 	}
 
-	maxConns := int(params.DefaultMaxConnections)
-	if cfg.Parameters.MaxConnections != nil {
-		maxConns = int(*cfg.Parameters.MaxConnections)
+	runtimeHandler := pod.GetRuntimeHandler()
+	mode := cfg.Parameters.ConfinementMode
+	if mode == "" {
+		mode = apis.ConfinementModePodNetworkIsolated
 	}
+	maxConns := effectiveMaxConnections(cfg.Parameters)
+	idleSecs := effectiveIdleTimeoutSeconds(cfg.Parameters)
 	preserveNICReturn := !isL2VethRuntime(runtimeHandler) &&
 		mode == apis.ConfinementModeNetworkPolicyDenyAll &&
 		cfg.Parameters.EffectiveNICBlockMode() == apis.NICBlockModeDisabled
-	guestIP, err := d.startHostTun(podUID, ns, runtimeHandler, pod.GetIps(), cfg.SocketPaths.PodRootDir, cfg.SocketPaths.EgressSocketPath, maxConns, preserveNICReturn, cfg.Parameters.EffectiveDNSMode())
+	guestIP, err := d.startHostTun(podUID, ns, runtimeHandler, pod.GetIps(), cfg.SocketPaths.PodRootDir, cfg.SocketPaths.EgressSocketPath, maxConns, idleSecs, cfg.Parameters.AllowLiteralIPs, preserveNICReturn, cfg.Parameters.EffectiveDNSMode())
 	if err != nil {
 		status = metrics.StatusFailed
 		return fmt.Errorf("start kube-netstack in pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
 	}
 
 	if err := d.store.UpdateSandbox(podUID, pod.GetId(), ns, d.clock.Now().UTC()); err != nil {
+		d.stopHostTun(podUID, false)
 		status = metrics.StatusFailed
 		return fmt.Errorf("record pod netns: %w", err)
+	}
+	if err := d.store.UpdateConfinedSandbox(podUID, pod.GetId()); err != nil {
+		d.stopHostTun(podUID, false)
+		status = metrics.StatusFailed
+		return fmt.Errorf("record confined pod sandbox: %w", err)
 	}
 	if guestIP != "" {
 		if err := d.store.UpdateGuestIP(podUID, guestIP); err != nil {
@@ -1445,6 +1770,7 @@ func (d *Driver) RunPodSandbox(_ context.Context, pod *nriapi.PodSandbox) error 
 		cfg.GuestIP = guestIP
 	}
 	cfg.SandboxID = pod.GetId()
+	cfg.ConfinedSandboxID = pod.GetId()
 	cfg.NetNS = ns
 
 	_ = d.store.UpdateIdentity(podUID, pod.GetName(), pod.GetNamespace(), cfg.ServiceAccount)
@@ -1458,7 +1784,7 @@ func (d *Driver) RunPodSandbox(_ context.Context, pod *nriapi.PodSandbox) error 
 // CreateContainer runs per container in the Pod and injects /etc/resolv.conf,
 // materialized Pod CA certificates, and non-clobbering CA/ingress env vars via
 // ContainerAdjustment with zero CDI files.
-func (d *Driver) CreateContainer(_ context.Context, pod *nriapi.PodSandbox, ctr *nriapi.Container) (*nriapi.ContainerAdjustment, []*nriapi.ContainerUpdate, error) {
+func (d *Driver) CreateContainer(ctx context.Context, pod *nriapi.PodSandbox, ctr *nriapi.Container) (*nriapi.ContainerAdjustment, []*nriapi.ContainerUpdate, error) {
 	start := time.Now()
 	status := metrics.StatusNoop
 	defer func() {
@@ -1470,11 +1796,25 @@ func (d *Driver) CreateContainer(_ context.Context, pod *nriapi.PodSandbox, ctr 
 	if !ok {
 		return nil, nil, nil
 	}
+
+	if cfg.ConfinedSandboxID == "" || cfg.ConfinedSandboxID != pod.GetId() || !d.hasHostTun(podUID) {
+		status = metrics.StatusFailed
+		return nil, nil, fmt.Errorf("refusing to start container %q in unconfined sandbox %q for pod %s/%s",
+			ctr.GetName(), pod.GetId(), pod.GetNamespace(), pod.GetName())
+	}
+
+	if err := d.validateCreateContainerSecurity(ctx, pod, ctr); err != nil {
+		status = metrics.StatusFailed
+		return nil, nil, err
+	}
+
 	d.store.TouchNRIActivity(podUID, d.clock.Now().UTC())
 
 	adj := &nriapi.ContainerAdjustment{}
 	changed := false
 	desiredEnv := make(map[string]string)
+
+	bindMountOpts := []string{"rbind", "ro", "nosuid", "nodev", "noexec"}
 
 	if cfg.SocketPaths.ResolvConfPath != "" {
 		changed = true
@@ -1483,7 +1823,7 @@ func (d *Driver) CreateContainer(_ context.Context, pod *nriapi.PodSandbox, ctr 
 			Destination: containerResolvConfPath,
 			Source:      cfg.SocketPaths.ResolvConfPath,
 			Type:        "bind",
-			Options:     []string{"rbind", "ro"},
+			Options:     slices.Clone(bindMountOpts),
 		})
 	}
 
@@ -1494,18 +1834,20 @@ func (d *Driver) CreateContainer(_ context.Context, pod *nriapi.PodSandbox, ctr 
 	// Inject materialized Pod CA bundles into every container in the Pod.
 	if cfg.CABundle.MergedHostPath != "" && cfg.Parameters.CATrust != nil && cfg.Parameters.CATrust.Mode != apis.CATrustModeNone {
 		changed = true
+		adj.RemoveMount(catrust.ContainerCABundlePath)
 		adj.AddMount(&nriapi.Mount{
 			Destination: catrust.ContainerCABundlePath,
 			Source:      cfg.CABundle.MergedHostPath,
 			Type:        "bind",
-			Options:     []string{"rbind", "ro"},
+			Options:     slices.Clone(bindMountOpts),
 		})
 		if cfg.CABundle.ExtraHostPath != "" {
+			adj.RemoveMount(catrust.ContainerExtraCAPath)
 			adj.AddMount(&nriapi.Mount{
 				Destination: catrust.ContainerExtraCAPath,
 				Source:      cfg.CABundle.ExtraHostPath,
 				Type:        "bind",
-				Options:     []string{"rbind", "ro"},
+				Options:     slices.Clone(bindMountOpts),
 			})
 		}
 		caMode := cfg.Parameters.CATrust.Mode
@@ -1524,6 +1866,40 @@ func (d *Driver) CreateContainer(_ context.Context, pod *nriapi.PodSandbox, ctr 
 		return nil, nil, nil
 	}
 	return adj, nil, nil
+}
+
+// validateCreateContainerSecurity checks the attested Kubernetes Pod spec for
+// privileged containers or forbidden CAP_NET_ADMIN / CAP_NET_RAW capabilities
+// (including ephemeral containers added after PrepareResourceClaims). NRI v0.12.5
+// does not expose Linux capability sets on nriapi.LinuxContainer.
+func (d *Driver) validateCreateContainerSecurity(ctx context.Context, pod *nriapi.PodSandbox, ctr *nriapi.Container) error {
+	podUID := types.UID(pod.GetUid())
+	ctrName := ctr.GetName()
+	if ctrName == "" {
+		return nil
+	}
+	podObj := d.lookupPod(pod.GetNamespace(), pod.GetName())
+	if podObj != nil && podObj.UID != podUID {
+		podObj = nil
+	}
+	sc, found := findContainerSecurityContext(podObj, ctrName)
+	if !found && d.kubeClient != nil && pod.GetNamespace() != "" && pod.GetName() != "" {
+		fetched, err := d.kubeClient.CoreV1().Pods(pod.GetNamespace()).Get(ctx, pod.GetName(), metav1.GetOptions{})
+		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				return fmt.Errorf("lookup pod %s/%s to validate container %q capabilities: %w", pod.GetNamespace(), pod.GetName(), ctrName, err)
+			}
+		} else if fetched.UID == podUID {
+			sc, found = findContainerSecurityContext(fetched, ctrName)
+		}
+	}
+	if !found {
+		return nil
+	}
+	if err := validateContainerSecurityContext(ctrName, sc); err != nil {
+		return fmt.Errorf("pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
+	}
+	return nil
 }
 
 // StopPodSandbox immediately revokes the current sandbox's listeners and closes all active tunnels.
@@ -1549,6 +1925,7 @@ func (d *Driver) StopPodSandbox(_ context.Context, pod *nriapi.PodSandbox) error
 	}
 	d.stopHostTun(podUID, false)
 	d.tunnel.Revoke(podUID)
+	_ = d.store.UpdateConfinedSandbox(podUID, "")
 	d.reportResourceClaimDeviceStatusAsync(cfg, false)
 	status = metrics.StatusSuccess
 	return nil
@@ -1686,6 +2063,13 @@ func (d *Driver) reportResourceClaimDeviceStatusAsync(cfg store.PodConfig, ready
 			claim, err := d.kubeClient.ResourceV1().ResourceClaims(cfg.ClaimNamespace).Get(ctx, cfg.ClaimName, metav1.GetOptions{})
 			if err != nil {
 				return err
+			}
+			if cfg.ClaimUID != "" && claim.UID != cfg.ClaimUID {
+				klog.V(2).InfoS("skipping ResourceClaim.status.devices update: claim UID changed",
+					"claim", cfg.ClaimNamespace+"/"+cfg.ClaimName,
+					"expectedUID", cfg.ClaimUID,
+					"actualUID", claim.UID)
+				return nil
 			}
 			updated := claim.DeepCopy()
 			replaced := false

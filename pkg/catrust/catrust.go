@@ -21,6 +21,7 @@ package catrust
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -50,9 +51,9 @@ const (
 	mergedBundleFilename = "agent-ca.pem"
 	extraBundleFilename  = "agent-extra-ca.pem"
 
-	// maxCABundleBytes caps host CA bundle reads to prevent OOM DoS from
-	// oversized files or special devices.
-	maxCABundleBytes = 4 * 1024 * 1024
+	// maxTotalCABundleBytes caps cumulative raw and decoded PEM bytes across all
+	// CA bundle sources to prevent memory and tmpfs exhaustion.
+	maxTotalCABundleBytes = 4 << 20
 )
 
 // defaultSystemRootFiles lists standard Linux distribution system CA bundle locations.
@@ -141,10 +142,10 @@ func (m *Materializer) Materialize(
 
 	mergedPath := filepath.Join(outDir, mergedBundleFilename)
 	extraPath := filepath.Join(outDir, extraBundleFilename)
-	if err := os.WriteFile(mergedPath, mergedBuf.Bytes(), 0o644); err != nil {
+	if err := writeFileNoFollowIfChanged(mergedPath, mergedBuf.Bytes(), 0o644); err != nil {
 		return MaterializedBundle{}, fmt.Errorf("write merged CA bundle %q: %w", mergedPath, err)
 	}
-	if err := os.WriteFile(extraPath, customBytes, 0o644); err != nil {
+	if err := writeFileNoFollowIfChanged(extraPath, customBytes, 0o644); err != nil {
 		return MaterializedBundle{}, fmt.Errorf("write extra CA bundle %q: %w", extraPath, err)
 	}
 
@@ -195,15 +196,27 @@ func EnvVars(mergedPath, extraPath string) map[string]string {
 
 // LoadSourcesPEM resolves one or more SandboxCASource entries in namespace, strictly
 // extracts valid X.509 CERTIFICATE PEM blocks (ignoring any private keys or non-cert
-// blocks), and returns the concatenated PEM bundle.
+// blocks), deduplicates certificates by SHA-256 fingerprint, caps cumulative raw and
+// decoded bytes at maxTotalCABundleBytes, and returns the concatenated PEM bundle.
 func LoadSourcesPEM(ctx context.Context, kubeClient kubernetes.Interface, sources []apis.CASource, namespace string) ([]byte, error) {
 	var buf bytes.Buffer
+	seen := make(map[[sha256.Size]byte]struct{})
+	var totalRawBytes int64
 	for i, src := range sources {
-		raw, err := loadSource(ctx, kubeClient, src, namespace)
+		remainingRaw := int64(maxTotalCABundleBytes) - totalRawBytes
+		if remainingRaw <= 0 {
+			return nil, fmt.Errorf("ca source[%d] (%s): cumulative CA bundle size exceeds maximum of %d bytes", i, src.Type, maxTotalCABundleBytes)
+		}
+		raw, err := loadSource(ctx, kubeClient, src, namespace, remainingRaw)
 		if err != nil {
 			return nil, fmt.Errorf("ca source[%d] (%s): %w", i, src.Type, err)
 		}
-		cleanPEM, err := normalizeAndValidateCertPEM(raw)
+		totalRawBytes += int64(len(raw))
+		if totalRawBytes > maxTotalCABundleBytes {
+			return nil, fmt.Errorf("ca source[%d] (%s): cumulative CA bundle raw size exceeds maximum of %d bytes", i, src.Type, maxTotalCABundleBytes)
+		}
+		remainingOut := maxTotalCABundleBytes - buf.Len()
+		cleanPEM, err := normalizeAndValidateCertPEM(raw, seen, remainingOut)
 		if err != nil {
 			return nil, fmt.Errorf("ca source[%d] (%s): %w", i, src.Type, err)
 		}
@@ -212,7 +225,7 @@ func LoadSourcesPEM(ctx context.Context, kubeClient kubernetes.Interface, source
 	return buf.Bytes(), nil
 }
 
-func loadSource(ctx context.Context, kubeClient kubernetes.Interface, src apis.CASource, namespace string) ([]byte, error) {
+func loadSource(ctx context.Context, kubeClient kubernetes.Interface, src apis.CASource, namespace string, maxBytes int64) ([]byte, error) {
 	switch src.Type {
 	case apis.CASourceTypeConfigMap:
 		if src.ConfigMapRef == nil || src.ConfigMapRef.Name == "" {
@@ -233,6 +246,9 @@ func loadSource(ctx context.Context, kubeClient kubernetes.Interface, src apis.C
 		if !ok || strings.TrimSpace(val) == "" {
 			return nil, fmt.Errorf("ConfigMap %s/%s missing non-empty key %q", namespace, cm.Name, key)
 		}
+		if int64(len(val)) > maxBytes {
+			return nil, fmt.Errorf("ConfigMap %s/%s key %q exceeds cumulative maximum allowed size of %d bytes", namespace, cm.Name, key, maxTotalCABundleBytes)
+		}
 		return []byte(val), nil
 
 	case apis.CASourceTypeClusterTrustBundle:
@@ -248,14 +264,19 @@ func loadSource(ctx context.Context, kubeClient kubernetes.Interface, src apis.C
 			if err != nil {
 				return nil, fmt.Errorf("get ClusterTrustBundle %q: %w", ref.Name, err)
 			}
+			if int64(len(ctb.Spec.TrustBundle)) > maxBytes {
+				return nil, fmt.Errorf("ClusterTrustBundle %q exceeds cumulative maximum allowed size of %d bytes", ref.Name, maxTotalCABundleBytes)
+			}
 			return []byte(ctb.Spec.TrustBundle), nil
 		}
 		if ref.SignerName == "" {
 			return nil, errors.New("clusterTrustBundle requires name or signerName")
 		}
 		listOpts := metav1.ListOptions{}
+		var sel labels.Selector
 		if ref.LabelSelector != nil {
-			sel, err := metav1.LabelSelectorAsSelector(ref.LabelSelector)
+			var err error
+			sel, err = metav1.LabelSelectorAsSelector(ref.LabelSelector)
 			if err != nil {
 				return nil, fmt.Errorf("invalid labelSelector: %w", err)
 			}
@@ -272,13 +293,17 @@ func loadSource(ctx context.Context, kubeClient kubernetes.Interface, src apis.C
 			if item.Spec.SignerName != ref.SignerName {
 				continue
 			}
-			if ref.LabelSelector != nil {
-				sel, _ := metav1.LabelSelectorAsSelector(ref.LabelSelector)
-				if !sel.Matches(labels.Set(item.Labels)) {
-					continue
-				}
+			if sel != nil && !sel.Matches(labels.Set(item.Labels)) {
+				continue
 			}
 			matched++
+			addBytes := int64(len(item.Spec.TrustBundle))
+			if !strings.HasSuffix(item.Spec.TrustBundle, "\n") {
+				addBytes++
+			}
+			if int64(out.Len())+addBytes > maxBytes {
+				return nil, fmt.Errorf("ClusterTrustBundle signerName %q exceeds cumulative maximum allowed size of %d bytes", ref.SignerName, maxTotalCABundleBytes)
+			}
 			out.WriteString(item.Spec.TrustBundle)
 			if !strings.HasSuffix(item.Spec.TrustBundle, "\n") {
 				out.WriteByte('\n')
@@ -293,7 +318,7 @@ func loadSource(ctx context.Context, kubeClient kubernetes.Interface, src apis.C
 		if src.HostPath == "" {
 			return nil, errors.New("hostPath is required")
 		}
-		data, err := readBoundedRegularFile(src.HostPath, maxCABundleBytes)
+		data, err := readBoundedRegularFile(src.HostPath, maxBytes)
 		if err != nil {
 			return nil, fmt.Errorf("read host CA file %q: %w", src.HostPath, err)
 		}
@@ -305,10 +330,25 @@ func loadSource(ctx context.Context, kubeClient kubernetes.Interface, src apis.C
 }
 
 func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	// Admin HostPath CA sources are routinely mounted via Kubernetes ConfigMap
+	// or Secret volumes (atomic ..data symlinks) or OS CA bundle symlinks.
+	// Use O_NONBLOCK + regular-file verification + byte cap without O_NOFOLLOW.
+	return readBoundedFile(path, maxBytes, false)
+}
+
+func readBoundedFile(path string, maxBytes int64, noFollow bool) ([]byte, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("path %q must be absolute", path)
 	}
-	f, err := os.Open(path)
+	var (
+		f   *os.File
+		err error
+	)
+	if noFollow {
+		f, err = openReadNoFollow(path)
+	} else {
+		f, err = openReadNonBlock(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +361,9 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("path %q is not a regular file", path)
 	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("file %q exceeds maximum allowed size of %d bytes", path, maxBytes)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, err
@@ -331,18 +374,61 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+// writeFileNoFollowIfChanged writes content to path without following symlinks and
+// skips rewriting when the existing regular file already holds identical bytes.
+// Avoiding O_TRUNC on idempotent retries prevents transiently blanking live
+// bind-mounted CA bundles inside running containers.
+func writeFileNoFollowIfChanged(path string, content []byte, perm os.FileMode) error {
+	f, err := openReadWriteNoFollow(path, perm)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return fmt.Errorf("path %q is not a regular file", path)
+	}
+	if info.Size() == int64(len(content)) {
+		existing, err := io.ReadAll(io.LimitReader(f, int64(len(content))+1))
+		if err != nil {
+			_ = f.Close()
+			return err
+		}
+		if bytes.Equal(existing, content) {
+			return f.Close()
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Truncate(int64(len(content))); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func (m *Materializer) loadSystemRoots() ([]byte, error) {
 	if m.systemRootsPath != "" {
-		data, err := readBoundedRegularFile(m.systemRootsPath, maxCABundleBytes)
+		data, err := readBoundedFile(m.systemRootsPath, maxTotalCABundleBytes, false)
 		if err != nil {
 			return nil, err
 		}
-		return normalizeAndValidateCertPEM(data)
+		return normalizeAndValidateCertPEM(data, nil, maxTotalCABundleBytes)
 	}
 	for _, candidate := range defaultSystemRootFiles {
-		data, err := readBoundedRegularFile(candidate, maxCABundleBytes)
+		data, err := readBoundedFile(candidate, maxTotalCABundleBytes, false)
 		if err == nil && len(data) > 0 {
-			if clean, perr := normalizeAndValidateCertPEM(data); perr == nil {
+			if clean, perr := normalizeAndValidateCertPEM(data, nil, maxTotalCABundleBytes); perr == nil {
 				return clean, nil
 			}
 		}
@@ -350,7 +436,10 @@ func (m *Materializer) loadSystemRoots() ([]byte, error) {
 	return nil, errors.New("no readable system root CA bundle found on host")
 }
 
-func normalizeAndValidateCertPEM(raw []byte) ([]byte, error) {
+func normalizeAndValidateCertPEM(raw []byte, seen map[[sha256.Size]byte]struct{}, maxOutBytes int) ([]byte, error) {
+	if seen == nil {
+		seen = make(map[[sha256.Size]byte]struct{})
+	}
 	var out bytes.Buffer
 	count := 0
 	rest := raw
@@ -367,9 +456,18 @@ func normalizeAndValidateCertPEM(raw []byte) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid X.509 certificate in PEM bundle: %w", err)
 		}
-		// Re-encode strictly from cert.Raw so arbitrary PEM headers are never copied.
-		out.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 		count++
+		fp := sha256.Sum256(cert.Raw)
+		if _, dup := seen[fp]; dup {
+			continue
+		}
+		seen[fp] = struct{}{}
+		// Re-encode strictly from cert.Raw so arbitrary PEM headers are never copied.
+		encoded := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+		if maxOutBytes >= 0 && out.Len()+len(encoded) > maxOutBytes {
+			return nil, fmt.Errorf("decoded CA bundle exceeds maximum allowed size of %d bytes", maxTotalCABundleBytes)
+		}
+		out.Write(encoded)
 	}
 	if count == 0 {
 		return nil, errors.New("no valid CERTIFICATE PEM blocks found")

@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // policyJSON builds a descriptor with the given rule objects and optional
@@ -108,6 +112,11 @@ func TestDescriptorValidation(t *testing.T) {
 		"depth negative":         policyJSON(`{"suffix":"example","depth":-1}`, ""),
 		"depth too large":        policyJSON(`{"suffix":"example","depth":127}`, ""),
 		"id too long":            policyJSON(`{"id":"`+strings.Repeat("i", 65)+`","name":"a.example"}`, ""),
+		"idna literal name":      policyJSON(`{"name":"8.8.8。8"}`, ""),
+		"short ipv4 name":        policyJSON(`{"name":"127.1"}`, ""),
+		"hex ipv4 name":          policyJSON(`{"name":"0x7f000001"}`, ""),
+		"invalid namespace":      policyJSON(``, `,"allowed_namespaces":["Bad_NS"]`),
+		"empty namespace":        policyJSON(``, `,"allowed_namespaces":[""]`),
 	} {
 		if _, err := loadDescriptor([]byte(bad), ""); err == nil {
 			t.Errorf("%s: invalid descriptor accepted", name)
@@ -119,6 +128,7 @@ func TestDescriptorValidation(t *testing.T) {
 		policyJSON(``, `,"features":{}`),
 		policyJSON(``, `,"resolved_addresses":[{"cidr":"10.0.0.0/8"},{"cidr":"127.0.0.1/32"},{"cidr":"169.254.169.254/32"},{"cidr":"fd00::/8"},{"cidr":"::1/128"},{"cidr":"100.64.0.0/10"},{"cidr":"::ffff:10.1.0.0/112"}]`),
 		policyJSON(`{"suffix":"example.com","depth":1}`, ""),
+		policyJSON(``, `,"allowed_namespaces":["agents","sandbox-1"]`),
 	} {
 		if _, err := loadDescriptor([]byte(good), ""); err != nil {
 			t.Errorf("valid descriptor rejected: %v\n%s", err, good)
@@ -397,5 +407,237 @@ func TestPolicyUnavailable(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), `"reason":"policy-unavailable"`) {
 		t.Fatalf("audit: %s", output.String())
+	}
+}
+
+// TestIDNALiteralIPAndNumericTLDBypass verifies that UTS #46 Unicode-dot and
+// fullwidth-digit IP literals as well as non-canonical numeric/hex IPv4 forms
+// cannot bypass literal-IP controls under a wildcard name rule.
+func TestIDNALiteralIPAndNumericTLDBypass(t *testing.T) {
+	var lookups atomic.Int32
+	setResolver(t, func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	p := setPolicy(t, policyJSON(`{"name":"*"}`, ""))
+	ctx := context.Background()
+
+	cases := []string{
+		"8.8.8。8",
+		"10.96.0。1",
+		"１０．９６．０．１",
+		"127.1",
+		"0177.0.0.1",
+		"2130706433",
+		"0x7f000001",
+		"127.0.0.0x1",
+		"0X7F000001",
+	}
+	for _, host := range cases {
+		t.Run(host, func(t *testing.T) {
+			v := p.authorize(ctx, host, "443", "tcp")
+			if v.reason != "malformed-target" || v.status != 400 {
+				t.Fatalf("authorize(%q) = %+v, want 400 malformed-target", host, v)
+			}
+			dv := p.authorizeDNS(ctx, host)
+			if dv.reason != "malformed-target" {
+				t.Fatalf("authorizeDNS(%q) = %+v, want malformed-target", host, dv)
+			}
+		})
+	}
+	if lookups.Load() != 0 {
+		t.Fatalf("malformed literal bypass triggered %d DNS lookups, want 0", lookups.Load())
+	}
+}
+
+// TestIPv6SSRFRangesAndLiteralRuleTransport checks that IPv4-compatible IPv6
+// (::/96), IPv4-translated IPv6 (::ffff:0:0:0/96), and 6to4 relay anycast
+// (192.88.99.0/24) are blocked as non-public, and that a UDP-only literal rule
+// cannot admit a resolved private address for TCP.
+func TestIPv6SSRFRangesAndLiteralRuleTransport(t *testing.T) {
+	p := setPolicy(t, policyJSON(
+		`{"name":"*","ports":[53,443],"transports":["tcp","udp"]},{"ip":"10.9.9.9","ports":[53],"transports":["udp"]}`,
+		`,"features":{"udp":true}`,
+	))
+	answers := map[string][]string{
+		"v4compat.example":  {"::127.0.0.1", "::169.254.169.254"},
+		"siit.example":      {"::ffff:0:127.0.0.1", "::ffff:0:10.0.0.1"},
+		"relay6to4.example": {"192.88.99.1"},
+		"udp-only.example":  {"10.9.9.9"},
+	}
+	setResolver(t, func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		var addrs []netip.Addr
+		for _, raw := range answers[host] {
+			addrs = append(addrs, netip.MustParseAddr(raw))
+		}
+		return addrs, nil
+	})
+	ctx := context.Background()
+	for _, host := range []string{"v4compat.example", "siit.example", "relay6to4.example"} {
+		if v := p.authorize(ctx, host, "443", "tcp"); v.reason != "resolved-address-denied" {
+			t.Errorf("%s: got %+v, want resolved-address-denied", host, v)
+		}
+	}
+	// UDP-only literal rule for 10.9.9.9:53 must NOT permit TCP to udp-only.example:53.
+	if v := p.authorize(ctx, "udp-only.example", "53", "tcp"); v.reason != "resolved-address-denied" {
+		t.Fatalf("TCP bypassed UDP-only literal rule: %+v", v)
+	}
+	// UDP to udp-only.example:53 matches the UDP-only literal rule.
+	if v := p.authorize(ctx, "udp-only.example", "53", "udp"); v.reason != "" || len(v.addresses) != 1 {
+		t.Fatalf("UDP to UDP-only literal failed: %+v", v)
+	}
+}
+
+// TestRootedLookupQueriesFQDN verifies that rootedLookup always sends a rooted
+// FQDN (trailing dot) on the wire so resolv.conf search domains are bypassed.
+func TestRootedLookupQueriesFQDN(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	queried := make(chan string, 4)
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, peer, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var qp dnsmessage.Parser
+			hdr, err := qp.Start(buf[:n])
+			if err != nil {
+				continue
+			}
+			q, err := qp.Question()
+			if err != nil {
+				continue
+			}
+			queried <- q.Name.String()
+			var addrs []netip.Addr
+			if q.Type == dnsmessage.TypeA {
+				addrs = []netip.Addr{netip.MustParseAddr("93.184.216.34")}
+			}
+			reply, err := buildDoHWireResponse(hdr, q, dnsmessage.RCodeSuccess, addrs)
+			if err != nil {
+				continue
+			}
+			_, _ = pc.WriteTo(reply, peer)
+		}
+	}()
+
+	lookup := rootedLookup(pinnedResolver(pc.LocalAddr().String()))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	addrs, err := lookup(ctx, "ip4", "singlelabel")
+	if err != nil {
+		t.Fatalf("rootedLookup failed: %v", err)
+	}
+	if len(addrs) != 1 || addrs[0].String() != "93.184.216.34" {
+		t.Fatalf("addrs = %v, want [93.184.216.34]", addrs)
+	}
+	select {
+	case qname := <-queried:
+		if qname != "singlelabel." {
+			t.Fatalf("wire query name = %q, want rooted %q", qname, "singlelabel.")
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for DNS query")
+	}
+}
+
+func TestAllowedServiceAccountsEnforcement(t *testing.T) {
+	if _, err := loadDescriptor([]byte(`{
+		"agents_net_policy": 1,
+		"version": "v1",
+		"sandbox": "demo",
+		"default": "deny",
+		"allowed_service_accounts": ["missing-slash"],
+		"rules": []
+	}`), "g1"); err == nil {
+		t.Fatal("expected error for invalid allowed_service_accounts entry without slash")
+	}
+
+	p, err := loadDescriptor([]byte(`{
+		"agents_net_policy": 1,
+		"version": "v1",
+		"sandbox": "demo",
+		"default": "deny",
+		"allowed_namespaces": ["agents-net-demo"],
+		"allowed_service_accounts": ["agents-net-demo/coding-agent"],
+		"rules": []
+	}`), "g1")
+	if err != nil {
+		t.Fatalf("loadDescriptor: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		s          session
+		wantOK     bool
+		wantReason string
+	}{
+		{
+			name: "matching principal and attributes",
+			s: session{
+				principal:  "k8s://agents-net-demo/coding-agent/coding-agent-0",
+				attributes: `ns="agents-net-demo", sa="coding-agent", pod="coding-agent-0"`,
+			},
+			wantOK: true,
+		},
+		{
+			name: "wrong service account in allowed namespace",
+			s: session{
+				principal:  "k8s://agents-net-demo/default/rogue",
+				attributes: `ns="agents-net-demo", sa="default", pod="rogue"`,
+			},
+			wantOK:     false,
+			wantReason: "service-account-not-allowed",
+		},
+		{
+			name: "wrong namespace with matching service account name",
+			s: session{
+				principal:  "k8s://other-ns/coding-agent/pod-1",
+				attributes: `ns="other-ns", sa="coding-agent", pod="pod-1"`,
+			},
+			wantOK:     false,
+			wantReason: "namespace-not-allowed",
+		},
+		{
+			name: "missing service account degrades to deny",
+			s: session{
+				principal:  "k8s://agents-net-demo/coding-agent-0",
+				attributes: `ns="agents-net-demo", pod="coding-agent-0"`,
+			},
+			wantOK:     false,
+			wantReason: "service-account-not-allowed",
+		},
+		{
+			name: "disagreeing principal and attribute service accounts",
+			s: session{
+				principal:  "k8s://agents-net-demo/coding-agent/pod-1",
+				attributes: `ns="agents-net-demo", sa="default", pod="pod-1"`,
+			},
+			wantOK:     false,
+			wantReason: "service-account-not-allowed",
+		},
+		{
+			name: "quoted comma cannot spoof sa attribute",
+			s: session{
+				principal:  "k8s://agents-net-demo/default/pod-1",
+				attributes: `ns="agents-net-demo", note="x, sa=\"coding-agent\"", sa="default"`,
+			},
+			wantOK:     false,
+			wantReason: "service-account-not-allowed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, ok := p.authorizeIdentity(tc.s)
+			if ok != tc.wantOK || reason != tc.wantReason {
+				t.Fatalf("authorizeIdentity(%+v) = (%q, %v), want (%q, %v)", tc.s, reason, ok, tc.wantReason, tc.wantOK)
+			}
+		})
 	}
 }

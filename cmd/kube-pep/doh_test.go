@@ -115,10 +115,11 @@ func TestConnectProxyDoHPolicyAndNXDOMAIN(t *testing.T) {
 		return rec.Code, hdr.RCode, addrs
 	}
 
-	// 1. Disallowed name returns NXDOMAIN without ever invoking upstream DNS (blocks DNS exfiltration).
+	// 1. Disallowed name returns REFUSED uniformly without ever invoking upstream DNS
+	// (blocks DNS exfiltration and internal DNS existence oracles).
 	code, rcode, addrs := queryDoH(t, "secret.attacker.example.", dnsmessage.TypeA)
-	if code != http.StatusOK || rcode != dnsmessage.RCodeNameError || len(addrs) != 0 {
-		t.Fatalf("disallowed query = (%d, %v, %v), want (200, NXDOMAIN, [])", code, rcode, addrs)
+	if code != http.StatusOK || rcode != dnsmessage.RCodeRefused || len(addrs) != 0 {
+		t.Fatalf("disallowed query = (%d, %v, %v), want (200, REFUSED, [])", code, rcode, addrs)
 	}
 	if upstreamLookups.Load() != 0 {
 		t.Fatalf("disallowed query triggered %d upstream DNS lookups, want 0", upstreamLookups.Load())
@@ -145,5 +146,122 @@ func TestConnectProxyDoHPolicyAndNXDOMAIN(t *testing.T) {
 	code, _, _ = queryDoH(t, "echo.agents.svc.cluster.local.", dnsmessage.TypeA)
 	if code != http.StatusMethodNotAllowed {
 		t.Fatalf("doh=false status = %d, want 405", code)
+	}
+}
+
+func TestDoHQueryHardening(t *testing.T) {
+	rawPolicy := []byte(`{
+		"agents_net_policy": 1,
+		"version": "doh-hardening",
+		"sandbox": "test-sb",
+		"default": "deny",
+		"features": {"h2": true, "doh": true},
+		"rules": [{"id": "allow-any", "name": "*"}]
+	}`)
+	p, err := loadDescriptor(rawPolicy, "gen-doh")
+	if err != nil {
+		t.Fatalf("loadDescriptor: %v", err)
+	}
+	prevPolicy := current.Swap(p)
+	defer current.Store(prevPolicy)
+
+	var upstreamLookups atomic.Int32
+	prevLookup := lookupNetIP
+	lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		upstreamLookups.Add(1)
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	defer func() { lookupNetIP = prevLookup }()
+
+	buildRaw := func(t *testing.T, hdr dnsmessage.Header, questions ...dnsmessage.Question) []byte {
+		t.Helper()
+		b := dnsmessage.NewBuilder(nil, hdr)
+		if len(questions) > 0 {
+			if err := b.StartQuestions(); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range questions {
+				if err := b.Question(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		raw, err := b.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	cases := []struct {
+		name      string
+		query     []byte
+		wantRCode dnsmessage.RCode
+	}{
+		{
+			name: "QR=1 response packet",
+			query: buildRaw(t, dnsmessage.Header{ID: 1, Response: true}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("api.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+			}),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name:      "QDCOUNT=0",
+			query:     buildRaw(t, dnsmessage.Header{ID: 2}),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "QDCOUNT=2",
+			query: buildRaw(t, dnsmessage.Header{ID: 3},
+				dnsmessage.Question{Name: dnsmessage.MustNewName("a.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
+				dnsmessage.Question{Name: dnsmessage.MustNewName("b.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
+			),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "non-IN class",
+			query: buildRaw(t, dnsmessage.Header{ID: 4}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("version.bind."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassCHAOS,
+			}),
+			wantRCode: dnsmessage.RCodeRefused,
+		},
+		{
+			name: "TXT qtype",
+			query: buildRaw(t, dnsmessage.Header{ID: 5}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("exfil.example."), Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET,
+			}),
+			wantRCode: dnsmessage.RCodeRefused,
+		},
+		{
+			name: "SRV qtype",
+			query: buildRaw(t, dnsmessage.Header{ID: 6}, dnsmessage.Question{
+				Name: dnsmessage.MustNewName("svc.example."), Type: dnsmessage.TypeSRV, Class: dnsmessage.ClassINET,
+			}),
+			wantRCode: dnsmessage.RCodeRefused,
+		},
+	}
+
+	handler := serveH2(session{peer: "test-peer", id: "1"})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader(tc.query))
+			req.Header.Set("Content-Type", dohMediaType)
+			rec := httptest.NewRecorder()
+			handler(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 with DNS rcode %v", rec.Code, tc.wantRCode)
+			}
+			var parser dnsmessage.Parser
+			hdr, err := parser.Start(rec.Body.Bytes())
+			if err != nil {
+				t.Fatalf("parse reply: %v", err)
+			}
+			if !hdr.Response || hdr.RCode != tc.wantRCode {
+				t.Fatalf("reply rcode = %v (response=%v), want %v", hdr.RCode, hdr.Response, tc.wantRCode)
+			}
+		})
+	}
+	if upstreamLookups.Load() != 0 {
+		t.Fatalf("rejected DoH queries triggered %d upstream DNS lookups, want 0", upstreamLookups.Load())
 	}
 }

@@ -48,6 +48,10 @@ const (
 	// EgressSocketName is the standardized agents.net egress UDS filename.
 	EgressSocketName = "egress.sock"
 
+	// DefaultMaxTotalConnections is the default node-wide concurrent tunnel cap
+	// across all Pods to prevent exhausting RLIMIT_NOFILE.
+	DefaultMaxTotalConnections = 16384
+
 	defaultDialTimeout = 10 * time.Second
 	defaultHeadTimeout = 10 * time.Second
 	defaultMaxConns    = 1024
@@ -74,13 +78,15 @@ type AuditRecord struct {
 // ListenerConfig configures a single Pod's agents.net egress UDS listener and its
 // mTLS Policy Enforcement Point (PEP) forwarding channel.
 type ListenerConfig struct {
-	Identity               auth.WorkloadIdentity
-	PolicyEnforcementPoint *apis.PolicyEnforcementPointConfig
-	DNSMode                apis.DNSMode
-	DNSEnforcementPoint    *apis.PolicyEnforcementPointConfig
-	PodCertVolumeName      string
-	MaxConnections         int
-	IdleTimeoutSeconds     int
+	Identity                auth.WorkloadIdentity
+	PolicyEnforcementPoint  *apis.PolicyEnforcementPointConfig
+	DNSMode                 apis.DNSMode
+	DNSEnforcementPoint     *apis.PolicyEnforcementPointConfig
+	PodCertVolumeName       string
+	MaxConnections          int
+	IdleTimeoutSeconds      int
+	AllowLiteralIPs         bool
+	DisableFilesystemSocket bool
 }
 
 // ManagerOption customizes a tunnel Manager.
@@ -112,21 +118,43 @@ func WithTimeouts(dialTimeout, headTimeout time.Duration) ManagerOption {
 	}
 }
 
+// WithDisableFilesystemSocket disables creating host filesystem egress.sock
+// listeners so sandboxes exclusively use kernel socketpairs via ServeConn.
+func WithDisableFilesystemSocket(disable bool) ManagerOption {
+	return func(m *Manager) {
+		m.disableFilesystemSocket = disable
+	}
+}
+
+// WithMaxTotalConnections configures the node-wide active connection cap
+// across all Pod listeners managed by this Manager.
+func WithMaxTotalConnections(maxConns int) ManagerOption {
+	return func(m *Manager) {
+		if maxConns > 0 {
+			m.maxTotalConns = int64(maxConns)
+		}
+	}
+}
+
 // Manager owns per-Pod agents.net Unix domain socket listeners on a node.
 type Manager struct {
-	rootDir     string
-	authRes     *auth.Resolver
-	dialTimeout time.Duration
-	headTimeout time.Duration
-	dialNet     func(ctx context.Context, network, addr string) (net.Conn, error)
+	rootDir                 string
+	authRes                 *auth.Resolver
+	dialTimeout             time.Duration
+	headTimeout             time.Duration
+	dialNet                 func(ctx context.Context, network, addr string) (net.Conn, error)
+	disableFilesystemSocket bool
+	maxTotalConns           int64
+	expectedPeerUID         atomic.Uint32
 
 	auditMu  sync.Mutex
 	auditOut io.Writer
 
-	mu        sync.Mutex
-	listeners map[types.UID]*sandboxListener
-	podLocks  map[types.UID]*podLockEntry
-	connSeq   atomic.Uint64
+	mu          sync.Mutex
+	listeners   map[types.UID]*sandboxListener
+	podLocks    map[types.UID]*podLockEntry
+	connSeq     atomic.Uint64
+	activeConns atomic.Int64
 }
 
 type podLockEntry struct {
@@ -169,14 +197,16 @@ func NewManager(rootDir string, authResolver *auth.Resolver, opts ...ManagerOpti
 		return nil, fmt.Errorf("create tunnel socket root %q: %w", cleanRoot, err)
 	}
 	m := &Manager{
-		rootDir:     cleanRoot,
-		authRes:     authResolver,
-		dialTimeout: defaultDialTimeout,
-		headTimeout: defaultHeadTimeout,
-		auditOut:    os.Stderr,
-		listeners:   make(map[types.UID]*sandboxListener),
-		podLocks:    make(map[types.UID]*podLockEntry),
+		rootDir:       cleanRoot,
+		authRes:       authResolver,
+		dialTimeout:   defaultDialTimeout,
+		headTimeout:   defaultHeadTimeout,
+		maxTotalConns: DefaultMaxTotalConnections,
+		auditOut:      os.Stderr,
+		listeners:     make(map[types.UID]*sandboxListener),
+		podLocks:      make(map[types.UID]*podLockEntry),
 	}
+	m.expectedPeerUID.Store(uint32(os.Geteuid()))
 	for _, opt := range opts {
 		opt(m)
 	}
@@ -270,8 +300,10 @@ func (m *Manager) EnsureListener(ctx context.Context, podUID types.UID, cfg List
 			}
 			dnsDialer = dd
 			dnsAuthMode = dnsClientCfg.AuthMode
-		} else {
-			dnsDialer = dialer
+		} else if dialer != nil {
+			// Allocate a separate upstreamDialer (with an independent HTTP/2
+			// transport) so bulk CONNECT traffic cannot head-of-line block DoH.
+			dnsDialer = dialer.cloneWithSeparateTransport()
 		}
 	}
 	closeDialers := func() {
@@ -283,46 +315,60 @@ func (m *Manager) EnsureListener(ctx context.Context, podUID types.UID, cfg List
 		}
 	}
 
-	egressDir := filepath.Join(podRoot, "egress")
-	if err := os.MkdirAll(egressDir, 0o711); err != nil {
+	if err := os.MkdirAll(podRoot, 0o711); err != nil {
 		closeDialers()
-		return store.SocketPaths{}, fmt.Errorf("mkdir egress dir %q: %w", egressDir, err)
+		return store.SocketPaths{}, fmt.Errorf("mkdir pod root %q: %w", podRoot, err)
 	}
 	paths := store.SocketPaths{
-		PodRootDir:       podRoot,
-		EgressDir:        egressDir,
-		EgressSocketPath: filepath.Join(egressDir, EgressSocketName),
+		PodRootDir: podRoot,
 	}
 
-	_ = os.Remove(paths.EgressSocketPath)
-	ln, err := net.Listen("unix", paths.EgressSocketPath)
-	if err != nil {
-		closeDialers()
-		return store.SocketPaths{}, fmt.Errorf("listen %q: %w", paths.EgressSocketPath, err)
-	}
-	if err := os.Chmod(paths.EgressSocketPath, 0o666); err != nil {
-		_ = ln.Close()
-		closeDialers()
-		return store.SocketPaths{}, fmt.Errorf("chmod %q: %w", paths.EgressSocketPath, err)
+	disableFS := m.disableFilesystemSocket || cfg.DisableFilesystemSocket
+	var ln net.Listener
+	if !disableFS {
+		egressDir := filepath.Join(podRoot, "egress")
+		if err := os.MkdirAll(egressDir, 0o700); err != nil {
+			closeDialers()
+			return store.SocketPaths{}, fmt.Errorf("mkdir egress dir %q: %w", egressDir, err)
+		}
+		if err := os.Chmod(egressDir, 0o700); err != nil {
+			closeDialers()
+			return store.SocketPaths{}, fmt.Errorf("chmod egress dir %q: %w", egressDir, err)
+		}
+		paths.EgressDir = egressDir
+		paths.EgressSocketPath = filepath.Join(egressDir, EgressSocketName)
+
+		_ = os.Remove(paths.EgressSocketPath)
+		ln, err = net.Listen("unix", paths.EgressSocketPath)
+		if err != nil {
+			closeDialers()
+			return store.SocketPaths{}, fmt.Errorf("listen %q: %w", paths.EgressSocketPath, err)
+		}
+		if err := os.Chmod(paths.EgressSocketPath, 0o600); err != nil {
+			_ = ln.Close()
+			closeDialers()
+			return store.SocketPaths{}, fmt.Errorf("chmod %q: %w", paths.EgressSocketPath, err)
+		}
 	}
 
 	revokeCtx, revokeCancel := context.WithCancel(context.Background())
 	sl := &sandboxListener{
-		manager:      m,
-		podUID:       podUID,
-		paths:        paths,
-		ln:           ln,
-		dialer:       dialer,
-		authMode:     authMode,
-		dnsMode:      cfg.DNSMode,
-		dnsDialer:    dnsDialer,
-		dnsAuthMode:  dnsAuthMode,
-		maxConns:     cfg.MaxConnections,
-		idleTimeout:  time.Duration(cfg.IdleTimeoutSeconds) * time.Second,
-		revokeCtx:    revokeCtx,
-		revokeCancel: revokeCancel,
-		identity:     cfg.Identity,
-		active:       make(map[net.Conn]func()),
+		manager:         m,
+		podUID:          podUID,
+		paths:           paths,
+		ln:              ln,
+		dialer:          dialer,
+		authMode:        authMode,
+		dnsMode:         cfg.DNSMode,
+		dnsDialer:       dnsDialer,
+		dnsAuthMode:     dnsAuthMode,
+		maxConns:        cfg.MaxConnections,
+		idleTimeout:     time.Duration(cfg.IdleTimeoutSeconds) * time.Second,
+		allowLiteralIPs: cfg.AllowLiteralIPs,
+		revokeCtx:       revokeCtx,
+		revokeCancel:    revokeCancel,
+		identity:        cfg.Identity,
+		active:          make(map[net.Conn]func()),
 	}
 
 	m.mu.Lock()
@@ -330,11 +376,13 @@ func (m *Manager) EnsureListener(ctx context.Context, podUID types.UID, cfg List
 	metrics.ActiveSandboxes.Set(float64(len(m.listeners)))
 	m.mu.Unlock()
 
-	sl.wg.Go(func() { sl.acceptLoop(ln) })
+	if ln != nil {
+		sl.wg.Go(func() { sl.acceptLoop(ln) })
 
-	if err := probeUnixSocket(paths.EgressSocketPath, 2*time.Second); err != nil {
-		_ = m.removeLocked(podUID, podRoot)
-		return store.SocketPaths{}, fmt.Errorf("readiness probe failed for %q: %w", paths.EgressSocketPath, err)
+		if err := probeUnixSocket(paths.EgressSocketPath, 2*time.Second); err != nil {
+			_ = m.removeLocked(podUID, podRoot)
+			return store.SocketPaths{}, fmt.Errorf("readiness probe failed for %q: %w", paths.EgressSocketPath, err)
+		}
 	}
 
 	return paths, nil
@@ -462,17 +510,18 @@ func probeUnixSocket(path string, timeout time.Duration) error {
 }
 
 type sandboxListener struct {
-	manager     *Manager
-	podUID      types.UID
-	paths       store.SocketPaths
-	ln          net.Listener
-	dialer      *upstreamDialer
-	authMode    string
-	dnsMode     apis.DNSMode
-	dnsDialer   *upstreamDialer
-	dnsAuthMode string
-	maxConns    int
-	idleTimeout time.Duration
+	manager         *Manager
+	podUID          types.UID
+	paths           store.SocketPaths
+	ln              net.Listener
+	dialer          *upstreamDialer
+	authMode        string
+	dnsMode         apis.DNSMode
+	dnsDialer       *upstreamDialer
+	dnsAuthMode     string
+	maxConns        int
+	idleTimeout     time.Duration
+	allowLiteralIPs bool
 
 	mu           sync.RWMutex
 	revokeCtx    context.Context
@@ -549,7 +598,9 @@ func (l *sandboxListener) stop() {
 		l.mu.Unlock()
 
 		l.revoke()
-		_ = l.ln.Close()
+		if l.ln != nil {
+			_ = l.ln.Close()
+		}
 		l.wg.Wait()
 		if l.dnsDialer != nil && l.dnsDialer != l.dialer {
 			_ = l.dnsDialer.Close()
@@ -565,6 +616,11 @@ func (l *sandboxListener) acceptLoop(ln net.Listener) {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
+		}
+		if err := verifyUnixPeerUID(conn, l.manager.expectedPeerUID.Load()); err != nil {
+			klog.V(2).InfoS("rejected unauthorized unix peer on egress.sock", "podUID", l.podUID, "err", err)
+			_ = conn.Close()
+			continue
 		}
 		if !l.admitConn(conn) {
 			l.mu.RLock()
@@ -598,6 +654,14 @@ func (l *sandboxListener) admitConn(conn net.Conn) bool {
 		_ = conn.Close()
 		return false
 	}
+	if l.manager.activeConns.Add(1) > l.manager.maxTotalConns {
+		l.manager.activeConns.Add(-1)
+		l.mu.Unlock()
+		metrics.TunnelsTotal.WithLabelValues("tcp", l.authMode, "deny", "max_connections").Inc()
+		writeH1Deny(conn, l.manager.headTimeout, http.StatusServiceUnavailable, "busy")
+		_ = conn.Close()
+		return false
+	}
 	l.active[conn] = func() {}
 	metrics.ActiveTunnels.Inc()
 	// Start handler goroutine while holding l.mu so wg.Add(1) happens-before stop()'s wg.Wait().
@@ -606,6 +670,7 @@ func (l *sandboxListener) admitConn(conn net.Conn) bool {
 			l.mu.Lock()
 			delete(l.active, conn)
 			l.mu.Unlock()
+			l.manager.activeConns.Add(-1)
 			metrics.ActiveTunnels.Dec()
 			_ = conn.Close()
 		}()
@@ -674,6 +739,19 @@ func (l *sandboxListener) serveConn(conn net.Conn) {
 		transport = "udp"
 	}
 	target := net.JoinHostPort(h.host, h.port)
+
+	if !l.allowLiteralIPs && isLiteralIPTarget(h.host) {
+		metrics.TunnelsTotal.WithLabelValues(transport, l.authMode, "deny", "literal_ip_denied").Inc()
+		l.emitAudit(AuditRecord{
+			Connection: connID,
+			Transport:  transport,
+			Target:     target,
+			Decision:   "deny",
+			Reason:     "literal-ip-denied",
+		})
+		writeH1Deny(conn, l.manager.headTimeout, http.StatusForbidden, "literal-ip-denied")
+		return
+	}
 
 	if l.dialer == nil {
 		metrics.TunnelsTotal.WithLabelValues(transport, l.authMode, "deny", "upstream_unavailable").Inc()

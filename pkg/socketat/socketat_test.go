@@ -17,11 +17,13 @@
 package socketat
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"testing"
@@ -150,6 +152,85 @@ func runCrossNetNSHelper(t *testing.T) {
 	// DialAt must reject non-IP hostnames so DNS resolution never spawns goroutines across netns.
 	if _, err := DialAt(int(podNS.Fd()), "tcp", "localhost:80", time.Second); err == nil {
 		t.Fatalf("expected error for non-IP address in DialAt")
+	}
+
+	// VerifyNonHostNetNSFD and DoAtNonHostNSPath must accept the distinct pod netns
+	// and reject the host netns.
+	if err := VerifyNonHostNetNSFD(int(hostNS.Fd())); !errors.Is(err, ErrHostNetNS) {
+		t.Fatalf("VerifyNonHostNetNSFD(hostNS) = %v, want ErrHostNetNS", err)
+	}
+	if err := VerifyNonHostNetNSFD(int(podNS.Fd())); err != nil {
+		t.Fatalf("VerifyNonHostNetNSFD(podNS) unexpected error: %v", err)
+	}
+	enteredPodNS := false
+	podFDPath := fmt.Sprintf("/proc/self/fd/%d", podNS.Fd())
+	if err := DoAtNonHostNSPath(podFDPath, func() error {
+		enteredPodNS = true
+		return nil
+	}); err != nil {
+		t.Fatalf("DoAtNonHostNSPath(podNS) unexpected error: %v", err)
+	}
+	if !enteredPodNS {
+		t.Fatalf("DoAtNonHostNSPath(podNS) did not execute callback")
+	}
+}
+
+func TestVerifyNonHostNetNSFDAndDoAtNonHostNSPathRejectHostAndNonNSFS(t *testing.T) {
+	// 1. /proc/self/ns/net (host netns) must be rejected fail-closed with ErrHostNetNS.
+	selfNS, err := os.Open("/proc/self/ns/net")
+	if err != nil {
+		t.Fatalf("open /proc/self/ns/net: %v", err)
+	}
+	defer func() { _ = selfNS.Close() }()
+
+	if err := VerifyNonHostNetNSFD(int(selfNS.Fd())); !errors.Is(err, ErrHostNetNS) {
+		t.Fatalf("VerifyNonHostNetNSFD(/proc/self/ns/net) = %v, want ErrHostNetNS", err)
+	}
+
+	called := false
+	err = DoAtNonHostNSPath("/proc/self/ns/net", func() error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, ErrHostNetNS) {
+		t.Fatalf("DoAtNonHostNSPath(/proc/self/ns/net) = %v, want ErrHostNetNS", err)
+	}
+	if called {
+		t.Fatalf("DoAtNonHostNSPath executed callback on host netns")
+	}
+
+	// 2. Non-nsfs regular files and directories must be rejected fail-closed.
+	tmpFile := filepath.Join(t.TempDir(), "fake-netns")
+	if err := os.WriteFile(tmpFile, []byte("not-a-netns"), 0o600); err != nil {
+		t.Fatalf("write fake-netns: %v", err)
+	}
+	rf, err := os.Open(tmpFile)
+	if err != nil {
+		t.Fatalf("open fake-netns: %v", err)
+	}
+	defer func() { _ = rf.Close() }()
+
+	if err := VerifyNonHostNetNSFD(int(rf.Fd())); err == nil {
+		t.Fatalf("VerifyNonHostNetNSFD(regular file) succeeded, want error")
+	}
+
+	called = false
+	if err := DoAtNonHostNSPath(tmpFile, func() error {
+		called = true
+		return nil
+	}); err == nil {
+		t.Fatalf("DoAtNonHostNSPath(regular file) succeeded, want error")
+	}
+	if called {
+		t.Fatalf("DoAtNonHostNSPath executed callback on non-nsfs file")
+	}
+
+	// 3. Negative FD and missing path must fail closed.
+	if err := VerifyNonHostNetNSFD(-1); err == nil {
+		t.Fatalf("VerifyNonHostNetNSFD(-1) succeeded, want error")
+	}
+	if err := DoAtNonHostNSPath("/nonexistent/dra-agents-net/ns", func() error { return nil }); err == nil {
+		t.Fatalf("DoAtNonHostNSPath(missing) succeeded, want error")
 	}
 }
 

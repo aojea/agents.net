@@ -89,9 +89,16 @@ func TestRequestHeadCorpus(t *testing.T) {
 		{"oversized head", "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\nX-Pad: " + strings.Repeat("a", maxHeadBytes) + "\r\n\r\n", 431, "head-too-large", 0},
 		{"denied destination with trailing bytes", "CONNECT 192.0.2.1:443 HTTP/1.1\r\nHost: 192.0.2.1:443\r\n\r\n" + after, 403, "ip-not-on-allowlist", 0},
 		{"allowed host on an unlisted port", "CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n", 403, "port-not-allowed", 0},
-		{"connect-udp upgrade with UDP disabled", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\n\r\n", 403, "udp-disabled", 0},
-		{"connect-udp upgrade without Connection: Upgrade", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nUpgrade: connect-udp\r\n\r\n", 400, "malformed-upgrade", 0},
-		{"connect-udp upgrade with a wrong template", "GET /masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\n\r\n", 400, "malformed-template", 0},
+		{"connect-udp upgrade with UDP disabled", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 403, "udp-disabled", 0},
+		{"connect-udp upgrade without Connection: Upgrade", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 400, "malformed-upgrade", 0},
+		{"connect-udp upgrade without Capsule-Protocol", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\n\r\n", 400, "missing-capsule-protocol", 0},
+		{"connect-udp upgrade with false Capsule-Protocol", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?0\r\n\r\n", 400, "missing-capsule-protocol", 0},
+		{"connect-udp upgrade with a wrong template", "GET /masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 400, "malformed-template", 0},
+		{"connect-udp upgrade missing trailing slash", "GET /.well-known/masque/udp/127.0.0.1/" + port + " HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 400, "malformed-template", 0},
+		{"connect-udp upgrade double trailing slash", "GET /.well-known/masque/udp/127.0.0.1/" + port + "// HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 400, "malformed-template", 0},
+		{"connect-udp upgrade leading double slash", "GET //.well-known/masque/udp/127.0.0.1/" + port + "/ HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 400, "malformed-template", 0},
+		{"connect-udp upgrade with query string", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/?x=1 HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 400, "malformed-upgrade", 0},
+		{"connect-udp upgrade with fragment", "GET /.well-known/masque/udp/127.0.0.1/" + port + "/#frag HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n", 400, "malformed-upgrade", 0},
 		{"websocket upgrade", "GET / HTTP/1.1\r\nHost: boundary\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", 405, "connect-only", 0},
 	}
 	for _, test := range cases {
@@ -142,7 +149,7 @@ func FuzzReadHead(f *testing.F) {
 	for _, seed := range []string{
 		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
 		"CONNECT [2001:db8::1]:443 HTTP/1.1\r\nHost: [2001:db8::1]:443\r\n\r\n",
-		"GET /.well-known/masque/udp/example.com/53/ HTTP/1.1\r\nHost: b\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\n\r\n",
+		"GET /.well-known/masque/udp/example.com/53/ HTTP/1.1\r\nHost: b\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n",
 		"CONNECT  HTTP/1.1\r\n\r\n", "CONNECT a:1 HTTP/2.0\r\n\r\n", "\r\n\r\n", "CONNECT",
 		"CONNECT a:1 HTTP/1.1\r\nHost: a:1\r\nHost: b:2\r\n\r\n",
 		"CONNECT a:1 HTTP/1.1\r\nX:\x01\r\n\r\n", "CONNECT a:1 HTTP/1.1\r\n Folded: yes\r\n\r\n",
@@ -184,6 +191,8 @@ func FuzzAuthorize(f *testing.F) {
 	for _, seed := range [][2]string{
 		{"api.example", "443"}, {"127.0.0.1", "443"}, {"::1", "443"}, {"::ffff:169.254.169.254", "80"},
 		{"fe80::1%eth0", "443"}, {"API.EXAMPLE.", "0"}, {"", ""}, {"a", "65536"}, {"metadata.example", "80"},
+		{"8.8.8。8", "443"}, {"10.96.0。1", "443"}, {"127.1", "443"}, {"0177.0.0.1", "443"},
+		{"2130706433", "443"}, {"0x7f000001", "443"},
 	} {
 		f.Add(seed[0], seed[1])
 	}
@@ -214,6 +223,11 @@ func FuzzAuthorize(f *testing.F) {
 		}
 		if _, isLiteral := netip.ParseAddr(strings.ToLower(host)); isLiteral == nil && reason == "" {
 			t.Fatalf("unlisted literal %q authorized", host)
+		}
+		if ascii, err := nameProfile.ToASCII(strings.TrimSuffix(strings.ToLower(host), ".")); err == nil {
+			if _, isLiteral := netip.ParseAddr(ascii); isLiteral == nil && reason == "" {
+				t.Fatalf("unlisted post-IDNA literal %q (ascii %q) authorized", host, ascii)
+			}
 		}
 		for _, address := range addresses {
 			if !publicAddress(address) {

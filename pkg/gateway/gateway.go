@@ -31,6 +31,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -40,8 +41,11 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 
 	"github.com/aojea/agents.net/pkg/apis"
+	"github.com/aojea/agents.net/pkg/auth"
 )
 
 const (
@@ -59,15 +63,42 @@ const (
 	maxInterimResponses = 8
 )
 
+// RoutingMode selects how Handler resolves the destination Pod for inbound requests.
+type RoutingMode string
+
+const (
+	// RoutingModePath routes strictly via /agents/<namespace>/<pod>[:<port>]/<path>
+	// and never falls back to X-Agents-Net-* headers.
+	RoutingModePath RoutingMode = "path"
+	// RoutingModeHeaders routes strictly via X-Agents-Net-* request headers.
+	RoutingModeHeaders RoutingMode = "headers"
+	// RoutingModeBoth routes /agents/<namespace>/<pod>[:<port>]/<path> by path and
+	// falls back to X-Agents-Net-* headers for other paths.
+	RoutingModeBoth RoutingMode = "both"
+)
+
+// ParseRoutingMode validates and converts a string routing mode flag value.
+func ParseRoutingMode(raw string) (RoutingMode, error) {
+	mode := RoutingMode(strings.ToLower(strings.TrimSpace(raw)))
+	switch mode {
+	case RoutingModePath, RoutingModeHeaders, RoutingModeBoth:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("invalid routing mode %q (want %q, %q, or %q)", raw, RoutingModePath, RoutingModeHeaders, RoutingModeBoth)
+	}
+}
+
 // RouteEntry holds the live ingress routing target discovered from one ResourceClaim.
 type RouteEntry struct {
-	ClaimKey     string
-	PodNamespace string
-	PodName      string
-	PodUID       string
-	SandboxID    string
-	NodeName     string
-	Ingress      apis.IngressStatus
+	ClaimKey       string
+	ClaimNamespace string
+	ClaimName      string
+	PodNamespace   string
+	PodName        string
+	PodUID         string
+	SandboxID      string
+	NodeName       string
+	Ingress        apis.IngressStatus
 }
 
 // Registry maintains a thread-safe index of live Pod ingress endpoints discovered
@@ -96,8 +127,10 @@ func NewRegistry(driverName string) *Registry {
 }
 
 // SyncClaim indexes or removes the ingress endpoint advertised by claim.
-// Claims that are not Ready, have no Pod reservation, or advertise no IngressStatus
-// are evicted immediately so revoked sandboxes stop receiving traffic.
+// Claims that are not Ready, have no valid Pod allocation/reservation, or
+// advertise no valid IngressStatus are evicted immediately so revoked sandboxes
+// stop receiving traffic. A claim whose PodUID is already owned by a different
+// ResourceClaim is refused so cross-claim updates cannot hijack byPodUID.
 func (r *Registry) SyncClaim(claim *resourceapi.ResourceClaim) {
 	if claim == nil {
 		return
@@ -110,6 +143,15 @@ func (r *Registry) SyncClaim(claim *resourceapi.ResourceClaim) {
 	r.deleteLocked(claimKey)
 	if !ok {
 		return
+	}
+	if entry.PodUID != "" {
+		if existing, exists := r.byPodUID[entry.PodUID]; exists && !sameClaim(existing, entry) {
+			klog.ErrorS(nil, "refusing to overwrite existing PodUID route owned by a different ResourceClaim",
+				"podUID", entry.PodUID,
+				"existingClaim", existing.ClaimKey,
+				"conflictingClaim", entry.ClaimKey)
+			return
+		}
 	}
 	r.byClaim[claimKey] = entry
 	if entry.PodNamespace != "" && entry.PodName != "" {
@@ -135,12 +177,16 @@ func (r *Registry) deleteLocked(claimKey string) {
 	}
 	delete(r.byClaim, claimKey)
 	pk := podKey(prev.PodNamespace, prev.PodName)
-	if cur, exists := r.byPod[pk]; exists && cur.ClaimKey == claimKey {
+	if cur, exists := r.byPod[pk]; exists && sameClaim(cur, prev) {
 		delete(r.byPod, pk)
 	}
-	if cur, exists := r.byPodUID[prev.PodUID]; exists && cur.ClaimKey == claimKey {
+	if cur, exists := r.byPodUID[prev.PodUID]; exists && sameClaim(cur, prev) {
 		delete(r.byPodUID, prev.PodUID)
 	}
+}
+
+func sameClaim(a, b RouteEntry) bool {
+	return a.ClaimNamespace == b.ClaimNamespace && a.ClaimName == b.ClaimName && a.ClaimKey == b.ClaimKey
 }
 
 // LookupByPod returns the live ingress route for namespace/podName.
@@ -160,6 +206,9 @@ func (r *Registry) LookupByUID(podUID string) (RouteEntry, bool) {
 }
 
 func (r *Registry) extractRoute(claim *resourceapi.ResourceClaim, claimKey string) (RouteEntry, bool) {
+	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) == 0 {
+		return RouteEntry{}, false
+	}
 	if len(claim.Status.ReservedFor) != 1 {
 		return RouteEntry{}, false
 	}
@@ -167,10 +216,19 @@ func (r *Registry) extractRoute(claim *resourceapi.ResourceClaim, claimKey strin
 	if ref.APIGroup != "" || ref.Resource != "pods" || ref.Name == "" || ref.UID == "" {
 		return RouteEntry{}, false
 	}
+	if err := auth.ValidatePodUID(ref.UID); err != nil {
+		return RouteEntry{}, false
+	}
 
 	for i := range claim.Status.Devices {
 		dev := &claim.Status.Devices[i]
-		if dev.Driver != r.driverName || dev.Data == nil || len(dev.Data.Raw) == 0 {
+		if dev.Driver != r.driverName {
+			continue
+		}
+		if !isDeviceAllocated(claim.Status.Allocation, dev) {
+			continue
+		}
+		if dev.Data == nil || len(dev.Data.Raw) == 0 {
 			continue
 		}
 		if !isDeviceReady(dev.Conditions) {
@@ -183,7 +241,7 @@ func (r *Registry) extractRoute(claim *resourceapi.ResourceClaim, claimKey strin
 		if status.APIVersion != apis.DeviceStatusAPIVersion || status.Kind != apis.DeviceStatusKind {
 			continue
 		}
-		if status.PodUID != "" && status.PodUID != string(ref.UID) {
+		if status.PodUID == "" || status.PodUID != string(ref.UID) {
 			return RouteEntry{}, false
 		}
 		if status.Ingress == nil || status.Ingress.Endpoint == "" || status.Ingress.Target == "" || len(status.Ingress.Ports) == 0 {
@@ -192,17 +250,125 @@ func (r *Registry) extractRoute(claim *resourceapi.ResourceClaim, claimKey strin
 		if status.Ingress.Protocol != apis.IngressTunnelProtocolHTTPConnect {
 			return RouteEntry{}, false
 		}
+		if status.Ingress.Target != string(ref.UID) {
+			return RouteEntry{}, false
+		}
+		if err := auth.ValidatePodUID(types.UID(status.Ingress.Target)); err != nil {
+			return RouteEntry{}, false
+		}
+		if err := validateBridgeEndpoint(status.Ingress.Endpoint); err != nil {
+			return RouteEntry{}, false
+		}
+		if !areIngressPortsValid(status.Ingress.Ports) {
+			return RouteEntry{}, false
+		}
 		return RouteEntry{
-			ClaimKey:     claimKey,
-			PodNamespace: claim.Namespace,
-			PodName:      ref.Name,
-			PodUID:       string(ref.UID),
-			SandboxID:    status.SandboxID,
-			NodeName:     status.NodeName,
-			Ingress:      *status.Ingress,
+			ClaimKey:       claimKey,
+			ClaimNamespace: claim.Namespace,
+			ClaimName:      claim.Name,
+			PodNamespace:   claim.Namespace,
+			PodName:        ref.Name,
+			PodUID:         string(ref.UID),
+			SandboxID:      status.SandboxID,
+			NodeName:       status.NodeName,
+			Ingress:        *status.Ingress,
 		}, true
 	}
 	return RouteEntry{}, false
+}
+
+func isDeviceAllocated(alloc *resourceapi.AllocationResult, dev *resourceapi.AllocatedDeviceStatus) bool {
+	if alloc == nil || dev.Driver == "" || dev.Pool == "" || dev.Device == "" {
+		return false
+	}
+	for i := range alloc.Devices.Results {
+		res := &alloc.Devices.Results[i]
+		if res.Driver == dev.Driver && res.Pool == dev.Pool && res.Device == dev.Device && shareIDsMatch(res.ShareID, dev.ShareID) {
+			return true
+		}
+	}
+	return false
+}
+
+func shareIDsMatch(allocShareID *types.UID, statusShareID *string) bool {
+	var a, b string
+	if allocShareID != nil {
+		a = string(*allocShareID)
+	}
+	if statusShareID != nil {
+		b = *statusShareID
+	}
+	return a == b
+}
+
+func validateBridgeEndpoint(endpoint string) error {
+	if endpoint == "" {
+		return errors.New("bridge endpoint is required")
+	}
+	for i := range len(endpoint) {
+		c := endpoint[i]
+		if c <= 0x20 || c >= 0x7f {
+			return fmt.Errorf("bridge endpoint %q contains illegal control or whitespace character", endpoint)
+		}
+	}
+	host, portStr, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return fmt.Errorf("invalid bridge endpoint %q: %w", endpoint, err)
+	}
+	if !isValidHost(host) {
+		return fmt.Errorf("invalid bridge endpoint host %q", host)
+	}
+	if _, err := parsePort(portStr); err != nil {
+		return fmt.Errorf("invalid bridge endpoint port in %q: %w", endpoint, err)
+	}
+	return nil
+}
+
+func isValidHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == ""
+	}
+	return isValidHostname(host)
+}
+
+func isValidHostname(host string) bool {
+	h := strings.TrimSuffix(host, ".")
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(h, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := range len(label) {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func areIngressPortsValid(ports []apis.IngressPort) bool {
+	if len(ports) == 0 {
+		return false
+	}
+	for _, p := range ports {
+		if p.Port < 1 || p.Port > 65535 {
+			return false
+		}
+		if p.EndPort != 0 && (p.EndPort < p.Port || p.EndPort > 65535) {
+			return false
+		}
+	}
+	return true
 }
 
 func isDeviceReady(conds []metav1.Condition) bool {
@@ -248,6 +414,15 @@ type Config struct {
 	AllowInsecureBridge bool
 	DialTimeout         time.Duration
 	AuditWriter         io.Writer
+	// RoutingMode controls whether requests route by path, headers, or both.
+	// Defaults to RoutingModePath.
+	RoutingMode RoutingMode
+	// BridgeServerName pins the TLS ServerName used when verifying node ingress
+	// bridges instead of trusting ResourceClaim.status.devices[].data.ingress.serverName.
+	BridgeServerName string
+	// ValidateEndpoint is called before dialing an ingress bridge endpoint (for example,
+	// to restrict connections to cluster Node IPs and/or an allowed bridge port).
+	ValidateEndpoint func(endpoint string) error
 }
 
 // Handler routes external HTTP requests to isolated Pods discovered through Registry.
@@ -256,6 +431,9 @@ type Handler struct {
 	tlsConfig           *tls.Config
 	allowInsecureBridge bool
 	dialTimeout         time.Duration
+	routingMode         RoutingMode
+	bridgeServerName    string
+	validateEndpoint    func(endpoint string) error
 	transport           *http.Transport
 
 	auditMu  sync.Mutex
@@ -270,6 +448,14 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.TLSConfig == nil && !cfg.AllowInsecureBridge {
 		return nil, errors.New("mTLS TLSConfig is required for node ingress bridge connections")
 	}
+	routingMode := cfg.RoutingMode
+	if routingMode == "" {
+		routingMode = RoutingModePath
+	}
+	routingMode, err := ParseRoutingMode(string(routingMode))
+	if err != nil {
+		return nil, err
+	}
 	dialTimeout := cfg.DialTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = defaultDialTimeout
@@ -283,6 +469,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 		tlsConfig:           cfg.TLSConfig,
 		allowInsecureBridge: cfg.AllowInsecureBridge,
 		dialTimeout:         dialTimeout,
+		routingMode:         routingMode,
+		bridgeServerName:    cfg.BridgeServerName,
+		validateEndpoint:    cfg.ValidateEndpoint,
 		auditOut:            auditOut,
 	}
 	h.transport = &http.Transport{
@@ -317,7 +506,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, forwardPath, pathRewritten, err := resolveRequestTarget(r)
+	target, forwardPath, pathRewritten, err := resolveRequestTarget(r, h.routingMode)
 	if err != nil {
 		h.writeError(w, r, RouteEntry{}, 0, http.StatusBadRequest, "invalid-target", err.Error())
 		return
@@ -329,6 +518,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 	if target.podUID != "" {
 		entry, found = h.registry.LookupByUID(target.podUID)
+		if found && target.namespace != "" && entry.PodNamespace != target.namespace {
+			h.writeError(w, r, RouteEntry{PodNamespace: target.namespace, PodUID: target.podUID}, target.port, http.StatusForbidden, "namespace-mismatch", "target pod UID does not belong to requested namespace")
+			return
+		}
 	} else {
 		entry, found = h.registry.LookupByPod(target.namespace, target.podName)
 	}
@@ -344,6 +537,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !isPortPinned(entry.Ingress.Ports, port) {
 		h.writeError(w, r, entry, port, http.StatusForbidden, "port-not-permitted", fmt.Sprintf("port %d is not in ingressPorts allowlist", port))
 		return
+	}
+	if h.validateEndpoint != nil {
+		if err := h.validateEndpoint(entry.Ingress.Endpoint); err != nil {
+			h.writeError(w, r, entry, port, http.StatusBadGateway, "endpoint-not-allowed", "ingress bridge endpoint is not allowed")
+			return
+		}
 	}
 
 	// Pool keep-alive connections strictly per (podUID, port) by keying Out.URL.Host
@@ -426,48 +625,83 @@ type requestTarget struct {
 }
 
 // resolveRequestTarget parses either:
-//   - /agents/<namespace>/<pod>[:<port>][/<rest>]
+//   - /agents/<namespace>/<pod>[:<port>][/<rest>] (when mode is path or both)
 //   - X-Agents-Net-Pod (+ optional X-Agents-Net-Namespace, X-Agents-Net-Port)
-//   - X-Agents-Net-Pod-Uid (+ optional X-Agents-Net-Port)
-func resolveRequestTarget(r *http.Request) (requestTarget, string, bool, error) {
-	if rest, ok := strings.CutPrefix(r.URL.Path, "/agents/"); ok {
-		parts := strings.SplitN(rest, "/", 3)
-		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-			return requestTarget{}, "", false, errors.New("path must be /agents/<namespace>/<pod>[:<port>]/<path>")
+//   - X-Agents-Net-Pod-Uid (+ optional X-Agents-Net-Namespace check, X-Agents-Net-Port)
+func resolveRequestTarget(r *http.Request, mode RoutingMode) (requestTarget, string, bool, error) {
+	if mode == RoutingModePath || mode == RoutingModeBoth {
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/agents/"); ok {
+			return parsePathTarget(rest)
 		}
-		ns := parts[0]
-		podSpec := parts[1]
-		forwardPath := "/"
-		if len(parts) == 3 && parts[2] != "" {
-			forwardPath = "/" + parts[2]
+		if mode == RoutingModePath {
+			return requestTarget{}, "", false, errors.New("path routing requires /agents/<namespace>/<pod>[:<port>]/<path>")
 		}
-		podName := podSpec
-		var port int32
-		if name, portStr, hasPort := strings.Cut(podSpec, ":"); hasPort {
-			p, err := parsePort(portStr)
-			if err != nil {
-				return requestTarget{}, "", false, err
-			}
-			podName = name
-			port = p
-		}
-		if podName == "" {
-			return requestTarget{}, "", false, errors.New("pod name is required")
-		}
-		return requestTarget{namespace: ns, podName: podName, port: port}, forwardPath, true, nil
 	}
 
-	podUID := strings.TrimSpace(r.Header.Get(HeaderPodUID))
-	podName := strings.TrimSpace(r.Header.Get(HeaderPod))
-	if podUID == "" && podName == "" {
-		return requestTarget{}, "", false, errors.New("specify /agents/<namespace>/<pod>/... or X-Agents-Net-Pod / X-Agents-Net-Pod-Uid header")
+	return parseHeaderTarget(r)
+}
+
+func parsePathTarget(rest string) (requestTarget, string, bool, error) {
+	parts := strings.SplitN(rest, "/", 3)
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return requestTarget{}, "", false, errors.New("path must be /agents/<namespace>/<pod>[:<port>]/<path>")
 	}
-	ns := strings.TrimSpace(r.Header.Get(HeaderNamespace))
-	if ns == "" {
+	ns := parts[0]
+	podSpec := parts[1]
+	forwardPath := "/"
+	if len(parts) == 3 && parts[2] != "" {
+		forwardPath = "/" + parts[2]
+	}
+	podName := podSpec
+	var port int32
+	if name, portStr, hasPort := strings.Cut(podSpec, ":"); hasPort {
+		p, err := parsePort(portStr)
+		if err != nil {
+			return requestTarget{}, "", false, err
+		}
+		podName = name
+		port = p
+	}
+	if podName == "" {
+		return requestTarget{}, "", false, errors.New("pod name is required")
+	}
+	return requestTarget{namespace: ns, podName: podName, port: port}, forwardPath, true, nil
+}
+
+func parseHeaderTarget(r *http.Request) (requestTarget, string, bool, error) {
+	podUID, hasPodUID, err := singleHeaderValue(r.Header, HeaderPodUID)
+	if err != nil {
+		return requestTarget{}, "", false, err
+	}
+	podName, hasPodName, err := singleHeaderValue(r.Header, HeaderPod)
+	if err != nil {
+		return requestTarget{}, "", false, err
+	}
+	ns, hasNS, err := singleHeaderValue(r.Header, HeaderNamespace)
+	if err != nil {
+		return requestTarget{}, "", false, err
+	}
+	rawPort, hasPort, err := singleHeaderValue(r.Header, HeaderPort)
+	if err != nil {
+		return requestTarget{}, "", false, err
+	}
+
+	if hasPodUID && hasPodName {
+		return requestTarget{}, "", false, fmt.Errorf("%s cannot be combined with %s", HeaderPodUID, HeaderPod)
+	}
+	if !hasPodUID && !hasPodName {
+		return requestTarget{}, "", false, errors.New("specify X-Agents-Net-Pod or X-Agents-Net-Pod-Uid header")
+	}
+	if hasPodUID {
+		if err := auth.ValidatePodUID(types.UID(podUID)); err != nil {
+			return requestTarget{}, "", false, fmt.Errorf("invalid %s header: %w", HeaderPodUID, err)
+		}
+	} else if !hasNS {
 		ns = "default"
 	}
+
 	var port int32
-	if rawPort := strings.TrimSpace(r.Header.Get(HeaderPort)); rawPort != "" {
+	if hasPort {
 		p, err := parsePort(rawPort)
 		if err != nil {
 			return requestTarget{}, "", false, err
@@ -481,8 +715,26 @@ func resolveRequestTarget(r *http.Request) (requestTarget, string, bool, error) 
 	return requestTarget{namespace: ns, podName: podName, podUID: podUID, port: port}, forwardPath, false, nil
 }
 
+func singleHeaderValue(h http.Header, key string) (string, bool, error) {
+	vals := h.Values(key)
+	if len(vals) == 0 {
+		return "", false, nil
+	}
+	if len(vals) > 1 {
+		return "", false, fmt.Errorf("header %s must not have multiple values", key)
+	}
+	v := strings.TrimSpace(vals[0])
+	if v == "" {
+		return "", false, fmt.Errorf("header %s must not be empty", key)
+	}
+	return v, true, nil
+}
+
 func parsePort(raw string) (int32, error) {
-	v, err := strconv.Atoi(raw)
+	if len(raw) == 0 || raw[0] == '0' {
+		return 0, fmt.Errorf("invalid port %q", raw)
+	}
+	v, err := strconv.ParseUint(raw, 10, 16)
 	if err != nil || v < 1 || v > 65535 {
 		return 0, fmt.Errorf("invalid port %q", raw)
 	}
@@ -516,6 +768,26 @@ func (h *Handler) dialConnectBridge(ctx context.Context, ing apis.IngressStatus,
 			reason: "bridge-tls-required",
 		}
 	}
+	if err := validateBridgeEndpoint(ing.Endpoint); err != nil {
+		return nil, &bridgeDeniedError{
+			status: http.StatusBadGateway,
+			reason: "invalid-endpoint",
+		}
+	}
+	if err := auth.ValidatePodUID(types.UID(ing.Target)); err != nil {
+		return nil, &bridgeDeniedError{
+			status: http.StatusBadGateway,
+			reason: "invalid-target",
+		}
+	}
+	if h.validateEndpoint != nil {
+		if err := h.validateEndpoint(ing.Endpoint); err != nil {
+			return nil, &bridgeDeniedError{
+				status: http.StatusBadGateway,
+				reason: "endpoint-not-allowed",
+			}
+		}
+	}
 
 	dialer := &net.Dialer{Timeout: h.dialTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", ing.Endpoint)
@@ -530,9 +802,14 @@ func (h *Handler) dialConnectBridge(ctx context.Context, ing apis.IngressStatus,
 		} else {
 			tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
 		}
-		if ing.ServerName != "" {
+		switch {
+		case h.bridgeServerName != "":
+			tlsCfg.ServerName = h.bridgeServerName
+		case tlsCfg.ServerName != "":
+			// Preserve explicitly pinned ServerName from Config.TLSConfig.
+		case ing.ServerName != "":
 			tlsCfg.ServerName = ing.ServerName
-		} else if tlsCfg.ServerName == "" {
+		default:
 			if host, _, err := net.SplitHostPort(ing.Endpoint); err == nil {
 				tlsCfg.ServerName = host
 			}

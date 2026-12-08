@@ -25,8 +25,10 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/aojea/agents.net/pkg/apis"
@@ -56,9 +59,11 @@ type fakeNetNS struct {
 	hostTunPaths       []string
 	hostTunRuntimes    []string
 	hostTunPreserveNIC []bool
+	hostTunReqs        []HostTunRequest
 	hostTunCleaned     []string
 	hostTunClosed      int
 	hostTunGuestIP     string
+	flushedDNSPods     []types.UID
 	verifyErr          error
 	flushErr           error
 	blockErr           error
@@ -67,6 +72,7 @@ type fakeNetNS struct {
 	nicsUnblocked      bool
 	nicsCheckErr       error
 	hostTunErr         error
+	flushDNSErr        error
 }
 
 type fakeCloser struct {
@@ -104,6 +110,7 @@ func (f *fakeNetNS) VerifyNonLoopbackNICsBlocked(_ string, _ bool) (bool, error)
 }
 
 func (f *fakeNetNS) StartHostTun(req HostTunRequest) (io.Closer, string, error) {
+	f.hostTunReqs = append(f.hostTunReqs, req)
 	f.hostTunPaths = append(f.hostTunPaths, req.NetNSPath)
 	f.hostTunRuntimes = append(f.hostTunRuntimes, req.RuntimeHandler)
 	f.hostTunPreserveNIC = append(f.hostTunPreserveNIC, req.PreserveNICReturn)
@@ -123,6 +130,11 @@ func (f *fakeNetNS) StartHostTun(req HostTunRequest) (io.Closer, string, error) 
 func (f *fakeNetNS) CleanupHostTun(path, _ string) error {
 	f.hostTunCleaned = append(f.hostTunCleaned, path)
 	return nil
+}
+
+func (f *fakeNetNS) FlushDNS(podUID types.UID) error {
+	f.flushedDNSPods = append(f.flushedDNSPods, podUID)
+	return f.flushDNSErr
 }
 
 func shortTempDir(t *testing.T) string {
@@ -545,6 +557,7 @@ func TestPrepareRunCreateStopRemoveCATrustAndPodSync(t *testing.T) {
 
 	// 2. NRI RunPodSandbox verifies loopback-only netns and attaches kube-netstack before any container starts.
 	pod := &nriapi.PodSandbox{
+		Id:        "sb-id-abc",
 		Uid:       string(podUID),
 		Name:      "sb-1",
 		Namespace: "agents",
@@ -977,5 +990,645 @@ func TestHostTunZeroSidecarLifecycle(t *testing.T) {
 	}
 	if netns.hostTunClosed != 2 || len(netns.hostTunCleaned) != 1 || netns.hostTunCleaned[0] != "/var/run/netns/ht1" {
 		t.Fatalf("after RemovePodSandbox: closed=%d cleaned=%v", netns.hostTunClosed, netns.hostTunCleaned)
+	}
+}
+
+func TestPrepareResourceClaimHardening(t *testing.T) {
+	ctx := t.Context()
+	tmp := shortTempDir(t)
+	caPath := filepath.Join(tmp, "pep-ca.pem")
+	writeTestCAPEM(t, caPath, "pep-ca")
+
+	const signerName = "agents.net/pod-cert"
+	validPodUID := types.UID("pod-uid-valid-cert")
+	secretPodUID := types.UID("pod-uid-secret-vol")
+	wrongSignerPodUID := types.UID("pod-uid-wrong-signer")
+	hostNetPodUID := types.UID("pod-uid-hostnet")
+	netAdminPodUID := types.UID("pod-uid-netadmin")
+
+	fakeClient := fake.NewClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "valid-cert-pod", Namespace: "agents", UID: validPodUID},
+			Spec: corev1.PodSpec{
+				ServiceAccountName: "attested-sa",
+				Volumes: []corev1.Volume{{
+					Name: apis.PodCertVolumeName,
+					VolumeSource: corev1.VolumeSource{
+						Projected: &corev1.ProjectedVolumeSource{
+							Sources: []corev1.VolumeProjection{{
+								PodCertificate: &corev1.PodCertificateProjection{
+									SignerName:           signerName,
+									KeyType:              "ECDSAP256",
+									CredentialBundlePath: apis.PodCertBundleFile,
+								},
+							}},
+						},
+					},
+				}},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "secret-vol-pod", Namespace: "agents", UID: secretPodUID},
+			Spec: corev1.PodSpec{
+				Volumes: []corev1.Volume{{
+					Name: apis.PodCertVolumeName,
+					VolumeSource: corev1.VolumeSource{
+						Projected: &corev1.ProjectedVolumeSource{
+							Sources: []corev1.VolumeProjection{{
+								Secret: &corev1.SecretProjection{
+									LocalObjectReference: corev1.LocalObjectReference{Name: "forged-cert"},
+								},
+							}},
+						},
+					},
+				}},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "wrong-signer-pod", Namespace: "agents", UID: wrongSignerPodUID},
+			Spec: corev1.PodSpec{
+				Volumes: []corev1.Volume{{
+					Name: apis.PodCertVolumeName,
+					VolumeSource: corev1.VolumeSource{
+						Projected: &corev1.ProjectedVolumeSource{
+							Sources: []corev1.VolumeProjection{{
+								PodCertificate: &corev1.PodCertificateProjection{
+									SignerName:           "other.example/signer",
+									KeyType:              "ECDSAP256",
+									CredentialBundlePath: apis.PodCertBundleFile,
+								},
+							}},
+						},
+					},
+				}},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "hostnet-pod", Namespace: "agents", UID: hostNetPodUID},
+			Spec: corev1.PodSpec{
+				HostNetwork: true,
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "netadmin-pod", Namespace: "agents", UID: netAdminPodUID},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "evil",
+					SecurityContext: &corev1.SecurityContext{
+						Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
+					},
+				}},
+			},
+		},
+	)
+
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(filepath.Join(tmp, "s"), auth.NewResolver(auth.ResolverConfig{KubeletRootDir: tmp}), tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	netns := &fakeNetNS{}
+	recorder := record.NewFakeRecorder(32)
+	drv, err := New(Config{
+		NodeName:      "worker-1",
+		KubeClient:    fakeClient,
+		Store:         st,
+		Tunnel:        tm,
+		NetNS:         netns,
+		EventRecorder: recorder,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if drv.nriPluginIdx != "99" {
+		t.Fatalf("default nriPluginIdx = %q, want 99", drv.nriPluginIdx)
+	}
+	drv.nriConnected.Store(true)
+
+	// 1. AllowedNamespaces denies namespaces outside the allowlist and permits listed ones.
+	deniedNSClaim := makeTestClaim("pod-uid-ns-deny", "claim-uid-ns-deny", params.NetworkParameters{
+		ConfinementMode:   apis.ConfinementModePodNetworkIsolated,
+		AllowedNamespaces: []string{"allowed-ns"},
+	})
+	deniedNSClaim.Namespace = "rogue-ns"
+	deniedNSClaim.Spec.Devices.Requests = []resourceapi.DeviceRequest{{
+		Name:    apis.PodClaimName,
+		Exactly: &resourceapi.ExactDeviceRequest{DeviceClassName: "team-a-class"},
+	}}
+	res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{deniedNSClaim})
+	if err != nil || res[deniedNSClaim.UID].Err == nil || !strings.Contains(res[deniedNSClaim.UID].Err.Error(), `not allowed by DeviceClass "team-a-class"`) {
+		t.Fatalf("AllowedNamespaces deny = (%+v, %v), want not allowed by DeviceClass error", res, err)
+	}
+	select {
+	case ev := <-recorder.Events:
+		if !strings.Contains(ev, "not allowed by DeviceClass") {
+			t.Fatalf("Warning Event = %q, want preserved 'not allowed by DeviceClass'", ev)
+		}
+	default:
+		t.Fatal("expected Warning Event for denied namespace")
+	}
+
+	idleSecs := int32(45)
+	allowedNSClaim := makeTestClaim("pod-uid-ns-allow", "claim-uid-ns-allow", params.NetworkParameters{
+		ConfinementMode:    apis.ConfinementModePodNetworkIsolated,
+		AllowedNamespaces:  []string{"allowed-ns"},
+		AllowLiteralIPs:    true,
+		IdleTimeoutSeconds: &idleSecs,
+	})
+	allowedNSClaim.Namespace = "allowed-ns"
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{allowedNSClaim})
+	if err != nil || res[allowedNSClaim.UID].Err != nil {
+		t.Fatalf("AllowedNamespaces allow = (%+v, %v), want success", res, err)
+	}
+	// Verify AllowLiteralIPs and IdleTimeoutSeconds propagate to HostTunRequest.
+	if err := drv.RunPodSandbox(ctx, &nriapi.PodSandbox{
+		Id:        "sb-ns-allow",
+		Uid:       "pod-uid-ns-allow",
+		Name:      "sb-1",
+		Namespace: "allowed-ns",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/allow"}}},
+	}); err != nil {
+		t.Fatalf("RunPodSandbox allowed-ns: %v", err)
+	}
+	if len(netns.hostTunReqs) != 1 || !netns.hostTunReqs[0].AllowLiteralIPs || netns.hostTunReqs[0].IdleTimeoutSeconds != 45 {
+		t.Fatalf("HostTunRequest = %+v, want AllowLiteralIPs=true IdleTimeoutSeconds=45", netns.hostTunReqs)
+	}
+
+	// 2. hostNetwork: true Pod is rejected on API fallback even without informer cache.
+	hostNetClaim := makeTestClaim(hostNetPodUID, "claim-uid-hostnet", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	hostNetClaim.Status.ReservedFor[0].Name = "hostnet-pod"
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{hostNetClaim})
+	if err != nil || res[hostNetClaim.UID].Err == nil || !strings.Contains(res[hostNetClaim.UID].Err.Error(), "hostNetwork") {
+		t.Fatalf("hostNetwork pod prepare = (%+v, %v), want hostNetwork error", res, err)
+	}
+
+	// 3. Container requesting NET_ADMIN is rejected in prepareResourceClaim.
+	netAdminClaim := makeTestClaim(netAdminPodUID, "claim-uid-netadmin", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	netAdminClaim.Status.ReservedFor[0].Name = "netadmin-pod"
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{netAdminClaim})
+	if err != nil || res[netAdminClaim.UID].Err == nil || !strings.Contains(res[netAdminClaim.UID].Err.Error(), "forbidden capability") {
+		t.Fatalf("NET_ADMIN pod prepare = (%+v, %v), want forbidden capability error", res, err)
+	}
+
+	// 4. Multi-claim per Pod is rejected without disrupting the original claim.
+	secondClaimSamePod := makeTestClaim("pod-uid-ns-allow", "claim-uid-second-conflict", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{secondClaimSamePod})
+	if err != nil || res[secondClaimSamePod.UID].Err == nil || !strings.Contains(res[secondClaimSamePod.UID].Err.Error(), "multiple") {
+		t.Fatalf("multi-claim prepare = (%+v, %v), want multi-claim rejection", res, err)
+	}
+	if cfg, ok := st.Get("pod-uid-ns-allow"); !ok || cfg.ClaimUID != "claim-uid-ns-allow" {
+		t.Fatalf("original claim was corrupted after rejected second claim: %+v (ok=%v)", cfg, ok)
+	}
+
+	// 5. AdminAccess=true is rejected.
+	adminClaim := makeTestClaim("pod-uid-admin", "claim-uid-admin", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	adminClaim.Status.Allocation.Devices.Results[0].AdminAccess = new(true)
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{adminClaim})
+	if err != nil || res[adminClaim.UID].Err == nil || !strings.Contains(res[adminClaim.UID].Err.Error(), "adminAccess") {
+		t.Fatalf("adminAccess claim = (%+v, %v), want adminAccess rejection", res, err)
+	}
+
+	// 6. >1 matching driver Results entry in a single claim is rejected.
+	multiResClaim := makeTestClaim("pod-uid-multires", "claim-uid-multires", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	multiResClaim.Status.Allocation.Devices.Results = append(multiResClaim.Status.Allocation.Devices.Results,
+		resourceapi.DeviceRequestAllocationResult{
+			Request: "second-req",
+			Driver:  apis.DriverName,
+			Pool:    "worker-1",
+			Device:  DefaultDeviceName,
+		})
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{multiResClaim})
+	if err != nil || res[multiResClaim.UID].Err == nil || !strings.Contains(res[multiResClaim.UID].Err.Error(), "multiple") {
+		t.Fatalf("multi-result claim = (%+v, %v), want multiple allocations rejection", res, err)
+	}
+
+	// 7. PodCertificate volume validation on primary PEP and DNS.EnforcementPoint.
+	podCertPEP := &apis.PolicyEnforcementPointConfig{
+		URL: "https://pep.example.com:8443",
+		TLS: &apis.PEPTLS{
+			ServerName:        "pep.example.com",
+			CACertificateRefs: []apis.CASource{{Type: apis.CASourceTypeHostPath, HostPath: caPath}},
+		},
+		Auth: &apis.PEPAuth{
+			Type:           apis.PEPAuthTypePodCertificate,
+			PodCertificate: &apis.PodCertificateAuth{SignerName: signerName},
+		},
+	}
+
+	validCertClaim := makeTestClaim(validPodUID, "claim-uid-valid-cert", params.NetworkParameters{
+		ConfinementMode:        apis.ConfinementModePodNetworkIsolated,
+		PolicyEnforcementPoint: podCertPEP,
+	})
+	validCertClaim.Status.ReservedFor[0].Name = "valid-cert-pod"
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{validCertClaim})
+	if err != nil || res[validCertClaim.UID].Err != nil {
+		t.Fatalf("valid PodCertificate prepare = (%+v, %v), want success", res, err)
+	}
+	if cfg, ok := st.Get(validPodUID); !ok || cfg.ServiceAccount != "attested-sa" {
+		t.Fatalf("expected ServiceAccount from API fallback = attested-sa, got %+v (ok=%v)", cfg, ok)
+	}
+
+	secretVolClaim := makeTestClaim(secretPodUID, "claim-uid-secret-vol", params.NetworkParameters{
+		ConfinementMode:        apis.ConfinementModePodNetworkIsolated,
+		PolicyEnforcementPoint: podCertPEP,
+	})
+	secretVolClaim.Status.ReservedFor[0].Name = "secret-vol-pod"
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{secretVolClaim})
+	if err != nil || res[secretVolClaim.UID].Err == nil || !strings.Contains(res[secretVolClaim.UID].Err.Error(), "PodCertificate") {
+		t.Fatalf("Secret-backed projected volume = (%+v, %v), want PodCertificate rejection", res, err)
+	}
+
+	wrongSignerClaim := makeTestClaim(wrongSignerPodUID, "claim-uid-wrong-signer", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+		DNS: &apis.DNSConfig{
+			Mode:             apis.DNSModeDoH,
+			EnforcementPoint: podCertPEP,
+		},
+	})
+	wrongSignerClaim.Status.ReservedFor[0].Name = "wrong-signer-pod"
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{wrongSignerClaim})
+	if err != nil || res[wrongSignerClaim.UID].Err == nil || !strings.Contains(res[wrongSignerClaim.UID].Err.Error(), "signerName") {
+		t.Fatalf("wrong signerName on DNS.EnforcementPoint = (%+v, %v), want signerName rejection", res, err)
+	}
+
+	missingPodClaim := makeTestClaim("pod-uid-missing-cert", "claim-uid-missing-cert", params.NetworkParameters{
+		ConfinementMode:        apis.ConfinementModePodNetworkIsolated,
+		PolicyEnforcementPoint: podCertPEP,
+	})
+	missingPodClaim.Status.ReservedFor[0].Name = "does-not-exist"
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{missingPodClaim})
+	if err != nil || res[missingPodClaim.UID].Err == nil {
+		t.Fatalf("missing Pod for PodCertificate = (%+v, %v), want fail-closed error", res, err)
+	}
+}
+
+func TestSynchronizeConfinementAndCreateContainerHardening(t *testing.T) {
+	ctx := t.Context()
+	tmp := shortTempDir(t)
+	sysCAPath := filepath.Join(tmp, "sys-ca.pem")
+	customCAPath := filepath.Join(tmp, "custom-ca.pem")
+	writeTestCAPEM(t, sysCAPath, "sys-root")
+	writeTestCAPEM(t, customCAPath, "corp-ca")
+
+	const podUID = types.UID("pod-uid-confine-1")
+	const claimUID = types.UID("claim-uid-confine-1")
+	k8sPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-confine", Namespace: "agents", UID: podUID},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "agent",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+	fakeClient := fake.NewClientset(k8sPod)
+
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(filepath.Join(tmp, "s"), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	netns := &fakeNetNS{}
+	drv, err := New(Config{
+		NodeName:       "worker-1",
+		KubeClient:     fakeClient,
+		Store:          st,
+		Tunnel:         tm,
+		CAMaterializer: catrust.NewMaterializer(nil, sysCAPath),
+		NetNS:          netns,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	drv.nriConnected.Store(true)
+
+	claim := makeTestClaim(podUID, claimUID, params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+		CATrust: &apis.CATrustConfig{
+			Mode:       apis.CATrustModeInjectEnv,
+			BundleMode: apis.CABundleModeAppendSystemRoots,
+			Sources:    []apis.CASource{{Type: apis.CASourceTypeHostPath, HostPath: customCAPath}},
+		},
+	})
+	claim.Status.ReservedFor[0].Name = "sb-confine"
+	if res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{claim}); err != nil || res[claimUID].Err != nil {
+		t.Fatalf("PrepareResourceClaims: err=%v res=%+v", err, res)
+	}
+
+	nriPod := &nriapi.PodSandbox{
+		Id:        "sb-confine-1",
+		Uid:       string(podUID),
+		Name:      "sb-confine",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/confine"}}},
+	}
+
+	// 1. CreateContainer MUST reject an unconfined sandbox (RunPodSandbox has not succeeded).
+	if _, _, err := drv.CreateContainer(ctx, nriPod, &nriapi.Container{Name: "agent"}); err == nil || !strings.Contains(err.Error(), "unconfined") {
+		t.Fatalf("CreateContainer on unconfined sandbox = %v, want unconfined error", err)
+	}
+
+	// 2. Synchronize MUST enforce confinement BEFORE startHostTun; on confinement failure,
+	// startHostTun is NOT called, ConfinedSandboxID stays empty, and CreateContainer still fails.
+	netns.verifyErr = errors.New("unexpected eth0")
+	if _, err := drv.Synchronize(ctx, []*nriapi.PodSandbox{nriPod}, nil); err != nil {
+		t.Fatalf("Synchronize(confinement fail): %v", err)
+	}
+	if len(netns.hostTunPaths) != 0 {
+		t.Fatalf("startHostTun called despite confinement failure: %v", netns.hostTunPaths)
+	}
+	if cfg, _ := st.Get(podUID); cfg.ConfinedSandboxID != "" {
+		t.Fatalf("ConfinedSandboxID = %q after failed confinement, want empty", cfg.ConfinedSandboxID)
+	}
+	if _, _, err := drv.CreateContainer(ctx, nriPod, &nriapi.Container{Name: "agent"}); err == nil {
+		t.Fatal("CreateContainer succeeded after Synchronize confinement failure")
+	}
+
+	// 3. Synchronize with confinement passing but startHostTun failing MUST NOT mark confined.
+	netns.verifyErr = nil
+	netns.hostTunErr = errors.New("worker unavailable")
+	if _, err := drv.Synchronize(ctx, []*nriapi.PodSandbox{nriPod}, nil); err != nil {
+		t.Fatalf("Synchronize(hostTun fail): %v", err)
+	}
+	if cfg, _ := st.Get(podUID); cfg.ConfinedSandboxID != "" {
+		t.Fatalf("ConfinedSandboxID = %q after failed startHostTun, want empty", cfg.ConfinedSandboxID)
+	}
+
+	// 4. Synchronize with BOTH confinement and startHostTun succeeding marks ConfinedSandboxID
+	// and allows CreateContainer with hardened mount options and RemoveMount for CA paths.
+	netns.hostTunErr = nil
+	if _, err := drv.Synchronize(ctx, []*nriapi.PodSandbox{nriPod}, nil); err != nil {
+		t.Fatalf("Synchronize(success): %v", err)
+	}
+	if cfg, _ := st.Get(podUID); cfg.ConfinedSandboxID != nriPod.Id {
+		t.Fatalf("ConfinedSandboxID = %q, want %q", cfg.ConfinedSandboxID, nriPod.Id)
+	}
+	adj, _, err := drv.CreateContainer(ctx, nriPod, &nriapi.Container{Name: "agent"})
+	if err != nil || adj == nil {
+		t.Fatalf("CreateContainer on confined sandbox: adj=%+v err=%v", adj, err)
+	}
+	wantMounts := map[string]struct{ removed, added, hardened bool }{
+		containerResolvConfPath:       {},
+		catrust.ContainerCABundlePath: {},
+		catrust.ContainerExtraCAPath:  {},
+	}
+	for _, m := range adj.Mounts {
+		for dest, st := range wantMounts {
+			if m.Source == "" && strings.HasSuffix(m.Destination, dest) {
+				st.removed = true
+			}
+			if m.Destination == dest && m.Source != "" {
+				st.added = true
+				st.hardened = slices.Contains(m.Options, "rbind") &&
+					slices.Contains(m.Options, "ro") &&
+					slices.Contains(m.Options, "nosuid") &&
+					slices.Contains(m.Options, "nodev") &&
+					slices.Contains(m.Options, "noexec")
+			}
+			wantMounts[dest] = st
+		}
+	}
+	for dest, st := range wantMounts {
+		if !st.removed || !st.added || !st.hardened {
+			t.Fatalf("mount %s status = %+v (all mounts: %+v), want removed+added+hardened", dest, st, adj.Mounts)
+		}
+	}
+
+	// 5. CreateContainer rejects an ephemeral container requesting CAP_NET_RAW or CAP_NET_ADMIN or Privileged.
+	updatedPod := k8sPod.DeepCopy()
+	updatedPod.Spec.EphemeralContainers = []corev1.EphemeralContainer{
+		{
+			EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+				Name: "dbg-netraw",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"CAP_NET_RAW"}},
+				},
+			},
+		},
+		{
+			EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+				Name: "dbg-netadmin",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"CAP_NET_ADMIN"}},
+				},
+			},
+		},
+		{
+			EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+				Name: "dbg-priv",
+				SecurityContext: &corev1.SecurityContext{
+					Privileged: new(true),
+				},
+			},
+		},
+	}
+	if _, err := fakeClient.CoreV1().Pods("agents").Update(ctx, updatedPod, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update Pod with ephemeral containers: %v", err)
+	}
+	for _, ctrName := range []string{"dbg-netraw", "dbg-netadmin", "dbg-priv"} {
+		if _, _, err := drv.CreateContainer(ctx, nriPod, &nriapi.Container{Name: ctrName}); err == nil {
+			t.Fatalf("CreateContainer unexpectedly allowed privileged/net-cap container %q", ctrName)
+		}
+	}
+
+	// 6. Synchronize reaping an orphaned Pod calls CleanupHostTun (deleteDevice=true).
+	cleanedBefore := len(netns.hostTunCleaned)
+	if _, err := drv.Synchronize(ctx, nil, nil); err != nil {
+		t.Fatalf("Synchronize reap: %v", err)
+	}
+	if len(netns.hostTunCleaned) != cleanedBefore+1 {
+		t.Fatalf("Synchronize orphan reap did not call CleanupHostTun(deleteDevice=true): cleaned=%v", netns.hostTunCleaned)
+	}
+}
+
+func TestSyncPodServiceAccountTransitionRevokesAndFlushesDNS(t *testing.T) {
+	ctx := t.Context()
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	netns := &fakeNetNS{}
+	drv, err := New(Config{NodeName: "worker-1", Store: st, Tunnel: tm, NetNS: netns})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	drv.nriConnected.Store(true)
+
+	const podUID = types.UID("pod-uid-sa-sync")
+	claim := makeTestClaim(podUID, "claim-uid-sa-sync", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	if res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{claim}); err != nil || res[claim.UID].Err != nil {
+		t.Fatalf("PrepareResourceClaims: err=%v res=%+v", err, res)
+	}
+	if err := drv.RunPodSandbox(ctx, &nriapi.PodSandbox{
+		Id:        "sb-sa-sync",
+		Uid:       string(podUID),
+		Name:      "sb-1",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/sa"}}},
+	}); err != nil {
+		t.Fatalf("RunPodSandbox: %v", err)
+	}
+
+	// Hold an active connection inside the tunnel listener so we can verify revokeActive closes it.
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close(); _ = c2.Close() }()
+	if err := tm.ServeConn(podUID, c1); err != nil {
+		t.Fatalf("ServeConn: %v", err)
+	}
+
+	// Transition ServiceAccount "" -> "agent-sa": must close active tunnel and call FlushDNS.
+	drv.SyncPod(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-1", Namespace: "agents", UID: podUID},
+		Spec:       corev1.PodSpec{ServiceAccountName: "agent-sa"},
+	})
+	if len(netns.flushedDNSPods) != 1 || netns.flushedDNSPods[0] != podUID {
+		t.Fatalf("flushedDNSPods = %v, want [%s]", netns.flushedDNSPods, podUID)
+	}
+	_ = c2.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 1)
+	if _, err := c2.Read(buf); err == nil {
+		t.Fatal("expected active tunnel connection to close on ServiceAccount transition")
+	}
+
+	// Non-SA metadata change must NOT flush DNS.
+	drv.SyncPod(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-1-renamed", Namespace: "agents", UID: podUID},
+		Spec:       corev1.PodSpec{ServiceAccountName: "agent-sa"},
+	})
+	if len(netns.flushedDNSPods) != 1 {
+		t.Fatalf("unexpected FlushDNS on non-SA update: %v", netns.flushedDNSPods)
+	}
+}
+
+func TestReportResourceClaimDeviceStatusSkipsStaleClaimUID(t *testing.T) {
+	ctx := t.Context()
+	st, _ := store.New(nil)
+	tm, _ := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	defer tm.Close()
+
+	// Seed a recreated ResourceClaim with the same Namespace/Name but a NEW UID.
+	recreatedClaim := makeTestClaim("pod-uid-new", "claim-uid-new", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	fakeClient := fake.NewClientset(recreatedClaim)
+	drv, err := New(Config{
+		NodeName:   "worker-1",
+		KubeClient: fakeClient,
+		Store:      st,
+		Tunnel:     tm,
+		NetNS:      &fakeNetNS{},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	drv.reportResourceClaimDeviceStatusAsync(store.PodConfig{
+		PodUID:         "pod-uid-old",
+		ClaimUID:       "claim-uid-old",
+		ClaimNamespace: recreatedClaim.Namespace,
+		ClaimName:      recreatedClaim.Name,
+		PoolName:       "worker-1",
+		DeviceName:     DefaultDeviceName,
+		SandboxID:      "sb-old",
+	}, true)
+	drv.statusWG.Wait()
+
+	got, err := fakeClient.ResourceV1().ResourceClaims(recreatedClaim.Namespace).Get(ctx, recreatedClaim.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get recreated claim: %v", err)
+	}
+	if len(got.Status.Devices) != 0 {
+		t.Fatalf("stale ClaimUID unexpectedly patched recreated claim status: %+v", got.Status.Devices)
+	}
+}
+
+func TestPrepareEventSanitizesHostPathsAndPreservesPolicyMessages(t *testing.T) {
+	ctx := t.Context()
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	recorder := record.NewFakeRecorder(10)
+	drv, err := New(Config{
+		NodeName:      "worker-1",
+		Store:         st,
+		Tunnel:        tm,
+		NetNS:         &fakeNetNS{},
+		EventRecorder: recorder,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	drv.nriConnected.Store(true)
+
+	// 1. HostPath failure must NOT leak host filesystem path in namespace Warning Event.
+	badCAClaim := makeTestClaim("pod-uid-bad-ca", "claim-uid-bad-ca", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+		CATrust: &apis.CATrustConfig{
+			Mode:       apis.CATrustModeInjectEnv,
+			BundleMode: apis.CABundleModeReplace,
+			Sources:    []apis.CASource{{Type: apis.CASourceTypeHostPath, HostPath: "/etc/secret-host-dir/nonexistent-ca.pem"}},
+		},
+	})
+	res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{badCAClaim})
+	if err != nil || res[badCAClaim.UID].Err == nil {
+		t.Fatalf("expected HostPath CA error, got (%+v, %v)", res, err)
+	}
+	ev1 := <-recorder.Events
+	if strings.Contains(ev1, "/etc/secret-host-dir") {
+		t.Fatalf("Warning Event leaked host path: %q", ev1)
+	}
+	if !strings.Contains(ev1, "<redacted-path>") {
+		t.Fatalf("Warning Event missing <redacted-path>: %q", ev1)
+	}
+
+	// 2. Policy rejection message ("restricted to DeviceClass configuration") stays intact.
+	claimOverrideRaw, _ := json.Marshal(params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModeNetworkPolicyDenyAll,
+	})
+	policyClaim := makeTestClaim("pod-uid-policy", "claim-uid-policy", params.NetworkParameters{})
+	policyClaim.Status.Allocation.Devices.Config = append(policyClaim.Status.Allocation.Devices.Config, resourceapi.DeviceAllocationConfiguration{
+		Source: resourceapi.AllocationConfigSourceClaim,
+		DeviceConfiguration: resourceapi.DeviceConfiguration{
+			Opaque: &resourceapi.OpaqueDeviceConfiguration{
+				Driver:     apis.DriverName,
+				Parameters: runtime.RawExtension{Raw: claimOverrideRaw},
+			},
+		},
+	})
+	res, err = drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{policyClaim})
+	if err != nil || res[policyClaim.UID].Err == nil {
+		t.Fatalf("expected FromClaim confinementMode error, got (%+v, %v)", res, err)
+	}
+	ev2 := <-recorder.Events
+	if !strings.Contains(ev2, "restricted to DeviceClass configuration") {
+		t.Fatalf("Warning Event lost policy message: %q", ev2)
+	}
+	if !strings.Contains(ev2, "agents/claim-1") {
+		t.Fatalf("Warning Event over-redacted claim namespace/name: %q", ev2)
 	}
 }

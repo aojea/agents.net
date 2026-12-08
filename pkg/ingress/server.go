@@ -49,6 +49,7 @@ import (
 const (
 	defaultDialTimeout = 5 * time.Second
 	defaultHeadTimeout = 5 * time.Second
+	defaultIdleTimeout = 5 * time.Minute
 	maxHeadBytes       = 8 * 1024
 	maxIngressConns    = 4096
 )
@@ -69,6 +70,7 @@ type Config struct {
 	DialGuest   DialGuestFunc
 	DialTimeout time.Duration
 	HeadTimeout time.Duration
+	IdleTimeout time.Duration
 }
 
 // Server accepts HTTP/1.1 CONNECT <podUID>:<port> requests on the node host
@@ -81,6 +83,7 @@ type Server struct {
 	dialGuest   DialGuestFunc
 	dialTimeout time.Duration
 	headTimeout time.Duration
+	idleTimeout time.Duration
 
 	mu          sync.Mutex
 	ln          net.Listener
@@ -111,6 +114,10 @@ func NewServer(cfg Config) (*Server, error) {
 	if headTimeout <= 0 {
 		headTimeout = defaultHeadTimeout
 	}
+	idleTimeout := cfg.IdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultIdleTimeout
+	}
 	return &Server{
 		listenAddr:  cfg.ListenAddr,
 		store:       cfg.Store,
@@ -119,6 +126,7 @@ func NewServer(cfg Config) (*Server, error) {
 		dialGuest:   cfg.DialGuest,
 		dialTimeout: dialTimeout,
 		headTimeout: headTimeout,
+		idleTimeout: idleTimeout,
 		revoked:     make(map[types.UID]struct{}),
 		active:      make(map[types.UID]map[net.Conn]func()),
 	}, nil
@@ -358,7 +366,7 @@ func (s *Server) serveConn(conn net.Conn) {
 		}
 	}
 
-	relayBidirectional(clientReader, conn, backend)
+	relayBidirectional(clientReader, conn, backend, s.idleTimeout)
 }
 
 var errPodNotReady = errors.New("sandbox network namespace not ready")
@@ -479,17 +487,75 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-func relayBidirectional(clientR io.Reader, clientW net.Conn, backend net.Conn) {
+type activityReader struct {
+	io.Reader
+	touch func()
+}
+
+func (a activityReader) Read(p []byte) (int, error) {
+	n, err := a.Reader.Read(p)
+	if n > 0 {
+		a.touch()
+	}
+	return n, err
+}
+
+func startIdleWatch(idle time.Duration, onTimeout func()) (touch func(), cancel func()) {
+	if idle <= 0 {
+		return func() {}, func() {}
+	}
+	// Track monotonic elapsed time since startTime so wall-clock adjustments
+	// cannot prematurely expire or stall idle timers.
+	startTime := time.Now()
+	var lastOffset atomic.Int64
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var once sync.Once
+
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(idle)
+		defer timer.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-timer.C:
+				elapsed := time.Since(startTime) - time.Duration(lastOffset.Load())
+				if elapsed >= idle {
+					onTimeout()
+					return
+				}
+				timer.Reset(idle - elapsed)
+			}
+		}
+	}()
+
+	touch = func() { lastOffset.Store(int64(time.Since(startTime))) }
+	cancel = func() {
+		once.Do(func() { close(stop) })
+		<-done
+	}
+	return touch, cancel
+}
+
+func relayBidirectional(clientR io.Reader, clientW net.Conn, backend net.Conn, idle time.Duration) {
+	touch, cancel := startIdleWatch(idle, func() {
+		_ = clientW.Close()
+		_ = backend.Close()
+	})
+	defer cancel()
+
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_, _ = io.Copy(backend, clientR)
+		_, _ = io.Copy(backend, activityReader{Reader: clientR, touch: touch})
 		if cw, ok := backend.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		} else {
 			_ = backend.Close()
 		}
 	})
-	_, _ = io.Copy(clientW, backend)
+	_, _ = io.Copy(clientW, activityReader{Reader: backend, touch: touch})
 	if cw, ok := clientW.(closeWriter); ok {
 		_ = cw.CloseWrite()
 	}

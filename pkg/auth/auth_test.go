@@ -32,7 +32,9 @@ import (
 	"time"
 
 	"github.com/spiffe/go-spiffe/v2/proto/spiffe/workload"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"google.golang.org/grpc"
+	certificatesv1beta1 "k8s.io/api/certificates/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -248,17 +250,25 @@ func TestMTLSAuthDirRotationAndConfigMapCA(t *testing.T) {
 		t.Fatalf("server saw rotated peer CN=%v, want node-1-gen2", peer)
 	}
 
-	// 2. ConfigMap CA source paired with rotating certDir.
+	// 2. ClusterTrustBundle CA source paired with rotating certDir succeeds,
+	// while ConfigMap CA source is strictly rejected (confused-deputy defense).
 	fakeKube := k8sfake.NewClientset(
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: "upstream-ca", Namespace: "agents"},
 			Data:       map[string]string{"ca.crt": string(pki.caCertPEM)},
 		},
+		&certificatesv1beta1.ClusterTrustBundle{
+			ObjectMeta: metav1.ObjectMeta{Name: "upstream-pep-ca"},
+			Spec: certificatesv1beta1.ClusterTrustBundleSpec{
+				SignerName:  "agents.net/pep-ca",
+				TrustBundle: string(pki.caCertPEM),
+			},
+		},
 	)
 	kubeResolver := NewResolver(ResolverConfig{KubeClient: fakeKube})
 	defer func() { _ = kubeResolver.Close() }()
 
-	ccCM, err := kubeResolver.Resolve(ctx, ResolveRequest{
+	if _, err := kubeResolver.Resolve(ctx, ResolveRequest{
 		PodNamespace: "agents",
 		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
 			URL: "https://" + srvAddr,
@@ -273,17 +283,59 @@ func TestMTLSAuthDirRotationAndConfigMapCA(t *testing.T) {
 				MTLS: &apis.MTLSAuth{CertDir: dir},
 			},
 		},
+	}); err == nil {
+		t.Fatal("expected Resolve to reject ConfigMap CA source for PEP server TLS")
+	}
+
+	if _, err := kubeResolver.Resolve(ctx, ResolveRequest{
+		PodNamespace: "agents",
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL: "https://" + srvAddr,
+			TLS: &apis.PEPTLS{
+				ServerName: "upstream.local",
+				CACertificateRefs: []apis.CASource{
+					{
+						Type:         apis.CASourceTypeHostPath,
+						HostPath:     caPath,
+						ConfigMapRef: &apis.ConfigMapKeyRef{Name: "upstream-ca"},
+					},
+				},
+			},
+			Auth: &apis.PEPAuth{
+				Type: apis.PEPAuthTypeMTLS,
+				MTLS: &apis.MTLSAuth{CertDir: dir},
+			},
+		},
+	}); err == nil {
+		t.Fatal("expected Resolve to reject HostPath CA source with stray ConfigMapRef")
+	}
+
+	ccCTB, err := kubeResolver.Resolve(ctx, ResolveRequest{
+		PodNamespace: "agents",
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL: "https://" + srvAddr,
+			TLS: &apis.PEPTLS{
+				ServerName: "upstream.local",
+				CACertificateRefs: []apis.CASource{
+					{Type: apis.CASourceTypeClusterTrustBundle, ClusterTrustBundle: &apis.ClusterTrustBundleRef{Name: "upstream-pep-ca"}},
+				},
+			},
+			Auth: &apis.PEPAuth{
+				Type: apis.PEPAuthTypeMTLS,
+				MTLS: &apis.MTLSAuth{CertDir: dir},
+			},
+		},
 	})
 	if err != nil {
-		t.Fatalf("Resolve MTLS with ConfigMap CA: %v", err)
+		t.Fatalf("Resolve MTLS with ClusterTrustBundle CA: %v", err)
 	}
-	conn, err = tls.Dial("tcp", srvAddr, ccCM.TLSConfig)
+	conn, err = tls.Dial("tcp", srvAddr, ccCTB.TLSConfig)
 	if err != nil {
-		t.Fatalf("mTLS dial ConfigMap CA: %v", err)
+		t.Fatalf("mTLS dial ClusterTrustBundle CA: %v", err)
 	}
 	_ = conn.Close()
 	if peer := <-peerCh; peer == nil || peer.Subject.CommonName != "node-1-gen2" {
-		t.Fatalf("server saw ConfigMap CA peer CN=%v, want node-1-gen2", peer)
+		t.Fatalf("server saw ClusterTrustBundle CA peer CN=%v, want node-1-gen2", peer)
 	}
 }
 
@@ -551,5 +603,435 @@ func TestSecurityHardeningMandatoryMTLSChecks(t *testing.T) {
 		AcceptedSPIFFEIDs: []string{"spiffe://other.domain/ns/a/sa/b"},
 	}); err == nil {
 		t.Fatal("expected buildSPIFFEAuthorizer to reject acceptedSPIFFEID outside trustDomain")
+	}
+}
+
+func TestBuildServerTLSConfigSPIFFEFailsClosedWithoutRootsAndChecksServerName(t *testing.T) {
+	ctx := t.Context()
+	pki := newTestPKI(t)
+	srvSPIFFE := "spiffe://cluster.local/ns/sandbox-system/sa/portal"
+	srvAddr, peerCh := startMTLSServer(t, pki, srvSPIFFE, true)
+
+	kubeletRoot := t.TempDir()
+	caPath := filepath.Join(kubeletRoot, "ca.crt")
+	if err := os.WriteFile(caPath, pki.caCertPEM, 0o600); err != nil {
+		t.Fatalf("write ca.crt: %v", err)
+	}
+
+	podUID := types.UID("pod-uid-spiffe-check")
+	bundlePath := PodCertificateBundlePath(kubeletRoot, podUID, "")
+	if err := os.MkdirAll(filepath.Dir(bundlePath), 0o700); err != nil {
+		t.Fatalf("mkdir pod cert dir: %v", err)
+	}
+	_, _, podCertPEM, podKeyPEM := pki.issueLeaf(t, "pod-client", nil, "spiffe://cluster.local/ns/agents/sa/runner", false)
+	if err := os.WriteFile(bundlePath, append(append([]byte(nil), podKeyPEM...), podCertPEM...), 0o600); err != nil {
+		t.Fatalf("write bundle: %v", err)
+	}
+
+	resolver := NewResolver(ResolverConfig{KubeletRootDir: kubeletRoot})
+	defer func() { _ = resolver.Close() }()
+
+	// 1. TrustDomain without CACertificateRefs must fail closed (never fall back to system roots).
+	if _, err := resolver.Resolve(ctx, ResolveRequest{
+		PodNamespace: "agents",
+		PodUID:       podUID,
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL:  "https://" + srvAddr,
+			TLS:  &apis.PEPTLS{TrustDomain: "cluster.local"},
+			Auth: &apis.PEPAuth{Type: apis.PEPAuthTypePodCertificate, PodCertificate: &apis.PodCertificateAuth{SignerName: "spiffe.io/workload-identity"}},
+		},
+	}); err == nil {
+		t.Fatal("expected Resolve with TrustDomain and nil RootCAs to fail closed")
+	}
+
+	// 2. AcceptedSPIFFEIDs without CACertificateRefs must fail closed.
+	if _, err := resolver.Resolve(ctx, ResolveRequest{
+		PodNamespace: "agents",
+		PodUID:       podUID,
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL:  "https://" + srvAddr,
+			TLS:  &apis.PEPTLS{AcceptedSPIFFEIDs: []string{srvSPIFFE}},
+			Auth: &apis.PEPAuth{Type: apis.PEPAuthTypePodCertificate, PodCertificate: &apis.PodCertificateAuth{SignerName: "spiffe.io/workload-identity"}},
+		},
+	}); err == nil {
+		t.Fatal("expected Resolve with AcceptedSPIFFEIDs and nil RootCAs to fail closed")
+	}
+
+	// 3. Direct verifySPIFFEPeerChain with nil roots must fail closed.
+	td := spiffeid.RequireTrustDomainFromString("cluster.local")
+	leafDER, _, _, _ := pki.issueLeaf(t, "upstream.local", []string{"upstream.local"}, srvSPIFFE, true)
+	if err := verifySPIFFEPeerChain([][]byte{leafDER}, nil, "", td, nil); err == nil {
+		t.Fatal("expected verifySPIFFEPeerChain with nil roots to fail closed")
+	}
+
+	// 4. SPIFFE constraints + matching ServerName must succeed.
+	ccMatch, err := resolver.Resolve(ctx, ResolveRequest{
+		PodNamespace: "agents",
+		PodUID:       podUID,
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL: "https://" + srvAddr,
+			TLS: &apis.PEPTLS{
+				ServerName:        "upstream.local",
+				CACertificateRefs: []apis.CASource{{Type: apis.CASourceTypeHostPath, HostPath: caPath}},
+				AcceptedSPIFFEIDs: []string{srvSPIFFE},
+			},
+			Auth: &apis.PEPAuth{Type: apis.PEPAuthTypePodCertificate, PodCertificate: &apis.PodCertificateAuth{SignerName: "spiffe.io/workload-identity"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Resolve matching ServerName + SPIFFE: %v", err)
+	}
+	conn, err := tls.Dial("tcp", srvAddr, ccMatch.TLSConfig)
+	if err != nil {
+		t.Fatalf("mTLS dial matching ServerName + SPIFFE: %v", err)
+	}
+	_ = conn.Close()
+	<-peerCh
+
+	// 5. SPIFFE constraints + mismatched ServerName must fail closed during handshake.
+	ccMismatch, err := resolver.Resolve(ctx, ResolveRequest{
+		PodNamespace: "agents",
+		PodUID:       podUID,
+		PolicyEnforcementPoint: &apis.PolicyEnforcementPointConfig{
+			URL: "https://" + srvAddr,
+			TLS: &apis.PEPTLS{
+				ServerName:        "wrong-host.local",
+				CACertificateRefs: []apis.CASource{{Type: apis.CASourceTypeHostPath, HostPath: caPath}},
+				AcceptedSPIFFEIDs: []string{srvSPIFFE},
+			},
+			Auth: &apis.PEPAuth{Type: apis.PEPAuthTypePodCertificate, PodCertificate: &apis.PodCertificateAuth{SignerName: "spiffe.io/workload-identity"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Resolve mismatched ServerName + SPIFFE: %v", err)
+	}
+	if conn, err := tls.Dial("tcp", srvAddr, ccMismatch.TLSConfig); err == nil {
+		_ = conn.Close()
+		t.Fatal("expected handshake failure when ServerName does not match server certificate SAN")
+	}
+}
+
+func TestPodCertBoundedRegularFileReader(t *testing.T) {
+	pki := newTestPKI(t)
+	tmp := t.TempDir()
+
+	_, _, certPEM, keyPEM := pki.issueLeaf(t, "pod-leaf", nil, "spiffe://cluster.local/ns/agents/sa/a", false)
+	validBundle := append(append([]byte(nil), keyPEM...), certPEM...)
+	realPath := filepath.Join(tmp, "real-bundle.pem")
+	if err := os.WriteFile(realPath, validBundle, 0o600); err != nil {
+		t.Fatalf("write real bundle: %v", err)
+	}
+
+	// 1. Valid regular bundle succeeds and caches on identical fileStamp.
+	loader := &rotatingBundleLoader{bundlePath: realPath}
+	c1, err := loader.GetClientCertificate(nil)
+	if err != nil {
+		t.Fatalf("GetClientCertificate valid: %v", err)
+	}
+	c2, err := loader.GetClientCertificate(nil)
+	if err != nil {
+		t.Fatalf("GetClientCertificate cached: %v", err)
+	}
+	if c1 != c2 {
+		t.Fatal("expected cached certificate pointer on unchanged file")
+	}
+
+	// 2a. Kubernetes projected volume ..data atomic symlink inside volume root succeeds.
+	volDir := filepath.Join(tmp, "projected-vol")
+	tsDir := filepath.Join(volDir, "..2026_12_08_00_00_00.1")
+	if err := os.MkdirAll(tsDir, 0o700); err != nil {
+		t.Fatalf("mkdir tsDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tsDir, apis.PodCertBundleFile), validBundle, 0o600); err != nil {
+		t.Fatalf("write projected bundle: %v", err)
+	}
+	if err := os.Symlink(filepath.Base(tsDir), filepath.Join(volDir, "..data")); err != nil {
+		t.Fatalf("symlink ..data: %v", err)
+	}
+	projBundlePath := filepath.Join(volDir, apis.PodCertBundleFile)
+	if err := os.Symlink(filepath.Join("..data", apis.PodCertBundleFile), projBundlePath); err != nil {
+		t.Fatalf("symlink bundle: %v", err)
+	}
+	projLoader := &rotatingBundleLoader{bundlePath: projBundlePath}
+	if _, err := projLoader.GetClientCertificate(nil); err != nil {
+		t.Fatalf("expected projected volume ..data symlink to succeed, got: %v", err)
+	}
+
+	// 2b. Symlink escaping outside volume root must be rejected.
+	escapeDir := filepath.Join(tmp, "escape-vol")
+	if err := os.MkdirAll(escapeDir, 0o700); err != nil {
+		t.Fatalf("mkdir escapeDir: %v", err)
+	}
+	linkPath := filepath.Join(escapeDir, apis.PodCertBundleFile)
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Fatalf("symlink bundle: %v", err)
+	}
+	linkLoader := &rotatingBundleLoader{bundlePath: linkPath}
+	if _, err := linkLoader.GetClientCertificate(nil); err == nil {
+		t.Fatal("expected rotatingBundleLoader to reject symlink escaping volume root")
+	}
+
+	// 3. Oversized bundle (> 1 MiB) must be rejected.
+	hugePath := filepath.Join(tmp, "huge-bundle.pem")
+	hugeData := append(validBundle, make([]byte, maxPodCertBundleBytes+1)...)
+	if err := os.WriteFile(hugePath, hugeData, 0o600); err != nil {
+		t.Fatalf("write huge bundle: %v", err)
+	}
+	hugeLoader := &rotatingBundleLoader{bundlePath: hugePath}
+	if _, err := hugeLoader.GetClientCertificate(nil); err == nil {
+		t.Fatal("expected rotatingBundleLoader to reject >1 MiB bundle")
+	}
+
+	// 4. Non-regular device (/dev/null) must be rejected.
+	devLoader := &rotatingBundleLoader{bundlePath: "/dev/null"}
+	if _, err := devLoader.GetClientCertificate(nil); err == nil {
+		t.Fatal("expected rotatingBundleLoader to reject /dev/null")
+	}
+}
+
+func TestValidatePodCertificateVolume(t *testing.T) {
+	const signer = "spiffe.io/workload-identity"
+
+	makePod := func(vols ...corev1.Volume) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent-pod", Namespace: "agents"},
+			Spec:       corev1.PodSpec{Volumes: vols},
+		}
+	}
+	validPodCertSource := corev1.VolumeProjection{
+		PodCertificate: &corev1.PodCertificateProjection{
+			SignerName:           signer,
+			KeyType:              "ECDSAP256",
+			CredentialBundlePath: apis.PodCertBundleFile,
+		},
+	}
+
+	// Valid cases: default volume name (empty arg) and explicit custom volume name.
+	if err := ValidatePodCertificateVolume(makePod(corev1.Volume{
+		Name: apis.PodCertVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{validPodCertSource},
+			},
+		},
+	}), "", signer); err != nil {
+		t.Fatalf("ValidatePodCertificateVolume default name: %v", err)
+	}
+	if err := ValidatePodCertificateVolume(makePod(corev1.Volume{
+		Name: "custom-cert-vol",
+		VolumeSource: corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{validPodCertSource},
+			},
+		},
+	}), "custom-cert-vol", signer); err != nil {
+		t.Fatalf("ValidatePodCertificateVolume custom name: %v", err)
+	}
+
+	badCases := []struct {
+		name       string
+		pod        *corev1.Pod
+		volumeName string
+		signerName string
+	}{
+		{
+			name:       "nil pod",
+			pod:        nil,
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name:       "empty expectedSignerName",
+			pod:        makePod(),
+			volumeName: apis.PodCertVolumeName,
+			signerName: "",
+		},
+		{
+			name:       "invalid volumeName traversal",
+			pod:        makePod(),
+			volumeName: "../etc",
+			signerName: signer,
+		},
+		{
+			name:       "missing volume",
+			pod:        makePod(),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Secret volume instead of Projected",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Secret: &corev1.SecretVolumeSource{SecretName: "forged-secret"},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "ConfigMap volume instead of Projected",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "forged-cm"}},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Projected volume with no sources",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Projected volume with Secret source",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "forged"}}},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Projected volume with ConfigMap source",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "forged"}}},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Projected volume with DownwardAPI source",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{DownwardAPI: &corev1.DownwardAPIProjection{}},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Projected volume with ServiceAccountToken source",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: apis.PodCertBundleFile}},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Projected volume mixing PodCertificate and Secret",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							validPodCertSource,
+							{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "extra"}}},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "Single VolumeProjection combining PodCertificate and ConfigMap",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{
+								PodCertificate: validPodCertSource.PodCertificate,
+								ConfigMap:      &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "mixed"}},
+							},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "mismatched SignerName",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{
+								PodCertificate: &corev1.PodCertificateProjection{
+									SignerName:           "evil.example/signer",
+									CredentialBundlePath: apis.PodCertBundleFile,
+								},
+							},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+		{
+			name: "mismatched CredentialBundlePath",
+			pod: makePod(corev1.Volume{
+				Name: apis.PodCertVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{
+								PodCertificate: &corev1.PodCertificateProjection{
+									SignerName:           signer,
+									CredentialBundlePath: "other.pem",
+								},
+							},
+						},
+					},
+				},
+			}),
+			volumeName: apis.PodCertVolumeName,
+			signerName: signer,
+		},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidatePodCertificateVolume(tc.pod, tc.volumeName, tc.signerName); err == nil {
+				t.Fatalf("expected ValidatePodCertificateVolume to reject %s", tc.name)
+			}
+		})
 	}
 }

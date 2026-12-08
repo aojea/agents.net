@@ -35,6 +35,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,10 +51,17 @@ import (
 )
 
 const (
-	dialTimeout     = 15 * time.Second
-	dohPath         = "/dns-query"
-	dohMediaType    = "application/dns-message"
-	maxDoHBodyBytes = 64 * 1024
+	dialTimeout       = 15 * time.Second
+	perAttemptTimeout = 10 * time.Second
+	maxDialCandidates = 8
+	masqueUDPPrefix   = "/.well-known/masque/udp/"
+	dohPath           = "/dns-query"
+	dohMediaType      = "application/dns-message"
+	maxDoHBodyBytes   = 64 * 1024
+
+	headerPrincipal  = "Agents-Net-Principal"
+	headerGeneration = "Agents-Net-Generation"
+	headerAttributes = "Agents-Net-Attributes"
 )
 
 // atomicDuration is a timeout that tests change while handlers from an
@@ -76,55 +84,221 @@ var headTimeout = newDuration(dialTimeout)
 // direction for this long; zero disables the check.
 var idleTimeout = newDuration(time.Hour)
 
-func boundaryTLSConfig(certPath, keyPath, clientCAPath string) (*tls.Config, error) {
-	if certPath == "" && keyPath == "" && clientCAPath == "" {
+type fileStamp struct {
+	mtime time.Time
+	size  int64
+	ino   uint64
+}
+
+func stampFromFileInfo(info os.FileInfo) fileStamp {
+	st := fileStamp{mtime: info.ModTime(), size: info.Size()}
+	if sys, ok := info.Sys().(*syscall.Stat_t); ok && sys != nil {
+		st.ino = sys.Ino
+	}
+	return st
+}
+
+// aeadTLS12CipherSuites restricts TLS 1.2 to forward-secret AEAD suites;
+// Go always negotiates TLS 1.3 suites automatically when supported by peers.
+func aeadTLS12CipherSuites() []uint16 {
+	return []uint16{
+		tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+		tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	}
+}
+
+func parseAllowedClientSANs(raw string) ([]string, error) {
+	if raw == "" {
 		return nil, nil
 	}
-	if certPath == "" || keyPath == "" {
-		return nil, errors.New("TLS requires both -tls-cert and -tls-key; -tls-client-ca cannot be used without them")
+	var allowed []string
+	for entry := range strings.SplitSeq(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry != "" {
+			allowed = append(allowed, entry)
+		}
 	}
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if len(allowed) == 0 {
+		return nil, errors.New("-tls-allowed-client-san contains no valid identities")
+	}
+	return allowed, nil
+}
+
+// verifyAllowedClientSAN enforces client certificate SAN pinning (DNS SANs,
+// URI/SPIFFE SANs, or CN fallback only when all SAN extensions are absent).
+func verifyAllowedClientSAN(allowed []string) func(tls.ConnectionState) error {
+	allowedURIs := make(map[string]struct{})
+	allowedNames := make(map[string]struct{})
+	for _, entry := range allowed {
+		if strings.Contains(entry, "://") {
+			allowedURIs[entry] = struct{}{}
+		} else {
+			allowedNames[strings.ToLower(strings.TrimSuffix(entry, "."))] = struct{}{}
+		}
+	}
+	return func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
+			return errors.New("client certificate missing")
+		}
+		leaf := cs.PeerCertificates[0]
+		hasSAN := len(leaf.URIs) > 0 || len(leaf.DNSNames) > 0 || len(leaf.IPAddresses) > 0 || len(leaf.EmailAddresses) > 0
+		if hasSAN {
+			for _, u := range leaf.URIs {
+				if _, ok := allowedURIs[u.String()]; ok {
+					return nil
+				}
+			}
+			for _, dns := range leaf.DNSNames {
+				if _, ok := allowedNames[strings.ToLower(strings.TrimSuffix(dns, "."))]; ok {
+					return nil
+				}
+			}
+		} else if cn := strings.TrimSpace(leaf.Subject.CommonName); cn != "" {
+			if _, ok := allowedNames[strings.ToLower(strings.TrimSuffix(cn, "."))]; ok {
+				return nil
+			}
+		}
+		return fmt.Errorf("client certificate identity %q is not in -tls-allowed-client-san", peerIdentity(&cs))
+	}
+}
+
+// boundaryTLSReloader hot-reloads the boundary server certificate, key, and
+// optional client CA bundle whenever their mtime, size, or inode changes.
+type boundaryTLSReloader struct {
+	certPath     string
+	keyPath      string
+	clientCAPath string
+	nextProtos   []string
+	verifyConn   func(tls.ConnectionState) error
+
+	mu        sync.Mutex
+	cached    *tls.Config
+	certStamp fileStamp
+	keyStamp  fileStamp
+	caStamp   fileStamp
+}
+
+func (r *boundaryTLSReloader) loadConfig() (*tls.Config, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	certInfo, err := os.Stat(r.certPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat boundary certificate %q: %w", r.certPath, err)
+	}
+	keyInfo, err := os.Stat(r.keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat boundary key %q: %w", r.keyPath, err)
+	}
+	cStamp := stampFromFileInfo(certInfo)
+	kStamp := stampFromFileInfo(keyInfo)
+	var caStamp fileStamp
+	if r.clientCAPath != "" {
+		caInfo, err := os.Stat(r.clientCAPath)
+		if err != nil {
+			return nil, fmt.Errorf("stat client CA %q: %w", r.clientCAPath, err)
+		}
+		caStamp = stampFromFileInfo(caInfo)
+	}
+	if r.cached != nil && cStamp == r.certStamp && kStamp == r.keyStamp && caStamp == r.caStamp {
+		return r.cached, nil
+	}
+
+	cert, err := tls.LoadX509KeyPair(r.certPath, r.keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("load boundary certificate: %w", err)
 	}
-	config := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{"h2", "http/1.1"},
+	cfg := &tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		CipherSuites:     aeadTLS12CipherSuites(),
+		Certificates:     []tls.Certificate{cert},
+		NextProtos:       slices.Clone(r.nextProtos),
+		VerifyConnection: r.verifyConn,
 	}
-	if clientCAPath != "" {
-		pem, err := os.ReadFile(clientCAPath)
+	if r.clientCAPath != "" {
+		pemBytes, err := os.ReadFile(r.clientCAPath)
 		if err != nil {
 			return nil, fmt.Errorf("load client CA: %w", err)
 		}
 		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("no CA certificates in %s", clientCAPath)
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("no CA certificates in %s", r.clientCAPath)
 		}
-		config.ClientCAs = pool
-		config.ClientAuth = tls.RequireAndVerifyClientCert
+		cfg.ClientCAs = pool
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 	}
-	return config, nil
+	r.cached = cfg
+	r.certStamp = cStamp
+	r.keyStamp = kStamp
+	r.caStamp = caStamp
+	return r.cached, nil
+}
+
+func (r *boundaryTLSReloader) getConfigForClient(_ *tls.ClientHelloInfo) (*tls.Config, error) {
+	return r.loadConfig()
+}
+
+func boundaryTLSConfig(certPath, keyPath, clientCAPath, allowedClientSAN string, useH2 bool) (*tls.Config, error) {
+	if certPath == "" && keyPath == "" && clientCAPath == "" && allowedClientSAN == "" {
+		return nil, nil
+	}
+	if certPath == "" || keyPath == "" {
+		return nil, errors.New("TLS requires both -tls-cert and -tls-key; -tls-client-ca and -tls-allowed-client-san cannot be used without them")
+	}
+	allowedSANs, err := parseAllowedClientSANs(allowedClientSAN)
+	if err != nil {
+		return nil, err
+	}
+	if len(allowedSANs) > 0 && clientCAPath == "" {
+		return nil, errors.New("-tls-allowed-client-san requires -tls-client-ca")
+	}
+	nextProtos := []string{"http/1.1"}
+	if useH2 {
+		nextProtos = []string{"h2", "http/1.1"}
+	}
+	reloader := &boundaryTLSReloader{
+		certPath:     certPath,
+		keyPath:      keyPath,
+		clientCAPath: clientCAPath,
+		nextProtos:   nextProtos,
+	}
+	if len(allowedSANs) > 0 {
+		reloader.verifyConn = verifyAllowedClientSAN(allowedSANs)
+	}
+	initial, err := reloader.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	cfg := initial.Clone()
+	cfg.GetConfigForClient = reloader.getConfigForClient
+	return cfg, nil
 }
 
 // auditRecord is one JSON line per decision (conformance/schema/audit.schema.json).
 // Guest-supplied fields are JSON-encoded, so they cannot inject line
 // breaks or additional fields.
 type auditRecord struct {
-	Time        string `json:"ts"`
-	Listener    string `json:"listener,omitempty"`
-	Sandbox     string `json:"sandbox,omitempty"`
-	Generation  string `json:"generation,omitempty"`
-	Policy      string `json:"policy,omitempty"`
-	Wire        string `json:"wire,omitempty"`
-	Transport   string `json:"transport,omitempty"`
-	Destination string `json:"destination,omitempty"`
-	Address     string `json:"address,omitempty"`
-	Peer        string `json:"peer,omitempty"`
-	Connection  string `json:"connection,omitempty"`
-	Rule        string `json:"rule,omitempty"`
-	Decision    string `json:"decision"`
-	Reason      string `json:"reason,omitempty"`
+	Time               string `json:"ts"`
+	Listener           string `json:"listener,omitempty"`
+	Sandbox            string `json:"sandbox,omitempty"`
+	Generation         string `json:"generation,omitempty"`
+	Policy             string `json:"policy,omitempty"`
+	Wire               string `json:"wire,omitempty"`
+	Transport          string `json:"transport,omitempty"`
+	Destination        string `json:"destination,omitempty"`
+	Address            string `json:"address,omitempty"`
+	Peer               string `json:"peer,omitempty"`
+	Principal          string `json:"principal,omitempty"`
+	AttestedGeneration string `json:"attested_generation,omitempty"`
+	Attributes         string `json:"attributes,omitempty"`
+	Connection         string `json:"connection,omitempty"`
+	Rule               string `json:"rule,omitempty"`
+	Decision           string `json:"decision"`
+	Reason             string `json:"reason,omitempty"`
 }
 
 var (
@@ -177,9 +351,69 @@ func (r h2Responder) deny(status int, reason string) {
 }
 
 // session labels every record of one accepted connection or HTTP/2
-// session: the channel-authenticated peer identity (audit-only) and a
-// boundary-local connection id for correlating requests.
-type session struct{ peer, id string }
+// stream: the channel-authenticated peer identity, per-request attested
+// Agents-Net-* headers, and a boundary-local connection id for correlating requests.
+type session struct {
+	peer               string
+	id                 string
+	principal          string
+	attestedGeneration string
+	attributes         string
+	malformedIdentity  bool
+}
+
+type headerValues interface {
+	Values(string) []string
+}
+
+func (s session) withHeaders(h headerValues) session {
+	if h == nil {
+		return s
+	}
+	if vals := h.Values(headerPrincipal); len(vals) > 0 {
+		if len(vals) > 1 {
+			s.malformedIdentity = true
+			s.principal = strings.Join(vals, ", ")
+		} else {
+			s.principal = strings.TrimSpace(vals[0])
+			if s.principal == "" {
+				s.malformedIdentity = true
+			}
+		}
+	}
+	if vals := h.Values(headerGeneration); len(vals) > 0 {
+		if len(vals) == 1 {
+			s.attestedGeneration = strings.TrimSpace(vals[0])
+		} else {
+			s.attestedGeneration = strings.Join(vals, ", ")
+		}
+	}
+	if vals := h.Values(headerAttributes); len(vals) > 0 {
+		trimmed := make([]string, 0, len(vals))
+		for _, v := range vals {
+			t := strings.TrimSpace(v)
+			if t == "" {
+				s.malformedIdentity = true
+			}
+			trimmed = append(trimmed, t)
+		}
+		s.attributes = strings.Join(trimmed, ", ")
+	}
+	return s
+}
+
+func (s session) record(wire, transport, destination string) auditRecord {
+	return auditRecord{
+		Wire:               wire,
+		Transport:          transport,
+		Destination:        destination,
+		Peer:               s.peer,
+		Principal:          s.principal,
+		AttestedGeneration: s.attestedGeneration,
+		Attributes:         s.attributes,
+		Connection:         s.id,
+	}
+}
 
 var connections atomic.Uint64
 
@@ -190,12 +424,18 @@ func newSession(peer string) session {
 // connectUpstream authorizes host:port and dials a checked address. It
 // writes the refusal itself and returns nil when no tunnel may be opened.
 func connectUpstream(ctx context.Context, r responder, wire, network, host, port string, s session) net.Conn {
-	rec := auditRecord{Wire: wire, Transport: network, Destination: net.JoinHostPort(host, port), Peer: s.peer, Connection: s.id}
+	rec := s.record(wire, network, net.JoinHostPort(host, port))
 	p := current.Load()
 	if p == nil {
 		rec.Decision, rec.Reason = "fail", "policy-unavailable"
 		audit(rec)
 		r.deny(http.StatusServiceUnavailable, "policy-unavailable")
+		return nil
+	}
+	if reason, ok := p.authorizeIdentity(s); !ok {
+		rec.Decision, rec.Reason = "block", reason
+		audit(rec)
+		r.deny(http.StatusForbidden, reason)
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
@@ -221,7 +461,7 @@ func connectUpstream(ctx context.Context, r responder, wire, network, host, port
 		r.deny(http.StatusBadGateway, "resolve-failed")
 		return nil
 	}
-	upstream, err := dialAuthorized(network, v.addresses, port)
+	upstream, err := dialAuthorized(ctx, network, v.addresses, port)
 	if err != nil {
 		rec.Decision, rec.Reason = "fail", "dial-failed"
 		audit(rec)
@@ -235,14 +475,34 @@ func connectUpstream(ctx context.Context, r responder, wire, network, host, port
 
 // dialAuthorized connects to the first reachable checked address without
 // resolving the hostname again.
-func dialAuthorized(network string, addresses []netip.Addr, port string) (net.Conn, error) {
+func dialAuthorized(ctx context.Context, network string, addresses []netip.Addr, port string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: perAttemptTimeout}
+	return dialAuthorizedWith(ctx, dialer.DialContext, network, addresses, port)
+}
+
+func dialAuthorizedWith(
+	ctx context.Context,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+	network string,
+	addresses []netip.Addr,
+	port string,
+) (net.Conn, error) {
+	if len(addresses) > maxDialCandidates {
+		addresses = addresses[:maxDialCandidates]
+	}
 	var err error
 	for _, address := range addresses {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		var upstream net.Conn
-		upstream, err = net.DialTimeout(network, net.JoinHostPort(address.String(), port), dialTimeout)
+		upstream, err = dialFn(ctx, network, net.JoinHostPort(address.String(), port))
 		if err == nil {
 			return upstream, nil
 		}
+	}
+	if err == nil {
+		return nil, errors.New("no addresses to dial")
 	}
 	return nil, err
 }
@@ -254,7 +514,9 @@ func malformed(r responder, wire, network, destination string, s session, reason
 
 // refuse records a block decision and writes the refusal.
 func refuse(r responder, wire, network, destination string, s session, status int, reason string) {
-	audit(auditRecord{Wire: wire, Transport: network, Destination: destination, Peer: s.peer, Connection: s.id, Decision: "block", Reason: reason})
+	rec := s.record(wire, network, destination)
+	rec.Decision, rec.Reason = "block", reason
+	audit(rec)
 	r.deny(status, reason)
 }
 
@@ -341,6 +603,10 @@ func handleConnectUDP(conn net.Conn, br *bufio.Reader, h *head, s session) {
 	path, ok := upgradeTarget(h)
 	if !ok {
 		malformed(h1Responder{conn}, "h1", "udp", h.target, s, "malformed-upgrade")
+		return
+	}
+	if !capsuleProtocolValid(h.header.Values("Capsule-Protocol")) {
+		malformed(h1Responder{conn}, "h1", "udp", h.target, s, "missing-capsule-protocol")
 		return
 	}
 	host, port, ok := masqueTarget(path)
@@ -482,35 +748,65 @@ func sameAuthority(a, b string) bool {
 }
 
 // upgradeTarget accepts a connect-udp upgrade (RFC 9298 Section 3.1) in
-// origin or absolute form and returns its path.
+// origin or absolute form and returns its raw (percent-encoded) path without
+// decoding it, rejecting queries and fragments.
 func upgradeTarget(h *head) (path string, ok bool) {
 	if !httpguts.HeaderValuesContainsToken(h.header.Values("Connection"), "Upgrade") ||
 		!httpguts.HeaderValuesContainsToken(h.header.Values("Upgrade"), "connect-udp") {
 		return "", false
 	}
-	u, err := url.ParseRequestURI(h.target)
-	if err != nil || u.User != nil {
+	if strings.ContainsAny(h.target, "?#") {
 		return "", false
 	}
-	return u.Path, true
+	if strings.HasPrefix(h.target, "/") {
+		return h.target, true
+	}
+	u, err := url.ParseRequestURI(h.target)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	return u.EscapedPath(), true
 }
 
 func isUpgrade(h *head) bool {
 	return httpguts.HeaderValuesContainsToken(h.header.Values("Upgrade"), "connect-udp")
 }
 
-// masqueTarget parses the default connect-udp URI template
-// /.well-known/masque/udp/{host}/{port}/.
-func masqueTarget(path string) (host, port string, ok bool) {
-	seg := strings.Split(strings.Trim(path, "/"), "/")
-	if len(seg) != 5 || seg[0] != ".well-known" || seg[1] != "masque" || seg[2] != "udp" {
+// capsuleProtocolValid checks RFC 9297/9298 Capsule-Protocol: ?1.
+func capsuleProtocolValid(values []string) bool {
+	if len(values) != 1 {
+		return false
+	}
+	v := strings.TrimSpace(values[0])
+	return v == "?1" || strings.HasPrefix(v, "?1;")
+}
+
+// masqueTarget parses the raw (escaped) connect-udp URI template
+// /.well-known/masque/udp/{host}/{port}/ with exact prefix and single trailing
+// slash, performing exactly one url.PathUnescape on the host segment.
+func masqueTarget(escapedPath string) (host, port string, ok bool) {
+	if strings.ContainsAny(escapedPath, "?#") {
 		return "", "", false
 	}
-	host, err := url.PathUnescape(seg[3])
-	if err != nil || host == "" {
+	if !strings.HasPrefix(escapedPath, masqueUDPPrefix) || !strings.HasSuffix(escapedPath, "/") {
 		return "", "", false
 	}
-	return host, seg[4], true
+	rest := strings.TrimSuffix(strings.TrimPrefix(escapedPath, masqueUDPPrefix), "/")
+	rawHost, rawPort, found := strings.Cut(rest, "/")
+	if !found || rawHost == "" || rawPort == "" || strings.Contains(rawPort, "/") {
+		return "", "", false
+	}
+	if strings.Contains(rawPort, "%") {
+		return "", "", false
+	}
+	if _, err := parsePort(rawPort); err != nil {
+		return "", "", false
+	}
+	host, err := url.PathUnescape(rawHost)
+	if err != nil || host == "" || strings.ContainsAny(host, "/?#") {
+		return "", "", false
+	}
+	return host, rawPort, true
 }
 
 func pumpUDP(cs *tun2connect.CapsuleStream, upstream net.Conn, closeClient func()) {
@@ -566,6 +862,7 @@ func serve(conn net.Conn) {
 	}
 	conn.SetReadDeadline(time.Time{})
 	limiter.remaining = -1
+	s = s.withHeaders(h.header)
 	switch {
 	case h.method == http.MethodConnect:
 		handleConnect(conn, br, h, s)
@@ -586,18 +883,50 @@ func isDoHRequest(target, contentType string) bool {
 	return strings.EqualFold(strings.TrimSpace(mediaType), dohMediaType)
 }
 
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func handleDoHH1(conn net.Conn, br *bufio.Reader, h *head, s session) {
 	p := current.Load()
 	if p == nil {
-		audit(auditRecord{Wire: "h1", Transport: "dns", Destination: dohPath, Peer: s.peer, Connection: s.id, Decision: "fail", Reason: "policy-unavailable"})
+		rec := s.record("h1", "dns", dohPath)
+		rec.Decision, rec.Reason = "fail", "policy-unavailable"
+		audit(rec)
 		h1Responder{conn}.deny(http.StatusServiceUnavailable, "policy-unavailable")
+		return
+	}
+	if reason, ok := p.authorizeIdentity(s); !ok {
+		refuse(h1Responder{conn}, "h1", "dns", dohPath, s, http.StatusForbidden, reason)
 		return
 	}
 	if !p.doh {
 		refuse(h1Responder{conn}, "h1", "dns", dohPath, s, http.StatusMethodNotAllowed, "doh-disabled")
 		return
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(h.header.Get("Content-Length")))
+	if len(h.header.Values("Transfer-Encoding")) > 0 {
+		malformed(h1Responder{conn}, "h1", "dns", dohPath, s, "unsupported-transfer-encoding")
+		return
+	}
+	clVals := h.header.Values("Content-Length")
+	if len(clVals) != 1 {
+		malformed(h1Responder{conn}, "h1", "dns", dohPath, s, "malformed-doh-length")
+		return
+	}
+	clStr := strings.TrimSpace(clVals[0])
+	if !allDigits(clStr) {
+		malformed(h1Responder{conn}, "h1", "dns", dohPath, s, "malformed-doh-length")
+		return
+	}
+	n, err := strconv.Atoi(clStr)
 	if err != nil || n <= 0 || n > maxDoHBodyBytes {
 		malformed(h1Responder{conn}, "h1", "dns", dohPath, s, "malformed-doh-length")
 		return
@@ -622,8 +951,14 @@ func handleDoHH1(conn net.Conn, br *bufio.Reader, h *head, s session) {
 func handleDoHH2(w http.ResponseWriter, r *http.Request, s session) {
 	p := current.Load()
 	if p == nil {
-		audit(auditRecord{Wire: "h2", Transport: "dns", Destination: dohPath, Peer: s.peer, Connection: s.id, Decision: "fail", Reason: "policy-unavailable"})
+		rec := s.record("h2", "dns", dohPath)
+		rec.Decision, rec.Reason = "fail", "policy-unavailable"
+		audit(rec)
 		h2Responder{w}.deny(http.StatusServiceUnavailable, "policy-unavailable")
+		return
+	}
+	if reason, ok := p.authorizeIdentity(s); !ok {
+		refuse(h2Responder{w}, "h2", "dns", dohPath, s, http.StatusForbidden, reason)
 		return
 	}
 	if !p.doh {
@@ -647,26 +982,68 @@ func handleDoHH2(w http.ResponseWriter, r *http.Request, s session) {
 }
 
 // resolveDoHQuery enforces the boundary policy on one RFC 1035 wire DNS query.
-// Disallowed names receive NXDOMAIN without querying upstream DNS so search
-// lists advance cleanly while preventing DNS exfiltration.
+// Disallowed names uniformly receive REFUSED without querying upstream DNS,
+// preventing DNS exfiltration and internal existence oracles.
 func resolveDoHQuery(ctx context.Context, p *policy, wire string, query []byte, s session) ([]byte, int, string) {
 	var qp dnsmessage.Parser
 	qhdr, err := qp.Start(query)
 	if err != nil {
-		audit(auditRecord{Wire: wire, Transport: "dns", Destination: dohPath, Peer: s.peer, Connection: s.id, Decision: "block", Reason: "malformed-dns-query"})
+		rec := s.record(wire, "dns", dohPath)
+		rec.Decision, rec.Reason = "block", "malformed-dns-query"
+		audit(rec)
 		return nil, http.StatusBadRequest, "malformed-dns-query"
+	}
+	if qhdr.Response || qhdr.OpCode != 0 {
+		rec := s.record(wire, "dns", dohPath)
+		rec.Decision, rec.Reason = "block", "malformed-dns-query"
+		audit(rec)
+		reply, err := buildDoHWireError(qhdr, dnsmessage.RCodeFormatError)
+		if err != nil {
+			return nil, http.StatusInternalServerError, "encode-dns-failed"
+		}
+		return reply, http.StatusOK, ""
 	}
 	q, err := qp.Question()
 	if err != nil {
-		audit(auditRecord{Wire: wire, Transport: "dns", Destination: dohPath, Peer: s.peer, Connection: s.id, Decision: "block", Reason: "malformed-dns-query"})
+		rec := s.record(wire, "dns", dohPath)
+		rec.Decision, rec.Reason = "block", "malformed-dns-query"
+		audit(rec)
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			reply, encErr := buildDoHWireError(qhdr, dnsmessage.RCodeFormatError)
+			if encErr != nil {
+				return nil, http.StatusInternalServerError, "encode-dns-failed"
+			}
+			return reply, http.StatusOK, ""
+		}
 		return nil, http.StatusBadRequest, "malformed-dns-query"
+	}
+	if _, extraErr := qp.Question(); !errors.Is(extraErr, dnsmessage.ErrSectionDone) {
+		rec := s.record(wire, "dns", dohPath)
+		rec.Decision, rec.Reason = "block", "malformed-dns-query"
+		audit(rec)
+		reply, encErr := buildDoHWireError(qhdr, dnsmessage.RCodeFormatError)
+		if encErr != nil {
+			return nil, http.StatusInternalServerError, "encode-dns-failed"
+		}
+		return reply, http.StatusOK, ""
+	}
+	if q.Class != dnsmessage.ClassINET || (q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA) {
+		rec := s.record(wire, "dns", q.Name.String())
+		rec.Decision, rec.Reason = "block", "dns-query-refused"
+		audit(rec)
+		reply, encErr := buildDoHWireResponse(qhdr, q, dnsmessage.RCodeRefused, nil)
+		if encErr != nil {
+			return nil, http.StatusInternalServerError, "encode-dns-failed"
+		}
+		return reply, http.StatusOK, ""
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
 	v := p.authorizeDNS(ctx, q.Name.String())
-	rec := auditRecord{Wire: wire, Transport: "dns", Destination: v.name, Peer: s.peer, Connection: s.id, Rule: v.rule}
+	rec := s.record(wire, "dns", v.name)
+	rec.Rule = v.rule
 
 	var rcode dnsmessage.RCode
 	var addrs []netip.Addr
@@ -674,13 +1051,7 @@ func resolveDoHQuery(ctx context.Context, p *policy, wire string, query []byte, 
 	case v.reason != "":
 		rec.Decision, rec.Reason = "block", v.reason
 		audit(rec)
-		// Return NXDOMAIN for not-on-allowlist so stub resolvers advance
-		// resolv.conf search paths without leaking disallowed queries upstream.
-		if v.reason == "not-on-allowlist" {
-			rcode = dnsmessage.RCodeNameError
-		} else {
-			rcode = dnsmessage.RCodeRefused
-		}
+		rcode = dnsmessage.RCodeRefused
 	case v.notFound:
 		rec.Decision, rec.Reason = "allow", "nxdomain"
 		audit(rec)
@@ -704,6 +1075,18 @@ func resolveDoHQuery(ctx context.Context, p *policy, wire string, query []byte, 
 		return nil, http.StatusInternalServerError, "encode-dns-failed"
 	}
 	return reply, http.StatusOK, ""
+}
+
+func buildDoHWireError(qhdr dnsmessage.Header, rcode dnsmessage.RCode) ([]byte, error) {
+	b := dnsmessage.NewBuilder(make([]byte, 0, 64), dnsmessage.Header{
+		ID:                 qhdr.ID,
+		Response:           true,
+		OpCode:             qhdr.OpCode,
+		RecursionDesired:   qhdr.RecursionDesired,
+		RecursionAvailable: true,
+		RCode:              rcode,
+	})
+	return b.Finish()
 }
 
 func buildDoHWireResponse(qhdr dnsmessage.Header, q dnsmessage.Question, rcode dnsmessage.RCode, addrs []netip.Addr) ([]byte, error) {
@@ -803,26 +1186,44 @@ func sessionPeer(conn net.Conn) (string, error) {
 // s carries the session's mTLS identity (audit-only) and connection id.
 func serveH2(s session) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && isDoHRequest(r.URL.Path, r.Header.Get("Content-Type")) {
-			handleDoHH2(w, r, s)
+		reqSession := s.withHeaders(r.Header)
+		if p := current.Load(); p != nil && !p.h2 {
+			refuse(h2Responder{w}, "h2", "", "", reqSession, http.StatusForbidden, "h2-disabled")
+			return
+		}
+		if r.Host != "" && !httpguts.ValidHostHeader(r.Host) {
+			malformed(h2Responder{w}, "h2", "", r.Host, reqSession, "malformed-target")
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" && isDoHRequest(r.URL.Path, r.Header.Get("Content-Type")) {
+			handleDoHH2(w, r, reqSession)
 			return
 		}
 		if r.Method != http.MethodConnect {
-			refuse(h2Responder{w}, "h2", "", "", s, http.StatusMethodNotAllowed, "connect-only")
+			refuse(h2Responder{w}, "h2", "", "", reqSession, http.StatusMethodNotAllowed, "connect-only")
 			return
 		}
 		f, _ := w.(http.Flusher)
 		if proto := r.Header.Get(":protocol"); proto != "" {
 			if proto != "connect-udp" {
-				malformed(h2Responder{w}, "h2", "", r.URL.Path, s, "unsupported-protocol")
+				malformed(h2Responder{w}, "h2", "", r.URL.EscapedPath(), reqSession, "unsupported-protocol")
 				return
 			}
-			host, port, ok := masqueTarget(r.URL.Path)
+			if !capsuleProtocolValid(r.Header.Values("Capsule-Protocol")) {
+				malformed(h2Responder{w}, "h2", "udp", r.URL.EscapedPath(), reqSession, "missing-capsule-protocol")
+				return
+			}
+			if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" {
+				malformed(h2Responder{w}, "h2", "udp", r.URL.RequestURI(), reqSession, "malformed-template")
+				return
+			}
+			escapedPath := r.URL.EscapedPath()
+			host, port, ok := masqueTarget(escapedPath)
 			if !ok {
-				malformed(h2Responder{w}, "h2", "udp", r.URL.Path, s, "malformed-template")
+				malformed(h2Responder{w}, "h2", "udp", escapedPath, reqSession, "malformed-template")
 				return
 			}
-			upstream := connectUpstream(r.Context(), h2Responder{w}, "h2", "udp", host, port, s)
+			upstream := connectUpstream(r.Context(), h2Responder{w}, "h2", "udp", host, port, reqSession)
 			if upstream == nil {
 				return
 			}
@@ -838,16 +1239,20 @@ func serveH2(s session) http.HandlerFunc {
 			return
 		}
 
+		if !httpguts.ValidHostHeader(r.Host) {
+			malformed(h2Responder{w}, "h2", "tcp", r.Host, reqSession, "malformed-target")
+			return
+		}
 		host, port, err := net.SplitHostPort(r.Host)
 		if err != nil || host == "" {
-			malformed(h2Responder{w}, "h2", "tcp", r.Host, s, "malformed-target")
+			malformed(h2Responder{w}, "h2", "tcp", r.Host, reqSession, "malformed-target")
 			return
 		}
 		if _, err := parsePort(port); err != nil {
-			malformed(h2Responder{w}, "h2", "tcp", r.Host, s, "malformed-port")
+			malformed(h2Responder{w}, "h2", "tcp", r.Host, reqSession, "malformed-port")
 			return
 		}
-		upstream := connectUpstream(r.Context(), h2Responder{w}, "h2", "tcp", host, port, s)
+		upstream := connectUpstream(r.Context(), h2Responder{w}, "h2", "tcp", host, port, reqSession)
 		if upstream == nil {
 			return
 		}
@@ -915,6 +1320,7 @@ func main() {
 	tlsCert := flag.String("tls-cert", "", "PEM server certificate; enables TLS (with -h2: the HBONE-style mTLS+h2 arrangement)")
 	tlsKey := flag.String("tls-key", "", "PEM server key")
 	clientCA := flag.String("tls-client-ca", "", "PEM CA bundle; when set, REQUIRE verified client certificates and audit their identity")
+	allowedClientSAN := flag.String("tls-allowed-client-san", "", "comma-separated allowed client DNS SANs, URI/SPIFFE SANs, or CN fallback when SANs are absent; requires -tls-client-ca")
 	flag.Parse()
 	idleTimeout.Store(*idle)
 	listenerName = *listen
@@ -930,9 +1336,9 @@ func main() {
 	}
 	current.Store(p)
 	if *resolver != "" {
-		lookupNetIP = pinnedResolver(*resolver).LookupNetIP
+		lookupNetIP = rootedLookup(pinnedResolver(*resolver))
 	}
-	tlsConfig, err := boundaryTLSConfig(*tlsCert, *tlsKey, *clientCA)
+	tlsConfig, err := boundaryTLSConfig(*tlsCert, *tlsKey, *clientCA, *allowedClientSAN, *h2)
 	if err != nil {
 		log.Fatal(err)
 	}

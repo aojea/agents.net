@@ -17,14 +17,17 @@ const (
 var (
 	ErrInvalidDestination      = errors.New("tun2connect: invalid destination")
 	ErrUnknownSyntheticAddress = errors.New("tun2connect: unmapped synthetic address")
+	ErrLiteralIPDenied         = errors.New("tun2connect: literal IP destination denied")
+	ErrDirectDNSDenied         = errors.New("tun2connect: direct DNS/DoT destination denied")
 )
 
 type Forwarder struct {
-	Dialer         Dialer
-	DNS            *VirtualDNS
-	DNSHandler     DNSHandler
-	DialTimeout    time.Duration
-	UDPIdleTimeout time.Duration
+	Dialer          Dialer
+	DNS             *VirtualDNS
+	DNSHandler      DNSHandler
+	DialTimeout     time.Duration
+	UDPIdleTimeout  time.Duration
+	AllowLiteralIPs bool
 }
 
 func (f *Forwarder) dnsHandler() DNSHandler {
@@ -47,19 +50,31 @@ func (f *Forwarder) targetHost(destination netip.AddrPort) (string, error) {
 		return "", ErrInvalidDestination
 	}
 	address := destination.Addr().Unmap()
-	if name, ok := f.DNS.Reverse(address); ok {
-		return name, nil
+	if f.DNS != nil {
+		if name, ok := f.DNS.Reverse(address); ok {
+			return name, nil
+		}
+		if f.DNS.InSyntheticPool(address) {
+			return "", ErrUnknownSyntheticAddress
+		}
 	}
-	if f.DNS.InSyntheticPool(address) {
-		return "", ErrUnknownSyntheticAddress
+	if !f.AllowLiteralIPs {
+		return "", ErrLiteralIPDenied
 	}
 	return address.String(), nil
+}
+
+func isBlockedDNSPort(port uint16) bool {
+	return port == 53 || port == 853
 }
 
 func (f *Forwarder) DialTCP(ctx context.Context, destination netip.AddrPort) (net.Conn, error) {
 	host, err := f.targetHost(destination)
 	if err != nil {
 		return nil, err
+	}
+	if isBlockedDNSPort(destination.Port()) {
+		return nil, ErrDirectDNSDenied
 	}
 	ctx, cancel := f.dialContext(ctx)
 	defer cancel()
@@ -70,6 +85,9 @@ func (f *Forwarder) DialUDP(ctx context.Context, destination netip.AddrPort) (Da
 	host, err := f.targetHost(destination)
 	if err != nil {
 		return nil, err
+	}
+	if isBlockedDNSPort(destination.Port()) {
+		return nil, ErrDirectDNSDenied
 	}
 	ctx, cancel := f.dialContext(ctx)
 	defer cancel()
@@ -138,7 +156,9 @@ func (f *Forwarder) ServeDNS(ctx context.Context, conn net.Conn) {
 		if err != nil {
 			return
 		}
-		response, err := f.dnsHandler().HandleQueryContext(ctx, buf[:count])
+		queryCtx, cancel := f.dialContext(ctx)
+		response, err := f.dnsHandler().HandleQueryContext(queryCtx, buf[:count])
+		cancel()
 		if err != nil {
 			continue
 		}

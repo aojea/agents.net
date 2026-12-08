@@ -216,7 +216,7 @@ func ProxyStatus(member, reason string) string {
 // ProxyErrorType maps a reason token to its RFC 9209 proxy error type.
 func ProxyErrorType(reason string) string {
 	switch reason {
-	case "not-on-allowlist", "port-not-allowed", "transport-not-allowed", "udp-disabled", "identity-unknown", "port-not-permitted":
+	case "not-on-allowlist", "port-not-allowed", "transport-not-allowed", "udp-disabled", "h2-disabled", "namespace-not-allowed", "service-account-not-allowed", "identity-unknown", "port-not-permitted":
 		return "http_request_denied"
 	case "ip-not-on-allowlist", "resolved-address-denied", "scoped-ip":
 		return "destination_ip_prohibited"

@@ -30,6 +30,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 
 	"github.com/aojea/agents.net/pkg/hosttun"
@@ -69,6 +70,15 @@ func (m *linuxNetNSManager) Close() error {
 		return m.hostTun.Close()
 	}
 	return nil
+}
+
+// FlushDNS clears cached synthetic DNS mappings for podUID in the unprivileged
+// HostTun userspace stack worker.
+func (m *linuxNetNSManager) FlushDNS(podUID types.UID) error {
+	if m.hostTun == nil {
+		return nil
+	}
+	return m.hostTun.FlushDNS(podUID)
 }
 
 const (
@@ -112,16 +122,20 @@ func isKernelFallbackTunnelType(linkType string) bool {
 	}
 }
 
+func isHostTunLink(link netlink.Link) bool {
+	return link != nil && link.Type() == "tuntap" && link.Attrs().Name == hostTunDeviceName
+}
+
 // shouldSkipLinkForIsolation reports whether link should be excluded from
-// loopback-only checks and tc NIC blocking: loopback itself, tuntap when
-// allowTunTap is true (host-side tun0), and administratively DOWN address-less
-// kernel auto-created fallback tunnel devices (sit0, tunl0, etc.).
-func shouldSkipLinkForIsolation(handle *netlink.Handle, link netlink.Link, allowTunTap bool) bool {
+// loopback-only checks and tc NIC blocking: loopback itself, the host-side
+// tun0 tuntap device when allowHostTun is true, and administratively DOWN
+// address-less kernel auto-created fallback tunnel devices (sit0, tunl0, etc.).
+func shouldSkipLinkForIsolation(handle *netlink.Handle, link netlink.Link, allowHostTun bool) bool {
 	attrs := link.Attrs()
 	if attrs.Flags&net.FlagLoopback != 0 {
 		return true
 	}
-	if allowTunTap && link.Type() == "tuntap" {
+	if allowHostTun && isHostTunLink(link) {
 		return true
 	}
 	if attrs.Flags&net.FlagUp == 0 && isKernelFallbackTunnelType(link.Type()) {
@@ -135,8 +149,8 @@ func shouldSkipLinkForIsolation(handle *netlink.Handle, link netlink.Link, allow
 	return false
 }
 
-func (*linuxNetNSManager) VerifyLoopbackOnly(netnsPath string, allowTunTap bool) error {
-	return socketat.DoAtNSPath(netnsPath, func() error {
+func (*linuxNetNSManager) VerifyLoopbackOnly(netnsPath string, allowHostTun bool) error {
+	return socketat.DoAtNonHostNSPath(netnsPath, func() error {
 		handle, err := netlink.NewHandle()
 		if err != nil {
 			return fmt.Errorf("open netlink handle in pod netns: %w", err)
@@ -148,7 +162,7 @@ func (*linuxNetNSManager) VerifyLoopbackOnly(netnsPath string, allowTunTap bool)
 			return fmt.Errorf("list links in pod netns: %w", err)
 		}
 		for _, link := range links {
-			if shouldSkipLinkForIsolation(handle, link, allowTunTap) {
+			if shouldSkipLinkForIsolation(handle, link, allowHostTun) {
 				continue
 			}
 			return fmt.Errorf("non-loopback network interface %q (%s) present in PodNetworkIsolated netns", link.Attrs().Name, link.Type())
@@ -162,8 +176,8 @@ func (*linuxNetNSManager) VerifyLoopbackOnly(netnsPath string, allowTunTap bool)
 // pure netlink (zero exec, zero iptables/nftables). This blocks all L2/L3 traffic
 // on primary and secondary NICs independently of CNI NetworkPolicy enforcement
 // while leaving loopback (lo) untouched.
-func (*linuxNetNSManager) BlockNonLoopbackNICs(netnsPath string, allowTunTap bool) error {
-	return socketat.DoAtNSPath(netnsPath, func() error {
+func (*linuxNetNSManager) BlockNonLoopbackNICs(netnsPath string, allowHostTun bool) error {
+	return socketat.DoAtNonHostNSPath(netnsPath, func() error {
 		handle, err := netlink.NewHandle()
 		if err != nil {
 			return fmt.Errorf("open netlink handle in pod netns: %w", err)
@@ -175,7 +189,7 @@ func (*linuxNetNSManager) BlockNonLoopbackNICs(netnsPath string, allowTunTap boo
 			return fmt.Errorf("list links in pod netns: %w", err)
 		}
 		for _, link := range links {
-			if shouldSkipLinkForIsolation(handle, link, allowTunTap) {
+			if shouldSkipLinkForIsolation(handle, link, allowHostTun) {
 				continue
 			}
 			if err := attachDropAllTC(handle, link); err != nil {
@@ -234,9 +248,9 @@ func attachDropAllTC(handle *netlink.Handle, link netlink.Link) error {
 
 // VerifyNonLoopbackNICsBlocked reports whether every non-loopback NIC in netnsPath
 // has a leading tc clsact matchall DROP filter installed on both ingress and egress.
-func (*linuxNetNSManager) VerifyNonLoopbackNICsBlocked(netnsPath string, allowTunTap bool) (bool, error) {
+func (*linuxNetNSManager) VerifyNonLoopbackNICsBlocked(netnsPath string, allowHostTun bool) (bool, error) {
 	allBlocked := true
-	err := socketat.DoAtNSPath(netnsPath, func() error {
+	err := socketat.DoAtNonHostNSPath(netnsPath, func() error {
 		handle, err := netlink.NewHandle()
 		if err != nil {
 			return fmt.Errorf("open netlink handle in pod netns: %w", err)
@@ -248,7 +262,7 @@ func (*linuxNetNSManager) VerifyNonLoopbackNICsBlocked(netnsPath string, allowTu
 			return fmt.Errorf("list links in pod netns: %w", err)
 		}
 		for _, link := range links {
-			if shouldSkipLinkForIsolation(handle, link, allowTunTap) {
+			if shouldSkipLinkForIsolation(handle, link, allowHostTun) {
 				continue
 			}
 			for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
@@ -273,26 +287,43 @@ func (*linuxNetNSManager) VerifyNonLoopbackNICsBlocked(netnsPath string, allowTu
 	return allBlocked, err
 }
 
-// hasLeadingMatchAllDrop reports whether filters contain an ETH_P_ALL matchall
-// filter with a TC_ACT_SHOT generic action at the highest precedence (lowest
-// Priority) among all filters present on the hook.
+func isMatchAllDrop(f netlink.Filter) bool {
+	ma, ok := f.(*netlink.MatchAll)
+	if !ok || ma.Protocol != unix.ETH_P_ALL || len(ma.Actions) == 0 {
+		return false
+	}
+	gact, ok := ma.Actions[0].(*netlink.GenericAction)
+	return ok && gact.Action == netlink.TC_ACT_SHOT
+}
+
+// hasLeadingMatchAllDrop reports whether the first filter at the highest
+// precedence (lowest Priority) among filters is an ETH_P_ALL matchall filter
+// whose first action is TC_ACT_SHOT, ensuring no other filter at <= minPrio
+// precedes it on the hook.
 func hasLeadingMatchAllDrop(filters []netlink.Filter) bool {
 	if len(filters) == 0 {
 		return false
 	}
 	minPrio := filters[0].Attrs().Priority
+	firstAtMin := filters[0]
 	for _, f := range filters[1:] {
 		if p := f.Attrs().Priority; p < minPrio {
 			minPrio = p
+			firstAtMin = f
 		}
 	}
-	for _, f := range filters {
-		ma, ok := f.(*netlink.MatchAll)
-		if !ok || ma.Priority != minPrio || ma.Protocol != unix.ETH_P_ALL {
-			continue
+	return isMatchAllDrop(firstAtMin)
+}
+
+func routeUsesAnyLink(r netlink.Route, linkIndices map[int]struct{}) bool {
+	if r.LinkIndex > 0 {
+		if _, ok := linkIndices[r.LinkIndex]; ok {
+			return true
 		}
-		for _, act := range ma.Actions {
-			if gact, ok := act.(*netlink.GenericAction); ok && gact.Action == netlink.TC_ACT_SHOT {
+	}
+	for _, nh := range r.MultiPath {
+		if nh != nil && nh.LinkIndex > 0 {
+			if _, ok := linkIndices[nh.LinkIndex]; ok {
 				return true
 			}
 		}
@@ -300,43 +331,64 @@ func hasLeadingMatchAllDrop(filters []netlink.Filter) bool {
 	return false
 }
 
+func collectNonLoopbackRouteLinkIndices(handle *netlink.Handle) (map[int]struct{}, error) {
+	links, err := retryNetlinkDump(handle.LinkList)
+	if err != nil {
+		return nil, fmt.Errorf("list links in pod netns: %w", err)
+	}
+	indices := make(map[int]struct{}, len(links))
+	for _, link := range links {
+		if link.Attrs().Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		// Ignore the persistent tun0 device owned by kube-netstack.
+		if isHostTunLink(link) {
+			continue
+		}
+		indices[link.Attrs().Index] = struct{}{}
+	}
+	return indices, nil
+}
+
 func (*linuxNetNSManager) FlushNonLoopbackRoutes(netnsPath string) error {
-	return socketat.DoAtNSPath(netnsPath, func() error {
+	return socketat.DoAtNonHostNSPath(netnsPath, func() error {
 		handle, err := netlink.NewHandle()
 		if err != nil {
 			return fmt.Errorf("open netlink handle in pod netns: %w", err)
 		}
 		defer handle.Close()
 
-		links, err := retryNetlinkDump(handle.LinkList)
+		targetIndices, err := collectNonLoopbackRouteLinkIndices(handle)
 		if err != nil {
-			return fmt.Errorf("list links in pod netns: %w", err)
+			return err
 		}
-		for _, link := range links {
-			if link.Attrs().Flags&net.FlagLoopback != 0 {
-				continue
-			}
-			filter := &netlink.Route{
-				LinkIndex: link.Attrs().Index,
-				Table:     unix.RT_TABLE_UNSPEC,
-			}
-			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
-				routes, err := retryNetlinkDump(func() ([]netlink.Route, error) {
-					return handle.RouteListFiltered(family, filter, netlink.RT_FILTER_OIF|netlink.RT_FILTER_TABLE)
-				})
-				if err != nil {
-					if family == netlink.FAMILY_V6 && isFamilyUnsupported(err) {
-						continue
-					}
-					return fmt.Errorf("list routes on %q: %w", link.Attrs().Name, err)
+		if len(targetIndices) == 0 {
+			return nil
+		}
+		filter := &netlink.Route{
+			Table: unix.RT_TABLE_UNSPEC,
+		}
+		// List routes without RT_FILTER_OIF so ECMP/multipath routes (where
+		// r.LinkIndex == 0 and nexthops carry LinkIndex) are also caught.
+		for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
+			routes, err := retryNetlinkDump(func() ([]netlink.Route, error) {
+				return handle.RouteListFiltered(family, filter, netlink.RT_FILTER_TABLE)
+			})
+			if err != nil {
+				if family == netlink.FAMILY_V6 && isFamilyUnsupported(err) {
+					continue
 				}
-				for i := range routes {
-					if routes[i].Table == unix.RT_TABLE_LOCAL {
-						continue
-					}
-					if err := handle.RouteDel(&routes[i]); err != nil && !errors.Is(err, unix.ESRCH) {
-						return fmt.Errorf("delete route %v on %q: %w", routes[i], link.Attrs().Name, err)
-					}
+				return fmt.Errorf("list routes (family=%d): %w", family, err)
+			}
+			for i := range routes {
+				if routes[i].Table == unix.RT_TABLE_LOCAL {
+					continue
+				}
+				if !routeUsesAnyLink(routes[i], targetIndices) {
+					continue
+				}
+				if err := handle.RouteDel(&routes[i]); err != nil && !errors.Is(err, unix.ESRCH) {
+					return fmt.Errorf("delete route %v: %w", routes[i], err)
 				}
 			}
 		}
@@ -346,46 +398,42 @@ func (*linuxNetNSManager) FlushNonLoopbackRoutes(netnsPath string) error {
 
 func (*linuxNetNSManager) HasNonLoopbackRoutes(netnsPath string) (bool, error) {
 	var found bool
-	err := socketat.DoAtNSPath(netnsPath, func() error {
+	err := socketat.DoAtNonHostNSPath(netnsPath, func() error {
 		handle, err := netlink.NewHandle()
 		if err != nil {
 			return fmt.Errorf("open netlink handle in pod netns: %w", err)
 		}
 		defer handle.Close()
 
-		links, err := retryNetlinkDump(handle.LinkList)
+		targetIndices, err := collectNonLoopbackRouteLinkIndices(handle)
 		if err != nil {
-			return fmt.Errorf("list links in pod netns: %w", err)
+			return err
 		}
-		for _, link := range links {
-			if link.Attrs().Flags&net.FlagLoopback != 0 {
-				continue
-			}
-			// Ignore tun devices created intentionally by agents-net-tun2connect.
-			if link.Type() == "tuntap" {
-				continue
-			}
-			filter := &netlink.Route{
-				LinkIndex: link.Attrs().Index,
-				Table:     unix.RT_TABLE_UNSPEC,
-			}
-			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
-				routes, err := retryNetlinkDump(func() ([]netlink.Route, error) {
-					return handle.RouteListFiltered(family, filter, netlink.RT_FILTER_OIF|netlink.RT_FILTER_TABLE)
-				})
-				if err != nil {
-					if family == netlink.FAMILY_V6 && isFamilyUnsupported(err) {
-						continue
-					}
-					return fmt.Errorf("list routes on %q: %w", link.Attrs().Name, err)
+		if len(targetIndices) == 0 {
+			return nil
+		}
+		filter := &netlink.Route{
+			Table: unix.RT_TABLE_UNSPEC,
+		}
+		for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
+			routes, err := retryNetlinkDump(func() ([]netlink.Route, error) {
+				return handle.RouteListFiltered(family, filter, netlink.RT_FILTER_TABLE)
+			})
+			if err != nil {
+				if family == netlink.FAMILY_V6 && isFamilyUnsupported(err) {
+					continue
 				}
-				for i := range routes {
-					if routes[i].Table == unix.RT_TABLE_LOCAL {
-						continue
-					}
-					found = true
-					return nil
+				return fmt.Errorf("list routes (family=%d): %w", family, err)
+			}
+			for i := range routes {
+				if routes[i].Table == unix.RT_TABLE_LOCAL {
+					continue
 				}
+				if !routeUsesAnyLink(routes[i], targetIndices) {
+					continue
+				}
+				found = true
+				return nil
 			}
 		}
 		return nil
@@ -417,14 +465,16 @@ func (m *linuxNetNSManager) StartHostTun(req HostTunRequest) (io.Closer, string,
 		podID = req.NetNSPath
 	}
 	closer, err := m.hostTun.Attach(hosttun.AttachConfig{
-		PodID:            podID,
-		TunFD:            fd,
-		MTU:              hostTunMTU,
-		MaxConnections:   req.MaxConnections,
-		EnableUDP:        true,
-		DNSMode:          req.DNSMode,
-		ServeEgress:      req.ServeEgress,
-		EgressSocketPath: req.EgressSocketPath,
+		PodID:              podID,
+		TunFD:              fd,
+		MTU:                hostTunMTU,
+		MaxConnections:     req.MaxConnections,
+		IdleTimeoutSeconds: req.IdleTimeoutSeconds,
+		AllowLiteralIPs:    req.AllowLiteralIPs,
+		EnableUDP:          true,
+		DNSMode:            req.DNSMode,
+		ServeEgress:        req.ServeEgress,
+		EgressSocketPath:   req.EgressSocketPath,
 		ReopenTun: func() (int, error) {
 			return openAndConfigureHostTun(req.NetNSPath, req.PreserveNICReturn)
 		},
@@ -448,7 +498,7 @@ func (*linuxNetNSManager) CleanupHostTun(netnsPath, podRootDir string) error {
 	}
 	if netnsPath != "" {
 		if _, err := os.Stat(netnsPath); !errors.Is(err, os.ErrNotExist) {
-			err := socketat.DoAtNSPath(netnsPath, func() error {
+			err := socketat.DoAtNonHostNSPath(netnsPath, func() error {
 				handle, err := netlink.NewHandle()
 				if err != nil {
 					return fmt.Errorf("open netlink handle in pod netns: %w", err)
@@ -475,43 +525,44 @@ func (*linuxNetNSManager) CleanupHostTun(netnsPath, podRootDir string) error {
 }
 
 type podVethInfo struct {
-	peerIdx   int
-	mtu       int
-	guestIP   string
-	addresses []string
+	podIfIndex int
+	peerIdx    int
+	mtu        int
+	guestIP    string
+	addresses  []string
 }
 
 func inspectPodVeth(podNetNSPath string) (podVethInfo, error) {
 	var info podVethInfo
-	err := socketat.DoAtNSPath(podNetNSPath, func() error {
+	err := socketat.DoAtNonHostNSPath(podNetNSPath, func() error {
 		handle, err := netlink.NewHandle()
 		if err != nil {
 			return fmt.Errorf("open netlink handle in pod netns: %w", err)
 		}
 		defer handle.Close()
 
+		links, lerr := retryNetlinkDump(handle.LinkList)
+		if lerr != nil {
+			return fmt.Errorf("list links in pod netns: %w", lerr)
+		}
 		var link netlink.Link
-		if eth0, err := handle.LinkByName("eth0"); err == nil && eth0.Type() == "veth" {
-			link = eth0
-		} else {
-			links, lerr := retryNetlinkDump(handle.LinkList)
-			if lerr != nil {
-				return fmt.Errorf("list links in pod netns: %w", lerr)
+		for _, l := range links {
+			if shouldSkipLinkForIsolation(handle, l, false) {
+				continue
 			}
-			for _, l := range links {
-				if l.Attrs().Flags&net.FlagLoopback != 0 {
-					continue
-				}
-				if l.Type() == "veth" {
-					link = l
-					break
-				}
+			if l.Type() != "veth" {
+				return fmt.Errorf("unexpected non-veth interface %q (%s) in L2 veth pod netns", l.Attrs().Name, l.Type())
 			}
+			if link != nil {
+				return fmt.Errorf("multiple non-loopback interfaces (%q and %q) in L2 veth pod netns; only a single veth is allowed", link.Attrs().Name, l.Attrs().Name)
+			}
+			link = l
 		}
 		if link == nil {
 			return errors.New("no veth interface found in pod netns")
 		}
 
+		info.podIfIndex = link.Attrs().Index
 		info.peerIdx = link.Attrs().ParentIndex
 		info.mtu = link.Attrs().MTU
 		if info.mtu <= 0 {
@@ -702,8 +753,8 @@ func (m *linuxNetNSManager) startL2VethHostTun(req HostTunRequest) (io.Closer, s
 	}
 
 	if packetFD < 0 {
-		if info.peerIdx <= 0 {
-			return nil, "", fmt.Errorf("pod veth in %q has no host peer index", req.NetNSPath)
+		if info.peerIdx <= 0 || info.podIfIndex <= 0 {
+			return nil, "", fmt.Errorf("pod veth in %q has invalid index/peer index (%d/%d)", req.NetNSPath, info.podIfIndex, info.peerIdx)
 		}
 		peer, err := netlink.LinkByIndex(info.peerIdx)
 		if err != nil {
@@ -712,12 +763,15 @@ func (m *linuxNetNSManager) startL2VethHostTun(req HostTunRequest) (io.Closer, s
 		if peer.Type() != "veth" {
 			return nil, "", fmt.Errorf("host peer index %d (%s) is %q, want veth", info.peerIdx, peer.Attrs().Name, peer.Type())
 		}
+		if peer.Attrs().ParentIndex != info.podIfIndex {
+			return nil, "", fmt.Errorf("host veth peer index %d (%s) has peer index %d, want pod veth index %d", info.peerIdx, peer.Attrs().Name, peer.Attrs().ParentIndex, info.podIfIndex)
+		}
 		hostMAC = peer.Attrs().HardwareAddr.String()
 		if len(info.addresses) == 0 {
 			info.addresses = collectHostPeerAddresses(peer)
 		}
 		if req.PodRootDir != "" && len(info.addresses) > 0 {
-			_ = os.WriteFile(filepath.Join(req.PodRootDir, vethAddrsFile), []byte(strings.Join(info.addresses, "\n")+"\n"), 0o600)
+			_ = writeFileNoFollowIfChanged(filepath.Join(req.PodRootDir, vethAddrsFile), []byte(strings.Join(info.addresses, "\n")+"\n"), 0o600)
 		}
 
 		nsHandle, bound, err := createIsolatedNetNS(isoNSPath)
@@ -725,6 +779,14 @@ func (m *linuxNetNSManager) startL2VethHostTun(req HostTunRequest) (io.Closer, s
 			return nil, "", fmt.Errorf("create isolated veth netns: %w", err)
 		}
 		persisted = bound
+		if err := socketat.VerifyNonHostNetNSFD(int(nsHandle)); err != nil {
+			_ = nsHandle.Close()
+			if bound {
+				_ = unix.Unmount(isoNSPath, unix.MNT_DETACH)
+				_ = os.Remove(isoNSPath)
+			}
+			return nil, "", fmt.Errorf("verify isolated veth netns: %w", err)
+		}
 		if err := netlink.LinkSetNsFd(peer, int(nsHandle)); err != nil {
 			_ = nsHandle.Close()
 			if bound {
@@ -774,18 +836,20 @@ func (m *linuxNetNSManager) startL2VethHostTun(req HostTunRequest) (io.Closer, s
 		podID = req.NetNSPath
 	}
 	htCloser, err := m.hostTun.Attach(hosttun.AttachConfig{
-		PodID:            podID,
-		TunFD:            packetFD,
-		MTU:              info.mtu,
-		MaxConnections:   req.MaxConnections,
-		EnableUDP:        true,
-		DNSMode:          req.DNSMode,
-		LinkMode:         hosttun.LinkModeTAP,
-		MAC:              hostMAC,
-		Addresses:        info.addresses,
-		ServeEgress:      req.ServeEgress,
-		EgressSocketPath: req.EgressSocketPath,
-		ReopenTun:        reopenFunc,
+		PodID:              podID,
+		TunFD:              packetFD,
+		MTU:                info.mtu,
+		MaxConnections:     req.MaxConnections,
+		IdleTimeoutSeconds: req.IdleTimeoutSeconds,
+		AllowLiteralIPs:    req.AllowLiteralIPs,
+		EnableUDP:          true,
+		DNSMode:            req.DNSMode,
+		LinkMode:           hosttun.LinkModeTAP,
+		MAC:                hostMAC,
+		Addresses:          info.addresses,
+		ServeEgress:        req.ServeEgress,
+		EgressSocketPath:   req.EgressSocketPath,
+		ReopenTun:          reopenFunc,
 	})
 	if err != nil {
 		if isoHandle >= 0 {
@@ -823,79 +887,91 @@ func (c *l2VethCloser) Close() error {
 }
 
 func createIsolatedNetNS(bindPath string) (netns.NsHandle, bool, error) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	orig, err := netns.Get()
-	if err != nil {
-		return -1, false, fmt.Errorf("get host netns: %w", err)
+	type result struct {
+		handle    netns.NsHandle
+		persisted bool
+		err       error
 	}
-	defer func() { _ = orig.Close() }()
+	resCh := make(chan result, 1)
+	go func() {
+		runtime.LockOSThread()
+		switched := false
+		restored := false
+		res := result{handle: -1}
+		defer func() {
+			// Only unlock and return this OS thread to the Go runtime pool if it
+			// is guaranteed to be in its original network namespace. If restoring
+			// fails, exiting this goroutine without unlocking terminates the
+			// tainted OS thread cleanly.
+			if !switched || restored {
+				runtime.UnlockOSThread()
+			}
+			resCh <- res
+		}()
 
-	iso, err := netns.New()
-	if err != nil {
-		return -1, false, fmt.Errorf("unshare CLONE_NEWNET: %w", err)
-	}
+		orig, err := netns.Get()
+		if err != nil {
+			res.err = fmt.Errorf("get host netns: %w", err)
+			return
+		}
+		defer func() { _ = orig.Close() }()
 
-	persisted := false
-	if bindPath != "" {
-		if err := os.MkdirAll(filepath.Dir(bindPath), 0o711); err == nil {
-			if f, ferr := os.OpenFile(bindPath, os.O_CREATE|os.O_RDWR, 0o600); ferr == nil {
-				_ = f.Close()
-				threadNS := fmt.Sprintf("/proc/%d/task/%d/ns/net", os.Getpid(), unix.Gettid())
-				if merr := unix.Mount(threadNS, bindPath, "", unix.MS_BIND, ""); merr == nil {
-					persisted = true
-				} else {
-					_ = os.Remove(bindPath)
+		iso, err := netns.New()
+		if err != nil {
+			res.err = fmt.Errorf("unshare CLONE_NEWNET: %w", err)
+			return
+		}
+		switched = true
+
+		persisted := false
+		if bindPath != "" {
+			if err := os.MkdirAll(filepath.Dir(bindPath), 0o711); err == nil {
+				if f, ferr := openReadWriteNoFollow(bindPath, 0o600); ferr == nil {
+					_ = f.Close()
+					threadNS := fmt.Sprintf("/proc/%d/task/%d/ns/net", os.Getpid(), unix.Gettid())
+					if merr := unix.Mount(threadNS, bindPath, "", unix.MS_BIND, ""); merr == nil {
+						persisted = true
+					} else {
+						_ = os.Remove(bindPath)
+					}
 				}
 			}
 		}
-	}
 
-	if err := netns.Set(orig); err != nil {
-		_ = iso.Close()
-		if persisted {
-			_ = unix.Unmount(bindPath, unix.MNT_DETACH)
-			_ = os.Remove(bindPath)
+		if err := netns.Set(orig); err != nil {
+			_ = iso.Close()
+			if persisted {
+				_ = unix.Unmount(bindPath, unix.MNT_DETACH)
+				_ = os.Remove(bindPath)
+			}
+			res.err = fmt.Errorf("restore host netns: %w", err)
+			return
 		}
-		return -1, false, fmt.Errorf("restore host netns: %w", err)
-	}
-	return iso, persisted, nil
-}
+		restored = true
+		res.handle = iso
+		res.persisted = persisted
+	}()
 
-func doAtNSFD(nsFD int, fn func() error) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	orig, err := netns.Get()
-	if err != nil {
-		return fmt.Errorf("get current netns: %w", err)
-	}
-	defer func() { _ = orig.Close() }()
-
-	if err := unix.Setns(nsFD, unix.CLONE_NEWNET); err != nil {
-		return fmt.Errorf("setns(%d): %w", nsFD, err)
-	}
-	fnErr := fn()
-	if err := netns.Set(orig); err != nil && fnErr == nil {
-		return fmt.Errorf("restore host netns: %w", err)
-	}
-	return fnErr
+	res := <-resCh
+	return res.handle, res.persisted, res.err
 }
 
 func openPacketOnVethInNSPath(nsPath string) (int, string, error) {
-	f, err := os.Open(nsPath)
+	fd, err := unix.Open(nsPath, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return -1, "", err
 	}
-	defer func() { _ = f.Close() }()
-	return bringUpAndOpenVethPacketFD(int(f.Fd()))
+	defer func() { _ = unix.Close(fd) }()
+	return bringUpAndOpenVethPacketFD(fd)
 }
 
 func bringUpAndOpenVethPacketFD(nsFD int) (int, string, error) {
+	if err := socketat.VerifyNonHostNetNSFD(nsFD); err != nil {
+		return -1, "", fmt.Errorf("verify isolated veth netns: %w", err)
+	}
 	packetFD := -1
 	var mac string
-	err := doAtNSFD(nsFD, func() error {
+	err := socketat.DoAtNS(nsFD, func() error {
 		// Prevent the isolated netns kernel from auto-configuring IPv6 link-local
 		// addresses or emitting NDP/ICMPv6 traffic on the captured veth peer.
 		_ = os.WriteFile("/proc/sys/net/ipv6/conf/all/disable_ipv6", []byte("1"), 0o644)
@@ -965,7 +1041,7 @@ func htons(v uint16) uint16 {
 
 func openAndConfigureHostTun(netnsPath string, preserveNICReturn bool) (int, error) {
 	tunFD := -1
-	err := socketat.DoAtNSPath(netnsPath, func() error {
+	err := socketat.DoAtNonHostNSPath(netnsPath, func() error {
 		fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return fmt.Errorf("open /dev/net/tun: %w", err)
@@ -1085,7 +1161,7 @@ func preserveNICReturnRoutes(handle *netlink.Handle) error {
 		return fmt.Errorf("list links: %w", err)
 	}
 	for _, link := range links {
-		if link.Attrs().Flags&net.FlagLoopback != 0 || link.Type() == "tuntap" {
+		if link.Attrs().Flags&net.FlagLoopback != 0 || isHostTunLink(link) {
 			continue
 		}
 		for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {

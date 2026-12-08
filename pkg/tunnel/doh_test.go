@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,18 +56,38 @@ func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 	var gotUnifiedPrincipal string
 	var gotUnifiedBody []byte
 
-	// Unified HTTPS HTTP/2 mTLS PEP serving /dns-query.
+	// Unified HTTPS HTTP/2 mTLS PEP serving both CONNECT and /dns-query.
+	var unifiedConnCount atomic.Int32
 	baseLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen unified pep: %v", err)
 	}
 	defer func() { _ = baseLn.Close() }()
-	tlsLn := tls.NewListener(baseLn, srvTLS)
+	tlsLn := &countingListener{Listener: tls.NewListener(baseLn, srvTLS), count: &unifiedConnCount}
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	srv := &http.Server{
 		Protocols: protos,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodConnect {
+				w.WriteHeader(http.StatusOK)
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				buf := make([]byte, 1024)
+				for {
+					n, rerr := r.Body.Read(buf)
+					if n > 0 {
+						_, _ = w.Write(buf[:n])
+						if f, ok := w.(http.Flusher); ok {
+							f.Flush()
+						}
+					}
+					if rerr != nil {
+						return
+					}
+				}
+			}
 			if r.Method != http.MethodPost || r.URL.Path != "/dns-query" {
 				w.WriteHeader(http.StatusMethodNotAllowed)
 				return
@@ -173,7 +194,8 @@ func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 		t.Fatalf("Synthetic mode POST /dns-query status = %d, want 405", code)
 	}
 
-	// 2. Unified PEP DoH mode forwards over the Traffic PEP's mTLS HTTP/2 session with attested identity.
+	// 2. Unified PEP DoH mode forwards over a dedicated HTTP/2 transport separate
+	// from the bulk CONNECT upstreamDialer so CONNECT traffic cannot HOL-block DoH.
 	const podUnified = types.UID("pod-doh-unified")
 	if _, err := mgr.EnsureListener(ctx, podUnified, ListenerConfig{
 		Identity:               auth.WorkloadIdentity{Namespace: "agents", PodName: "unified", PodUID: podUnified},
@@ -182,10 +204,34 @@ func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EnsureListener unified: %v", err)
 	}
+	slUnified := mgr.listeners[podUnified]
+	if slUnified.dnsDialer == nil || slUnified.dialer == nil || slUnified.dnsDialer == slUnified.dialer {
+		t.Fatalf("expected dedicated dnsDialer distinct from CONNECT dialer in unified DoH mode")
+	}
+
+	// Open an active CONNECT stream on the traffic dialer, then send a DoH query and
+	// verify the PEP observed 2 separate TLS/HTTP2 connections (zero HOL sharing).
+	connCli, connSrv := net.Pipe()
+	defer func() { _ = connCli.Close() }()
+	if err := mgr.ServeConn(podUnified, connSrv); err != nil {
+		t.Fatalf("ServeConn CONNECT unified: %v", err)
+	}
+	_ = connCli.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = io.WriteString(connCli, "CONNECT api.example:443 HTTP/1.1\r\nHost: api.example:443\r\n\r\n")
+	connBR := bufio.NewReader(connCli)
+	if line, err := connBR.ReadString('\n'); err != nil || !strings.HasPrefix(line, "HTTP/1.1 200 ") {
+		t.Fatalf("unified CONNECT status = (%q, %v), want 200", line, err)
+	}
+	_, _ = connBR.ReadString('\n')
+
 	code, reply := sendDoH(t, podUnified, []byte("wire-query-bytes"))
 	if code != http.StatusOK || reply != "unified-dns-reply" {
 		t.Fatalf("Unified DoH = (%d, %q), want (200, unified-dns-reply)", code, reply)
 	}
+	if got := unifiedConnCount.Load(); got != 2 {
+		t.Fatalf("expected 2 separate HTTP/2 TCP connections (1 CONNECT + 1 DoH), got %d", got)
+	}
+	_ = connCli.Close()
 	mu.Lock()
 	if gotUnifiedPrincipal != "k8s://agents/unified" || string(gotUnifiedBody) != "wire-query-bytes" {
 		mu.Unlock()

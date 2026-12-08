@@ -22,6 +22,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // IsWorkerEnv always reports false on non-Linux hosts.
@@ -54,6 +56,11 @@ func (*Manager) WorkerPID(string) int { return 0 }
 // DialInbound returns an error on non-Linux hosts.
 func (*Manager) DialInbound(context.Context, string, netip.Addr, uint16) (net.Conn, error) {
 	return nil, errors.New("host-tun worker requires Linux")
+}
+
+// FlushDNS returns an error on non-Linux hosts.
+func (*Manager) FlushDNS(types.UID) error {
+	return errors.New("host-tun worker requires Linux")
 }
 
 // Close is a no-op on non-Linux hosts.
