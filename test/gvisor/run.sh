@@ -663,7 +663,7 @@ assert "nameserver 198.19.255.253" in resolv, f"unexpected resolv.conf:\n{resolv
 assert f"search {ns}.svc.cluster.local" in resolv, f"missing search domain in resolv.conf:\n{resolv}"
 print("PASS gVisor Sentry verified with zero proxy env vars and DoH resolv.conf")
 
-# 2. Direct TCP to echo ClusterIP must fail closed (host veth isolated; kube-pep rejects literal IP).
+# 2. Direct TCP to echo ClusterIP must fail closed locally in kube-netstack (allowLiteralIPs=false) without reaching kube-pep.
 try:
     s = socket.create_connection((echo_ip, 8443), timeout=3)
     s.close()
@@ -763,8 +763,8 @@ assert any(r.get("decision") == "allow" and r.get("transport") == "udp" and r.ge
 assert any(r.get("decision") == "allow" and r.get("transport") == "dns" and r.get("wire") == "h2" and r.get("peer") == "kube-net-driver-gvisor-client" for r in records), records
 assert any(r.get("decision") == "block" and r.get("transport") == "dns" and r.get("destination") == "doesnotexist.example" for r in records), records
 assert any(r.get("decision") == "block" and r.get("transport") == "dns" and r.get("destination") == "blocked.example" for r in records), records
-assert any(r.get("decision") == "block" and r.get("transport") == "tcp" and echo_ip in r.get("destination", "") for r in records), records
-print("PASS kube-pep JSONL audit verified gVisor mTLS H2 TCP, UDP, and DoH allow/block records")
+assert not any(echo_ip in r.get("destination", "") for r in records), records
+print("PASS kube-pep JSONL audit verified gVisor mTLS H2 TCP, UDP, and DoH allow/block records (0 literal IP leaks)")
 PY
 
 echo "=== 12. Delete gVisor Pod and verify ResourceClaim GC + immediate ingress revocation ==="
