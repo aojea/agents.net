@@ -55,6 +55,7 @@ jobs:
           short_sha="${GITHUB_SHA:0:7}"
 
           tags=()
+          ref_tag=""
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             tags+=("${image}:${short_sha}")
             tags+=("${image}:${GITHUB_SHA}")
@@ -69,12 +70,14 @@ jobs:
 
           {
             echo "image=${image}"
+            echo "ref_tag=${ref_tag}"
             echo "tags<<EOF"
             printf '%s\n' "${tags[@]}"
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Build and push multi-arch image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -90,3 +93,91 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Record digest-pinned image reference
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          REF_TAG: ${{ steps.meta.outputs.ref_tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DIGEST}" ] || [ -z "${REF_TAG}" ]; then
+            echo "missing image digest or ref tag" >&2
+            exit 1
+          fi
+          printf '%s:%s@%s\n' "${IMAGE}" "${REF_TAG}" "${DIGEST}" > "${RUNNER_TEMP}/${NAME}.ref"
+
+      - name: Upload image digest reference
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-ref-${{ matrix.name }}
+          path: ${{ runner.temp }}/${{ matrix.name }}.ref
+          retention-days: 1
+
+  release:
+    name: Stamp install.yaml and publish release assets
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download image digest references
+        uses: actions/download-artifact@v4
+        with:
+          pattern: image-ref-*
+          path: ${{ runner.temp }}/refs
+          merge-multiple: true
+
+      - name: Stamp digest-pinned install.yaml
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          DRIVER_REF="$(cat "${RUNNER_TEMP}/refs/kube-net-driver.ref")"
+          STACK_REF="$(cat "${RUNNER_TEMP}/refs/kube-netstack.ref")"
+          PEP_REF="$(cat "${RUNNER_TEMP}/refs/kube-pep.ref")"
+          INBOUND_REF="$(cat "${RUNNER_TEMP}/refs/kube-inbound.ref")"
+
+          sed -e "s|https://raw.githubusercontent.com/aojea/agents.net/main/install.yaml|https://github.com/aojea/agents.net/releases/download/${TAG}/install.yaml|g" \
+              -e "s|image: ghcr.io/aojea/agents.net/kube-net-driver:latest|image: ${DRIVER_REF}|g" \
+              -e "s|image: ghcr.io/aojea/agents.net/kube-netstack:latest|image: ${STACK_REF}|g" \
+            install.yaml > install.yaml.stamped
+          mv install.yaml.stamped install.yaml
+
+          grep -qF "image: ${DRIVER_REF}" install.yaml
+          grep -qF "image: ${STACK_REF}" install.yaml
+          if grep -q ':latest' install.yaml; then
+            echo "unexpected :latest tag remaining in stamped install.yaml" >&2
+            exit 1
+          fi
+
+          cat > release-images.txt <<EOF
+          ${DRIVER_REF}
+          ${STACK_REF}
+          ${PEP_REF}
+          ${INBOUND_REF}
+          EOF
+
+      - name: Upload stamped install.yaml to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" install.yaml release-images.txt --clobber
+          else
+            gh release create "${TAG}" install.yaml release-images.txt \
+              --title "${TAG}" \
+              --generate-notes
+          fi

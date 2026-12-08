@@ -46,10 +46,10 @@ See [docs/architecture.md](docs/architecture.md) for the design background, secu
 
 Requires Kubernetes 1.36+ (`DRAConsumableCapacity` enabled by default) and `containerd` or `CRI-O` with NRI enabled.
 
-Install the DaemonSet and default `DeviceClass`:
+Install the DaemonSet and default `DeviceClass` from the latest digest-pinned release (or from `main` for development):
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/aojea/agents.net/main/install.yaml
+kubectl apply -f https://github.com/aojea/agents.net/releases/latest/download/install.yaml
 ```
 
 Cluster admins configure confinement, DNS mode, and the PEP endpoint in a `DeviceClass`:
