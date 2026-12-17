@@ -16,6 +16,8 @@ import (
 	"golang.org/x/net/http2"
 )
 
+const h2PipeBufSize = 512 * 1024
+
 // BoundaryClientH2 multiplexes every flow over ONE HTTP/2 session to the
 // boundary: each TCP flow is a CONNECT stream, each UDP session an
 // extended CONNECT stream (:protocol connect-udp, RFC 9298 section 3.4)
@@ -60,14 +62,16 @@ func (c *BoundaryClientH2) session(ctx context.Context) (*http2.ClientConn, erro
 	}
 	if c.t == nil {
 		c.t = &http2.Transport{
-			AllowHTTP:       true,
-			ReadIdleTimeout: 30 * time.Second, // h2 PING keepalive on an idle boundary
+			AllowHTTP:        true,
+			ReadIdleTimeout:  30 * time.Second, // h2 PING keepalive on an idle boundary
+			MaxReadFrameSize: 1 << 20,
 		}
 	}
 	nc, err := c.DialBoundary(ctx)
 	if err != nil {
 		return nil, err
 	}
+	tuneConn(nc)
 	if c.TLS != nil {
 		cfg := c.TLS.Clone()
 		if len(cfg.NextProtos) == 0 {
@@ -96,13 +100,13 @@ func (c *BoundaryClientH2) session(ctx context.Context) (*http2.ClientConn, erro
 	return cc, nil
 }
 
-func (c *BoundaryClientH2) roundTrip(ctx context.Context, req *http.Request) (*http.Response, *io.PipeWriter, context.CancelFunc, error) {
+func (c *BoundaryClientH2) roundTrip(ctx context.Context, req *http.Request) (*http.Response, *bufPipe, context.CancelFunc, error) {
 	cc, err := c.session(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	pr, pw := io.Pipe()
-	req.Body = pr
+	bp := newBufPipe(h2PipeBufSize)
+	req.Body = bp
 	for k, vs := range c.Header {
 		for _, v := range vs {
 			req.Header.Add(k, v)
@@ -117,18 +121,18 @@ func (c *BoundaryClientH2) roundTrip(ctx context.Context, req *http.Request) (*h
 	stop()
 	if err != nil {
 		cancel()
-		pw.Close()
+		bp.CloseWrite()
 		return nil, nil, nil, err
 	}
 	// h2 CONNECT success is any 2xx (RFC 9110 9.3.6, RFC 8441).
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		err := refusal(resp)
 		cancel()
-		pw.Close()
+		bp.CloseWrite()
 		resp.Body.Close()
 		return nil, nil, nil, err
 	}
-	return resp, pw, cancel, nil
+	return resp, bp, cancel, nil
 }
 
 // DialTCP opens one CONNECT stream on the shared session.
@@ -140,11 +144,11 @@ func (c *BoundaryClientH2) DialTCP(ctx context.Context, name string, port uint16
 		Host:   hostport,
 		Header: make(http.Header),
 	}
-	resp, pw, cancel, err := c.roundTrip(ctx, req)
+	resp, bp, cancel, err := c.roundTrip(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return &h2Stream{r: resp.Body, w: pw, cancel: cancel}, nil
+	return &h2Stream{r: resp.Body, w: bp, cancel: cancel}, nil
 }
 
 // DialUDP opens one extended CONNECT stream (:protocol connect-udp).
@@ -157,11 +161,11 @@ func (c *BoundaryClientH2) DialUDP(ctx context.Context, name string, port uint16
 	}
 	req.Header.Set(":protocol", "connect-udp")
 	req.Header.Set("Capsule-Protocol", "?1")
-	resp, pw, cancel, err := c.roundTrip(ctx, req)
+	resp, bp, cancel, err := c.roundTrip(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	stream := &h2Stream{r: resp.Body, w: pw, cancel: cancel}
+	stream := &h2Stream{r: resp.Body, w: bp, cancel: cancel}
 	return &capsuleConn{CapsuleStream: NewCapsuleStream(stream), conn: stream}, nil
 }
 
@@ -213,11 +217,105 @@ func (c *BoundaryClientH2) QueryDoH(ctx context.Context, query []byte) ([]byte, 
 	return body, nil
 }
 
+// bufPipe is a fixed-size in-memory ring pipe that decouples relay writes from
+// http2's request-body reader goroutine, avoiding io.Pipe's per-write lockstep.
+type bufPipe struct {
+	mu          sync.Mutex
+	cond        *sync.Cond
+	buf         []byte
+	r, w, count int
+	writeClosed bool
+	readClosed  bool
+}
+
+func newBufPipe(size int) *bufPipe {
+	p := &bufPipe{buf: make([]byte, size)}
+	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+func (p *bufPipe) Read(dst []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for p.count == 0 {
+		if p.readClosed {
+			return 0, io.ErrClosedPipe
+		}
+		if p.writeClosed {
+			return 0, io.EOF
+		}
+		p.cond.Wait()
+	}
+	if p.readClosed {
+		return 0, io.ErrClosedPipe
+	}
+	n := 0
+	for n < len(dst) && p.count > 0 {
+		chunk := len(p.buf) - p.r
+		if chunk > p.count {
+			chunk = p.count
+		}
+		if chunk > len(dst)-n {
+			chunk = len(dst) - n
+		}
+		copy(dst[n:n+chunk], p.buf[p.r:p.r+chunk])
+		p.r = (p.r + chunk) % len(p.buf)
+		p.count -= chunk
+		n += chunk
+	}
+	p.cond.Broadcast()
+	return n, nil
+}
+
+func (p *bufPipe) Write(src []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	total := 0
+	for total < len(src) {
+		for p.count == len(p.buf) && !p.readClosed && !p.writeClosed {
+			p.cond.Wait()
+		}
+		if p.readClosed || p.writeClosed {
+			return total, io.ErrClosedPipe
+		}
+		free := len(p.buf) - p.count
+		chunk := len(p.buf) - p.w
+		if chunk > free {
+			chunk = free
+		}
+		if chunk > len(src)-total {
+			chunk = len(src) - total
+		}
+		copy(p.buf[p.w:p.w+chunk], src[total:total+chunk])
+		p.w = (p.w + chunk) % len(p.buf)
+		p.count += chunk
+		total += chunk
+		p.cond.Broadcast()
+	}
+	return total, nil
+}
+
+func (p *bufPipe) CloseWrite() error {
+	p.mu.Lock()
+	p.writeClosed = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *bufPipe) Close() error {
+	p.mu.Lock()
+	p.readClosed = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
+	return nil
+}
+
 // h2Stream adapts one CONNECT stream to net.Conn: reads come from the
-// response body, writes go out as DATA frames via the request body pipe.
+// response body, writes go out as DATA frames via the buffered request pipe.
 type h2Stream struct {
 	r      io.ReadCloser
-	w      *io.PipeWriter
+	w      *bufPipe
 	cancel context.CancelFunc
 }
 
@@ -225,10 +323,10 @@ func (s *h2Stream) Read(p []byte) (int, error)  { return s.r.Read(p) }
 func (s *h2Stream) Write(p []byte) (int, error) { return s.w.Write(p) }
 
 // CloseWrite half-closes the stream (END_STREAM) but keeps reading.
-func (s *h2Stream) CloseWrite() error { return s.w.Close() }
+func (s *h2Stream) CloseWrite() error { return s.w.CloseWrite() }
 
 func (s *h2Stream) Close() error {
-	s.w.Close()
+	s.w.CloseWrite()
 	err := s.r.Close()
 	s.cancel()
 	return err

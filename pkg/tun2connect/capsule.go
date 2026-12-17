@@ -64,9 +64,10 @@ func readVarint(r io.ByteReader) (uint64, error) {
 // over a Unix socket or vsock. It is exported so boundary (server)
 // implementations can reuse the same codec.
 type CapsuleStream struct {
-	wmu sync.Mutex
-	w   io.Writer
-	r   *bufio.Reader
+	wmu  sync.Mutex
+	w    io.Writer
+	wbuf []byte
+	r    *bufio.Reader
 }
 
 func NewCapsuleStream(rw io.ReadWriter) *CapsuleStream {
@@ -108,13 +109,18 @@ func (s *CapsuleStream) WriteDatagram(p []byte) error {
 	if uint64(len(p))+1 > maxCapsulePayload {
 		return fmt.Errorf("tun2connect: datagram of %d bytes exceeds limit", len(p))
 	}
-	buf := make([]byte, 0, len(p)+8)
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	need := len(p) + 8
+	if cap(s.wbuf) < need {
+		s.wbuf = make([]byte, 0, max(need, 2048))
+	}
+	buf := s.wbuf[:0]
 	buf = appendVarint(buf, capsuleTypeDatagram)
 	buf = appendVarint(buf, uint64(len(p))+1) // +1: the context ID below
 	buf = appendVarint(buf, 0)
 	buf = append(buf, p...)
-	s.wmu.Lock()
-	defer s.wmu.Unlock()
+	s.wbuf = buf
 	_, err := s.w.Write(buf)
 	return err
 }

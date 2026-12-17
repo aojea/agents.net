@@ -373,3 +373,53 @@ func TestH2QueryDoHMultiplexed(t *testing.T) {
 		t.Fatalf("boundary dialed %d times, want 1 shared HTTP/2 session across DoH and CONNECT", b.dialCount)
 	}
 }
+
+func TestBufPipe(t *testing.T) {
+	t.Run("wrap-around and half-close drain", func(t *testing.T) {
+		p := newBufPipe(64)
+		want := make([]byte, 4096)
+		for i := range want {
+			want[i] = byte(i*31 + 7)
+		}
+		errCh := make(chan error, 1)
+		go func() {
+			for off := 0; off < len(want); off += 37 {
+				end := min(off+37, len(want))
+				if _, err := p.Write(want[off:end]); err != nil {
+					errCh <- err
+					return
+				}
+			}
+			errCh <- p.CloseWrite()
+		}()
+		got, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if werr := <-errCh; werr != nil {
+			t.Fatalf("Write: %v", werr)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("mismatch: got %d bytes, want %d bytes", len(got), len(want))
+		}
+	})
+
+	t.Run("reader Close unblocks blocked Write", func(t *testing.T) {
+		p := newBufPipe(16)
+		done := make(chan error, 1)
+		go func() {
+			_, err := p.Write(make([]byte, 64))
+			done <- err
+		}()
+		time.Sleep(10 * time.Millisecond)
+		_ = p.Close()
+		select {
+		case err := <-done:
+			if err != io.ErrClosedPipe {
+				t.Fatalf("Write err = %v, want io.ErrClosedPipe", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Write stayed blocked after Close")
+		}
+	})
+}

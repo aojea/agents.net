@@ -11,13 +11,22 @@ var time0 time.Time
 
 type closeWriter interface{ CloseWrite() error }
 
+var relayBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256*1024)
+		return &b
+	},
+}
+
 // relay copies both directions until each side has seen EOF,
 // propagating half-close where the conn supports it.
 func relay(a, b io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	cp := func(dst, src io.ReadWriteCloser) {
 		defer wg.Done()
-		io.Copy(dst, src)
+		bp := relayBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(dst, src, *bp)
+		relayBufPool.Put(bp)
 		if cw, ok := dst.(closeWriter); ok {
 			cw.CloseWrite()
 		} else {

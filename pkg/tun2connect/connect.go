@@ -40,6 +40,7 @@ func (c *BoundaryClient) roundTrip(ctx context.Context, req *http.Request) (net.
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	tuneConn(conn)
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	if d, ok := ctx.Deadline(); ok {
@@ -102,7 +103,12 @@ func (c *BoundaryClient) DialTCP(ctx context.Context, name string, port uint16) 
 		conn.Close()
 		return nil, refusal(resp)
 	}
-	return &bufConn{Conn: conn, br: br}, nil
+	if br.Buffered() == 0 {
+		return conn, nil
+	}
+	extra := make([]byte, br.Buffered())
+	_, _ = io.ReadFull(br, extra)
+	return &bufConn{Conn: conn, extra: extra}, nil
 }
 
 // DialUDP opens a connect-udp tunnel (HTTP/1.1 upgrade form) and
@@ -125,7 +131,13 @@ func (c *BoundaryClient) DialUDP(ctx context.Context, name string, port uint16) 
 		conn.Close()
 		return nil, refusal(resp)
 	}
-	return &capsuleConn{CapsuleStream: NewCapsuleStream(&bufConn{Conn: conn, br: br}), conn: conn}, nil
+	var rw io.ReadWriter = conn
+	if br.Buffered() > 0 {
+		extra := make([]byte, br.Buffered())
+		_, _ = io.ReadFull(br, extra)
+		rw = &bufConn{Conn: conn, extra: extra}
+	}
+	return &capsuleConn{CapsuleStream: NewCapsuleStream(rw), conn: conn}, nil
 }
 
 const (
@@ -234,13 +246,21 @@ func ProxyErrorType(reason string) string {
 	return "http_request_error"
 }
 
-// bufConn keeps bytes the response reader buffered past the header.
+// bufConn drains any bytes the response reader buffered past the header,
+// then forwards reads directly to the underlying net.Conn.
 type bufConn struct {
 	net.Conn
-	br *bufio.Reader
+	extra []byte
 }
 
-func (c *bufConn) Read(p []byte) (int, error) { return c.br.Read(p) }
+func (c *bufConn) Read(p []byte) (int, error) {
+	if len(c.extra) > 0 {
+		n := copy(p, c.extra)
+		c.extra = c.extra[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
+}
 
 func (c *bufConn) CloseWrite() error {
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
