@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -78,6 +79,7 @@ func runLauncher(args []string) {
 	ingress := fs.String("ingress-socket", "", "serve the ingress channel (HTTP CONNECT 127.0.0.1:<port> or [::1]:<port>) on this Unix socket path or vsock://PORT; requires -ingress-port")
 	ingressPorts := fs.String("ingress-port", "", "comma-separated ports or ranges ingress streams may be joined to, e.g. 8081 or 443,8000-9000 (1-65535); nothing else is reachable")
 	joinTarget := fs.String("ingress-target", ingressTargetLoopback, "where ingress streams are joined: \"loopback\" (the requested loopback address) or \"tun\" (the device's own address, so services listening only on loopback stay unreachable)")
+	queues := fs.Int("queues", 0, "TUN multi-queue count (0 = auto)")
 	fs.Usage = runUsage(fs)
 	fs.Parse(args)
 	boundary, argv, ok := parseRunArgs(fs.Args())
@@ -119,7 +121,15 @@ func runLauncher(args []string) {
 			log.Fatalf("ingress listener %s: %v", *ingress, err)
 		}
 	}
-	fd, err := openTUN(*device, uint32(*mtu))
+	numQueues := *queues
+	if numQueues <= 0 {
+		numQueues = min(4, runtime.NumCPU())
+	}
+	if numQueues < 1 {
+		numQueues = 1
+	}
+
+	tunFDs, vnetHdr, err := tun2connect.OpenTUN(*device, uint32(*mtu), numQueues)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -132,7 +142,8 @@ func runLauncher(args []string) {
 	if err := dropNetAdmin(); err != nil {
 		log.Fatalf("dropping CAP_NET_ADMIN after TUN setup: %v", err)
 	}
-	dev, err := tun2connect.NewTUNDevice(fd, uint32(*mtu))
+
+	dev, err := tun2connect.NewVnetTUNDevice(tunFDs, uint32(*mtu), vnetHdr)
 	if err != nil {
 		log.Fatalf("link endpoint: %v", err)
 	}
@@ -163,7 +174,12 @@ func runLauncher(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer eng.Close()
+	closeEngine := func() {
+		eng.Close()
+		for _, fd := range tunFDs {
+			_ = unix.Close(fd)
+		}
+	}
 
 	if ingressListener != nil {
 		go serveIngress(ingressListener, pinned, *joinTarget == ingressTargetTUN)
@@ -174,10 +190,13 @@ func runLauncher(args []string) {
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		log.Printf("launcher up: device=%s boundary=%s, no agent: serving until SIGINT or SIGTERM", *device, boundary)
 		<-sig
+		closeEngine()
 		return
 	}
 	log.Printf("launcher up: device=%s boundary=%s agent=%q", *device, boundary, argv)
-	os.Exit(runChild(argv))
+	rc := runChild(argv)
+	closeEngine()
+	os.Exit(rc)
 }
 
 func parseRunArgs(args []string) (boundary string, command []string, ok bool) {

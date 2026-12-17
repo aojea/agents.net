@@ -22,8 +22,10 @@ import (
 )
 
 const (
-	nicID       = 1
-	maxInFlight = 1024 // pending TCP forwarder requests
+	nicID         = 1
+	maxInFlight   = 1024    // pending TCP forwarder requests
+	tcpDefaultBuf = 4 << 20 // 4 MiB default TCP send/receive window
+	tcpMaxBuf     = 8 << 20 // 8 MiB ceiling for TCP buffer autotuning
 )
 
 type Config struct {
@@ -89,7 +91,7 @@ func New(cfg Config) (*Engine, error) {
 
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{arp.NewProtocol, ipv4.NewProtocol, ipv6.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
 	})
 	e := &Engine{cfg: cfg, stack: s, forwarder: &Forwarder{
 		Dialer:          cfg.Dialer,
@@ -114,11 +116,19 @@ func New(cfg Config) (*Engine, error) {
 	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
 		return nil, fmt.Errorf("tun2connect: enable SACK: %s", err)
 	}
+	sendBuf := tcpip.TCPSendBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcpDefaultBuf, Max: tcpMaxBuf}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sendBuf); err != nil {
+		return nil, fmt.Errorf("tun2connect: send buffer range: %s", err)
+	}
+	recvBuf := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcpDefaultBuf, Max: tcpMaxBuf}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &recvBuf); err != nil {
+		return nil, fmt.Errorf("tun2connect: receive buffer range: %s", err)
+	}
 	// Register transport handlers and keep the NIC disabled until all NIC
-	// options and routes are installed so fdbased's reader goroutine cannot
+	// options and routes are installed so the reader goroutine cannot
 	// race with stack initialization.
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber,
-		tcp.NewForwarder(s, 0, maxInFlight, e.handleTCP).HandlePacket)
+		tcp.NewForwarder(s, tcpDefaultBuf, maxInFlight, e.handleTCP).HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber,
 		udp.NewForwarder(s, e.handleUDP).HandlePacket)
 	if err := s.CreateNICWithOptions(nicID, cfg.Device, stack.NICOptions{Disabled: true}); err != nil {

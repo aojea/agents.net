@@ -23,42 +23,10 @@ import (
 	"time"
 
 	"github.com/mdlayher/vsock"
-	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
 	"github.com/aojea/agents.net/pkg/tun2connect"
 )
-
-func openTUN(name string, mtu uint32) (int, error) {
-	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR, 0)
-	if err != nil {
-		return -1, fmt.Errorf("open /dev/net/tun: %w (need root or CAP_NET_ADMIN)", err)
-	}
-	ifr, err := unix.NewIfreq(name)
-	if err != nil {
-		unix.Close(fd)
-		return -1, err
-	}
-	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
-	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr); err != nil {
-		unix.Close(fd)
-		return -1, fmt.Errorf("TUNSETIFF %s: %w", name, err)
-	}
-	link, err := netlink.LinkByName(name)
-	if err != nil {
-		unix.Close(fd)
-		return -1, err
-	}
-	if err := netlink.LinkSetMTU(link, int(mtu)); err != nil {
-		unix.Close(fd)
-		return -1, fmt.Errorf("set %s mtu %d: %w", name, mtu, err)
-	}
-	if err := unix.SetNonblock(fd, true); err != nil {
-		unix.Close(fd)
-		return -1, err
-	}
-	return fd, nil
-}
 
 // parseVSOCK splits "cid:port". In a Firecracker guest the boundary is
 // CID 2 (the host); Firecracker delivers the connection to the host Unix
@@ -151,11 +119,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fd, err := openTUN(*device, uint32(*mtu))
+	fds, vnetHdr, err := tun2connect.OpenTUN(*device, uint32(*mtu), 1)
 	if err != nil {
 		log.Fatal(err)
 	}
-	dev, err := tun2connect.NewTUNDevice(fd, uint32(*mtu))
+	defer func() {
+		for _, fd := range fds {
+			_ = unix.Close(fd)
+		}
+	}()
+	dev, err := tun2connect.NewVnetTUNDevice(fds, uint32(*mtu), vnetHdr)
 	if err != nil {
 		log.Fatalf("link endpoint: %v", err)
 	}
