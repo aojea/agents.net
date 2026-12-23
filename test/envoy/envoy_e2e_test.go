@@ -714,7 +714,7 @@ func TestEnvoyPEPObservabilityOutboundDoHAndInbound(t *testing.T) {
 	guest, vdns := buildGuestEngine(t, paths.EgressSocketPath)
 
 	var syntheticIP netip.Addr
-	t.Run("OutboundDoHAllowedAndRefused", func(t *testing.T) {
+	t.Run("OutboundDoHAllowedAndBlocked", func(t *testing.T) {
 		rcode, ip := queryDNS(t, guest, "echo.envoy.local.")
 		if rcode != dnsmessage.RCodeSuccess {
 			t.Fatalf("DoH echo.envoy.local rcode = %v, want NOERROR", rcode)
@@ -724,10 +724,11 @@ func TestEnvoyPEPObservabilityOutboundDoHAndInbound(t *testing.T) {
 		}
 		syntheticIP = ip
 
-		// Disallowed domains uniformly return REFUSED without querying upstream DNS.
-		refusedCode, _ := queryDNS(t, guest, "doesnotexist.example.")
-		if refusedCode != dnsmessage.RCodeRefused {
-			t.Fatalf("DoH doesnotexist.example rcode = %v, want REFUSED", refusedCode)
+		// Disallowed domains return NXDOMAIN with zero-TTL SOA and RFC 8914 EDE 15 (Blocked)
+		// without querying upstream DNS.
+		blockedCode, _ := queryDNS(t, guest, "doesnotexist.example.")
+		if blockedCode != dnsmessage.RCodeNameError {
+			t.Fatalf("DoH doesnotexist.example rcode = %v, want NXDOMAIN", blockedCode)
 		}
 	})
 

@@ -16,6 +16,7 @@ package tun2connect
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net/netip"
 	"sync/atomic"
@@ -383,5 +384,110 @@ func TestDoHVirtualDNSValidatesAndRebuildsMinimalQuery(t *testing.T) {
 	doh.Flush()
 	if name, ok := vdns.Reverse(addrs[0]); ok {
 		t.Fatalf("after DoHVirtualDNS.Flush(), Reverse(%v) = %q", addrs[0], name)
+	}
+}
+
+func TestDoHVirtualDNSPreservesZeroTTLSOAAndEDE15Only(t *testing.T) {
+	vdns := NewVirtualDNS()
+	doh := NewDoHVirtualDNS(vdns, func(_ context.Context, query []byte) ([]byte, error) {
+		var p dnsmessage.Parser
+		hdr, _ := p.Start(query)
+		q, _ := p.Question()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+			ID:                 hdr.ID,
+			Response:           true,
+			RecursionDesired:   hdr.RecursionDesired,
+			RecursionAvailable: true,
+			RCode:              dnsmessage.RCodeNameError,
+		})
+		_ = b.StartQuestions()
+		_ = b.Question(q)
+		_ = b.StartAuthorities()
+		_ = b.SOAResource(dnsmessage.ResourceHeader{
+			Name:  dnsmessage.MustNewName("."),
+			Type:  dnsmessage.TypeSOA,
+			Class: dnsmessage.ClassINET,
+			TTL:   0,
+		}, dnsmessage.SOAResource{
+			NS:     dnsmessage.MustNewName("blocked.agents.net."),
+			MBox:   dnsmessage.MustNewName("hostmaster.agents.net."),
+			Serial: 1,
+			MinTTL: 0,
+		})
+		_ = b.StartAdditionals()
+		var optHdr dnsmessage.ResourceHeader
+		_ = optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false)
+		edeWithExtra := append(binary.BigEndian.AppendUint16(nil, 15), []byte("internal-rule-name")...)
+		_ = b.OPTResource(optHdr, dnsmessage.OPTResource{
+			Options: []dnsmessage.Option{
+				{Code: 65001, Data: []byte("untrusted-option")},
+				{Code: edns0OptionCodeEDE, Data: edeWithExtra},
+			},
+		})
+		return b.Finish()
+	})
+
+	reply, err := doh.HandleQueryContext(t.Context(), buildTestDNSQuery(t, 77, "denied.example.", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatalf("HandleQueryContext: %v", err)
+	}
+
+	var p dnsmessage.Parser
+	hdr, err := p.Start(reply)
+	if err != nil {
+		t.Fatalf("parse reply: %v", err)
+	}
+	if hdr.ID != 77 || hdr.RCode != dnsmessage.RCodeNameError {
+		t.Fatalf("header = %+v, want ID=77 NXDOMAIN", hdr)
+	}
+	_ = p.SkipAllQuestions()
+	_ = p.SkipAllAnswers()
+
+	sawZeroSOA := false
+	for {
+		ah, err := p.AuthorityHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("AuthorityHeader: %v", err)
+		}
+		if ah.Type == dnsmessage.TypeSOA {
+			soa, err := p.SOAResource()
+			if err != nil {
+				t.Fatalf("SOAResource: %v", err)
+			}
+			if ah.TTL == 0 && soa.MinTTL == 0 {
+				sawZeroSOA = true
+			}
+		} else {
+			_ = p.SkipAuthority()
+		}
+	}
+	if !sawZeroSOA {
+		t.Fatal("expected zero-TTL SOA in Authority section")
+	}
+
+	var edeOpts []dnsmessage.Option
+	for {
+		ah, err := p.AdditionalHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("AdditionalHeader: %v", err)
+		}
+		if ah.Type == dnsmessage.TypeOPT {
+			opt, err := p.OPTResource()
+			if err != nil {
+				t.Fatalf("OPTResource: %v", err)
+			}
+			edeOpts = append(edeOpts, opt.Options...)
+		} else {
+			_ = p.SkipAdditional()
+		}
+	}
+	if len(edeOpts) != 1 || edeOpts[0].Code != edns0OptionCodeEDE || len(edeOpts[0].Data) != 2 || binary.BigEndian.Uint16(edeOpts[0].Data) != 15 {
+		t.Fatalf("OPT options = %+v, want single 2-byte EDE 15 (Blocked) with extra text and unknown options stripped", edeOpts)
 	}
 }

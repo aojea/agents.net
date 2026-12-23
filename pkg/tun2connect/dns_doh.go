@@ -16,12 +16,15 @@ package tun2connect
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net/netip"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
+
+const edns0OptionCodeEDE uint16 = 15 // RFC 8914 Extended DNS Error
 
 // DoHQueryFunc forwards a raw RFC 1035 DNS wire query to an upstream RFC 8484
 // DNS-over-HTTPS Policy Enforcement Point and returns the raw DNS wire reply.
@@ -107,19 +110,19 @@ func (d *DoHVirtualDNS) HandleQueryContext(ctx context.Context, query []byte) ([
 		return buildDNSResponse(qhdr, q, dnsmessage.RCodeServerFailure, netip.Addr{}, false, d.virtual.TTL)
 	}
 
-	rcode, hasMatch, err := inspectDoHAnswer(rawResp, q.Type)
+	ans, err := inspectDoHAnswer(rawResp, q.Type)
 	if err != nil {
 		return buildDNSResponse(qhdr, q, dnsmessage.RCodeServerFailure, netip.Addr{}, false, d.virtual.TTL)
 	}
-	if rcode != dnsmessage.RCodeSuccess {
-		return buildDNSResponse(qhdr, q, rcode, netip.Addr{}, false, d.virtual.TTL)
+	if ans.rcode != dnsmessage.RCodeSuccess {
+		return buildDoHNegativeResponse(qhdr, q, ans)
 	}
 
 	// Only allocate a synthetic IP when upstream confirmed at least one record
 	// matching the requested address family (preventing broken Happy Eyeballs
 	// synthetic AAAA answers for IPv4-only services) and never echo non-A/AAAA
 	// payloads back into the sandbox.
-	if hasMatch {
+	if ans.hasMatch {
 		var (
 			addr   netip.Addr
 			resErr error
@@ -166,38 +169,153 @@ func buildDNSErrorResponse(qhdr dnsmessage.Header, rcode dnsmessage.RCode) ([]by
 	return b.Finish()
 }
 
-func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type) (dnsmessage.RCode, bool, error) {
+type dohAnswer struct {
+	rcode    dnsmessage.RCode
+	hasMatch bool
+	soa      *dnsmessage.SOAResource
+	soaName  dnsmessage.Name
+	soaTTL   uint32
+	edeCode  uint16
+	hasEDE   bool
+}
+
+func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type) (dohAnswer, error) {
 	var p dnsmessage.Parser
 	hdr, err := p.Start(raw)
 	if err != nil {
-		return dnsmessage.RCodeServerFailure, false, err
+		return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
 	}
 	if !hdr.Response {
-		return dnsmessage.RCodeServerFailure, false, errors.New("upstream DoH payload is not a DNS response")
-	}
-	if hdr.RCode != dnsmessage.RCodeSuccess {
-		return hdr.RCode, false, nil
+		return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, errors.New("upstream DoH payload is not a DNS response")
 	}
 	if err := p.SkipAllQuestions(); err != nil {
-		return dnsmessage.RCodeServerFailure, false, err
+		return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
 	}
-	hasMatch := false
+	ans := dohAnswer{rcode: hdr.RCode}
+	if hdr.RCode == dnsmessage.RCodeSuccess {
+		for {
+			ah, err := p.AnswerHeader()
+			if errors.Is(err, dnsmessage.ErrSectionDone) {
+				break
+			}
+			if err != nil {
+				return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
+			}
+			if ah.Class == dnsmessage.ClassINET && ah.Type == wantType && (wantType == dnsmessage.TypeA || wantType == dnsmessage.TypeAAAA) {
+				ans.hasMatch = true
+			}
+			if err := p.SkipAnswer(); err != nil {
+				return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
+			}
+		}
+		return ans, nil
+	}
+
+	if err := p.SkipAllAnswers(); err != nil {
+		return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
+	}
 	for {
-		ah, err := p.AnswerHeader()
+		ah, err := p.AuthorityHeader()
 		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
 		}
 		if err != nil {
-			return dnsmessage.RCodeServerFailure, false, err
+			return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
 		}
-		if ah.Class == dnsmessage.ClassINET && ah.Type == wantType && (wantType == dnsmessage.TypeA || wantType == dnsmessage.TypeAAAA) {
-			hasMatch = true
+		if ans.soa == nil && ah.Class == dnsmessage.ClassINET && ah.Type == dnsmessage.TypeSOA {
+			soa, serr := p.SOAResource()
+			if serr != nil {
+				return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, serr
+			}
+			ans.soa = &soa
+			ans.soaName = ah.Name
+			ans.soaTTL = ah.TTL
+			continue
 		}
-		if err := p.SkipAnswer(); err != nil {
-			return dnsmessage.RCodeServerFailure, false, err
+		if err := p.SkipAuthority(); err != nil {
+			return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
 		}
 	}
-	return dnsmessage.RCodeSuccess, hasMatch, nil
+	for {
+		ah, err := p.AdditionalHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			break
+		}
+		if err != nil {
+			return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
+		}
+		if !ans.hasEDE && ah.Type == dnsmessage.TypeOPT {
+			opt, oerr := p.OPTResource()
+			if oerr != nil {
+				return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, oerr
+			}
+			for _, o := range opt.Options {
+				// Preserve only the 2-byte RFC 8914 INFO-CODE; strip EXTRA-TEXT and
+				// unrelated EDNS options so upstream cannot smuggle arbitrary data.
+				if o.Code == edns0OptionCodeEDE && len(o.Data) >= 2 {
+					ans.edeCode = binary.BigEndian.Uint16(o.Data[:2])
+					ans.hasEDE = true
+					break
+				}
+			}
+			continue
+		}
+		if err := p.SkipAdditional(); err != nil {
+			return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
+		}
+	}
+	return ans, nil
+}
+
+func buildDoHNegativeResponse(qhdr dnsmessage.Header, q dnsmessage.Question, ans dohAnswer) ([]byte, error) {
+	b := dnsmessage.NewBuilder(make([]byte, 0, 512), dnsmessage.Header{
+		ID:                 qhdr.ID,
+		Response:           true,
+		OpCode:             qhdr.OpCode,
+		Authoritative:      true,
+		RecursionDesired:   qhdr.RecursionDesired,
+		RecursionAvailable: true,
+		RCode:              ans.rcode,
+	})
+	b.EnableCompression()
+	if err := b.StartQuestions(); err != nil {
+		return nil, err
+	}
+	if err := b.Question(q); err != nil {
+		return nil, err
+	}
+	if ans.soa != nil {
+		if err := b.StartAuthorities(); err != nil {
+			return nil, err
+		}
+		soaHdr := dnsmessage.ResourceHeader{
+			Name:  ans.soaName,
+			Type:  dnsmessage.TypeSOA,
+			Class: dnsmessage.ClassINET,
+			TTL:   ans.soaTTL,
+		}
+		if err := b.SOAResource(soaHdr, *ans.soa); err != nil {
+			return nil, err
+		}
+	}
+	if ans.hasEDE {
+		if err := b.StartAdditionals(); err != nil {
+			return nil, err
+		}
+		var optHdr dnsmessage.ResourceHeader
+		if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
+			return nil, err
+		}
+		if err := b.OPTResource(optHdr, dnsmessage.OPTResource{
+			Options: []dnsmessage.Option{{
+				Code: edns0OptionCodeEDE,
+				Data: binary.BigEndian.AppendUint16(nil, ans.edeCode),
+			}},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return b.Finish()
 }
 
 func buildDNSResponse(

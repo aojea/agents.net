@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -80,15 +81,24 @@ func TestConnectProxyDoHPolicyAndNXDOMAIN(t *testing.T) {
 	}
 	defer func() { lookupNetIP = prevLookup }()
 
+	type dohReplyInfo struct {
+		status      int
+		rcode       dnsmessage.RCode
+		addrs       []netip.Addr
+		hasZeroSOA  bool
+		hasEDE      bool
+		edeInfoCode uint16
+	}
+
 	handler := serveH2(session{peer: "test-peer", id: "1"})
-	queryDoH := func(t *testing.T, name string, qtype dnsmessage.Type) (int, dnsmessage.RCode, []netip.Addr) {
+	queryDoH := func(t *testing.T, name string, qtype dnsmessage.Type) dohReplyInfo {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader(buildDoHTestQuery(t, name, qtype)))
 		req.Header.Set("Content-Type", dohMediaType)
 		rec := httptest.NewRecorder()
 		handler(rec, req)
 		if rec.Code != http.StatusOK {
-			return rec.Code, 0, nil
+			return dohReplyInfo{status: rec.Code}
 		}
 		var parser dnsmessage.Parser
 		hdr, err := parser.Start(rec.Body.Bytes())
@@ -96,7 +106,7 @@ func TestConnectProxyDoHPolicyAndNXDOMAIN(t *testing.T) {
 			t.Fatalf("parse DoH DNS reply: %v", err)
 		}
 		_ = parser.SkipAllQuestions()
-		var addrs []netip.Addr
+		info := dohReplyInfo{status: rec.Code, rcode: hdr.RCode}
 		for {
 			ah, err := parser.AnswerHeader()
 			if err == dnsmessage.ErrSectionDone {
@@ -107,34 +117,83 @@ func TestConnectProxyDoHPolicyAndNXDOMAIN(t *testing.T) {
 			}
 			if ah.Type == dnsmessage.TypeA {
 				ar, _ := parser.AResource()
-				addrs = append(addrs, netip.AddrFrom4(ar.A))
+				info.addrs = append(info.addrs, netip.AddrFrom4(ar.A))
 			} else {
 				_ = parser.SkipAnswer()
 			}
 		}
-		return rec.Code, hdr.RCode, addrs
+		for {
+			ah, err := parser.AuthorityHeader()
+			if err == dnsmessage.ErrSectionDone {
+				break
+			}
+			if err != nil {
+				t.Fatalf("AuthorityHeader: %v", err)
+			}
+			if ah.Type == dnsmessage.TypeSOA {
+				soa, err := parser.SOAResource()
+				if err != nil {
+					t.Fatalf("SOAResource: %v", err)
+				}
+				if ah.TTL == 0 && soa.MinTTL == 0 {
+					info.hasZeroSOA = true
+				}
+			} else {
+				_ = parser.SkipAuthority()
+			}
+		}
+		for {
+			ah, err := parser.AdditionalHeader()
+			if err == dnsmessage.ErrSectionDone {
+				break
+			}
+			if err != nil {
+				t.Fatalf("AdditionalHeader: %v", err)
+			}
+			if ah.Type == dnsmessage.TypeOPT {
+				opt, err := parser.OPTResource()
+				if err != nil {
+					t.Fatalf("OPTResource: %v", err)
+				}
+				for _, o := range opt.Options {
+					if o.Code == edns0OptionCodeEDE && len(o.Data) >= 2 {
+						info.hasEDE = true
+						info.edeInfoCode = binary.BigEndian.Uint16(o.Data[:2])
+					}
+				}
+			} else {
+				_ = parser.SkipAdditional()
+			}
+		}
+		return info
 	}
 
-	// 1. Disallowed name returns REFUSED uniformly without ever invoking upstream DNS
-	// (blocks DNS exfiltration and internal DNS existence oracles).
-	code, rcode, addrs := queryDoH(t, "secret.attacker.example.", dnsmessage.TypeA)
-	if code != http.StatusOK || rcode != dnsmessage.RCodeRefused || len(addrs) != 0 {
-		t.Fatalf("disallowed query = (%d, %v, %v), want (200, REFUSED, [])", code, rcode, addrs)
+	// 1. Disallowed name returns NXDOMAIN with zero-TTL SOA and RFC 8914 EDE 15
+	// (Blocked) without ever invoking upstream DNS.
+	got := queryDoH(t, "secret.attacker.example.", dnsmessage.TypeA)
+	if got.status != http.StatusOK || got.rcode != dnsmessage.RCodeNameError || len(got.addrs) != 0 {
+		t.Fatalf("disallowed query = %+v, want status=200 rcode=NXDOMAIN addrs=[]", got)
+	}
+	if !got.hasZeroSOA || !got.hasEDE || got.edeInfoCode != edeCodeBlocked {
+		t.Fatalf("disallowed query metadata = %+v, want zero-TTL SOA and RFC 8914 EDE 15 (Blocked)", got)
 	}
 	if upstreamLookups.Load() != 0 {
 		t.Fatalf("disallowed query triggered %d upstream DNS lookups, want 0", upstreamLookups.Load())
 	}
 
 	// 2. Allowed name that resolves returns NOERROR + address.
-	code, rcode, addrs = queryDoH(t, "echo.agents.svc.cluster.local.", dnsmessage.TypeA)
-	if code != http.StatusOK || rcode != dnsmessage.RCodeSuccess || len(addrs) != 1 || addrs[0].String() != "10.96.1.10" {
-		t.Fatalf("allowed query = (%d, %v, %v), want (200, NOERROR, [10.96.1.10])", code, rcode, addrs)
+	got = queryDoH(t, "echo.agents.svc.cluster.local.", dnsmessage.TypeA)
+	if got.status != http.StatusOK || got.rcode != dnsmessage.RCodeSuccess || len(got.addrs) != 1 || got.addrs[0].String() != "10.96.1.10" {
+		t.Fatalf("allowed query = %+v, want (200, NOERROR, [10.96.1.10])", got)
 	}
 
-	// 3. Allowed suffix name that does not exist in upstream DNS returns real NXDOMAIN.
-	code, rcode, addrs = queryDoH(t, "missing.agents.svc.cluster.local.", dnsmessage.TypeA)
-	if code != http.StatusOK || rcode != dnsmessage.RCodeNameError || len(addrs) != 0 {
-		t.Fatalf("nonexistent allowed-suffix query = (%d, %v, %v), want (200, NXDOMAIN, [])", code, rcode, addrs)
+	// 3. Allowed suffix name that does not exist in upstream DNS returns real NXDOMAIN without EDE Blocked.
+	got = queryDoH(t, "missing.agents.svc.cluster.local.", dnsmessage.TypeA)
+	if got.status != http.StatusOK || got.rcode != dnsmessage.RCodeNameError || len(got.addrs) != 0 {
+		t.Fatalf("nonexistent allowed-suffix query = %+v, want (200, NXDOMAIN, [])", got)
+	}
+	if got.hasEDE {
+		t.Fatalf("nonexistent allowed-suffix query unexpectedly carried EDE: %+v", got)
 	}
 
 	// 4. Policy with features.doh=false rejects POST /dns-query with 405.
@@ -143,9 +202,9 @@ func TestConnectProxyDoHPolicyAndNXDOMAIN(t *testing.T) {
 		t.Fatalf("loadDescriptor doh=false: %v", err)
 	}
 	current.Store(pOff)
-	code, _, _ = queryDoH(t, "echo.agents.svc.cluster.local.", dnsmessage.TypeA)
-	if code != http.StatusMethodNotAllowed {
-		t.Fatalf("doh=false status = %d, want 405", code)
+	got = queryDoH(t, "echo.agents.svc.cluster.local.", dnsmessage.TypeA)
+	if got.status != http.StatusMethodNotAllowed {
+		t.Fatalf("doh=false status = %d, want 405", got.status)
 	}
 }
 
