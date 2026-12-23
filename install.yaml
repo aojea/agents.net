@@ -224,7 +224,7 @@ spec:
       volumes:
         - name: kube-api-access
           projected:
-            defaultMode: 420
+            defaultMode: 256
             sources:
               - serviceAccountToken:
                   expirationSeconds: 3607

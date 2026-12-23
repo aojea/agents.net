@@ -69,6 +69,7 @@ import (
 	"github.com/aojea/agents.net/pkg/hosttun"
 	"github.com/aojea/agents.net/pkg/metrics"
 	"github.com/aojea/agents.net/pkg/params"
+	"github.com/aojea/agents.net/pkg/socketat"
 	"github.com/aojea/agents.net/pkg/store"
 	"github.com/aojea/agents.net/pkg/tun2connect"
 	"github.com/aojea/agents.net/pkg/tunnel"
@@ -1075,20 +1076,26 @@ func normalizeCapability(capName corev1.Capability) string {
 
 func isForbiddenCapability(capName corev1.Capability) bool {
 	switch normalizeCapability(capName) {
-	case "NET_ADMIN", "NET_RAW", "ALL":
+	case "NET_ADMIN", "NET_RAW", "ALL",
+		"SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE",
+		"DAC_READ_SEARCH", "SYS_RAWIO", "BPF", "PERFMON":
 		return true
 	default:
 		return false
 	}
 }
 
+// dropsNetRaw requires exact canonical Kubernetes/containerd drop tokens
+// ("ALL" or "NET_RAW"). Containerd matches "ALL" case-sensitively and prepends
+// "CAP_" to every other entry, so "all", "CAP_ALL", "CAP_NET_RAW", or
+// whitespace-padded values are silently ignored by containerd and do NOT drop
+// CAP_NET_RAW.
 func dropsNetRaw(sc *corev1.SecurityContext) bool {
 	if sc == nil || sc.Capabilities == nil {
 		return false
 	}
 	for _, capName := range sc.Capabilities.Drop {
-		switch normalizeCapability(capName) {
-		case "ALL", "NET_RAW":
+		if capName == "ALL" || capName == "NET_RAW" {
 			return true
 		}
 	}
@@ -1103,13 +1110,33 @@ func validateContainerSecurityContext(containerName string, sc *corev1.SecurityC
 		if sc.Capabilities != nil {
 			for _, capName := range sc.Capabilities.Add {
 				if isForbiddenCapability(capName) {
-					return fmt.Errorf("container %q requests forbidden capability %q (CAP_NET_ADMIN and CAP_NET_RAW are forbidden by dra-agents-net)", containerName, capName)
+					return fmt.Errorf("container %q requests forbidden capability %q (forbidden by dra-agents-net)", containerName, capName)
 				}
 			}
 		}
 	}
 	if !dropsNetRaw(sc) {
-		return fmt.Errorf("container %q must drop CAP_NET_RAW (set securityContext.capabilities.drop to [\"ALL\"] or [\"NET_RAW\"])", containerName)
+		return fmt.Errorf("container %q must drop CAP_NET_RAW (set securityContext.capabilities.drop to exact [\"ALL\"] or [\"NET_RAW\"])", containerName)
+	}
+	return nil
+}
+
+func validatePodHostPorts(pod *corev1.Pod) error {
+	for i := range pod.Spec.InitContainers {
+		c := &pod.Spec.InitContainers[i]
+		for _, p := range c.Ports {
+			if p.HostPort != 0 {
+				return fmt.Errorf("initContainer %q sets hostPort %d, which is forbidden by dra-agents-net", c.Name, p.HostPort)
+			}
+		}
+	}
+	for i := range pod.Spec.Containers {
+		c := &pod.Spec.Containers[i]
+		for _, p := range c.Ports {
+			if p.HostPort != 0 {
+				return fmt.Errorf("container %q sets hostPort %d, which is forbidden by dra-agents-net", c.Name, p.HostPort)
+			}
+		}
 	}
 	return nil
 }
@@ -1266,10 +1293,30 @@ func (d *Driver) prepareResourceClaim(ctx context.Context, claim *resourceapi.Re
 			Err: fmt.Errorf("lookup pod %s/%s for claim %s/%s: %w", claim.Namespace, reserved.Name, claim.Namespace, claim.Name, err),
 		}, metrics.StatusFailed
 	}
+	if podObj == nil && d.kubeClient != nil {
+		return kubeletplugin.PrepareResult{
+			Err: fmt.Errorf("pod %s/%s (uid %s) not found; refusing to prepare without Pod security validation", claim.Namespace, reserved.Name, podUID),
+		}, metrics.StatusFailed
+	}
 	if podObj != nil {
 		if podObj.Spec.HostNetwork {
 			return kubeletplugin.PrepareResult{
 				Err: fmt.Errorf("dra-agents-net forbids hostNetwork pods (%s/%s)", claim.Namespace, reserved.Name),
+			}, metrics.StatusFailed
+		}
+		if podObj.Spec.HostPID {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("dra-agents-net forbids hostPID pods (%s/%s)", claim.Namespace, reserved.Name),
+			}, metrics.StatusFailed
+		}
+		if podObj.Spec.HostIPC {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("dra-agents-net forbids hostIPC pods (%s/%s)", claim.Namespace, reserved.Name),
+			}, metrics.StatusFailed
+		}
+		if err := validatePodHostPorts(podObj); err != nil {
+			return kubeletplugin.PrepareResult{
+				Err: fmt.Errorf("pod %s/%s: %w", claim.Namespace, reserved.Name, err),
 			}, metrics.StatusFailed
 		}
 		if err := validatePodContainerCapabilities(podObj); err != nil {
@@ -1482,10 +1529,6 @@ func (d *Driver) Synchronize(ctx context.Context, pods []*nriapi.PodSandbox, con
 			continue
 		}
 		ns := getNetworkNamespace(pod)
-		if ns != "" {
-			// Pass zero time so Synchronize records SandboxID & NetNS without refreshing LastNRIActivity.
-			_ = d.store.UpdateSandbox(uid, pod.GetId(), ns, time.Time{})
-		}
 
 		maxConns := effectiveMaxConnections(cfg.Parameters)
 		idleSecs := effectiveIdleTimeoutSeconds(cfg.Parameters)
@@ -1539,6 +1582,12 @@ func (d *Driver) Synchronize(ctx context.Context, pods []*nriapi.PodSandbox, con
 			}
 			_ = d.store.UpdateConfinedSandbox(uid, "")
 			continue
+		}
+
+		// Record SandboxID, NetNS, and verified (dev, ino) only after confinement succeeds.
+		_ = d.store.UpdateSandbox(uid, pod.GetId(), ns, time.Time{})
+		if dev, ino, statErr := socketat.StatNonHostNSPath(ns); statErr == nil {
+			_ = d.store.UpdateNetNSIdentity(uid, dev, ino)
 		}
 
 		if !d.hasHostTun(uid) {
@@ -1751,12 +1800,10 @@ func (d *Driver) RunPodSandbox(ctx context.Context, pod *nriapi.PodSandbox) erro
 		return err
 	}
 
-	// Re-arm the tunnel and ingress state in case kubelet is recreating the PodSandbox
-	// after an earlier failed or stopped sandbox instance sharing the same DRA claim.
+	// Re-arm the tunnel before startHostTun so ServeEgress can admit flows once
+	// attached, and re-revoke on any failure. Ingress is only re-allowed after
+	// confinement and store updates succeed.
 	d.tunnel.Rearm(podUID)
-	if d.ingress != nil {
-		d.ingress.Allow(podUID)
-	}
 
 	runtimeHandler := pod.GetRuntimeHandler()
 	mode := cfg.Parameters.ConfinementMode
@@ -1770,26 +1817,37 @@ func (d *Driver) RunPodSandbox(ctx context.Context, pod *nriapi.PodSandbox) erro
 		cfg.Parameters.EffectiveNICBlockMode() == apis.NICBlockModeDisabled
 	guestIP, err := d.startHostTun(podUID, ns, runtimeHandler, pod.GetIps(), cfg.SocketPaths.PodRootDir, cfg.SocketPaths.EgressSocketPath, maxConns, idleSecs, cfg.Parameters.AllowLiteralIPs, preserveNICReturn, cfg.Parameters.EffectiveDNSMode())
 	if err != nil {
+		d.tunnel.Revoke(podUID)
 		status = metrics.StatusFailed
 		return fmt.Errorf("start kube-netstack in pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
 	}
 
 	if err := d.store.UpdateSandbox(podUID, pod.GetId(), ns, d.clock.Now().UTC()); err != nil {
 		d.stopHostTun(podUID, false)
+		d.tunnel.Revoke(podUID)
 		status = metrics.StatusFailed
 		return fmt.Errorf("record pod netns: %w", err)
 	}
 	if err := d.store.UpdateConfinedSandbox(podUID, pod.GetId()); err != nil {
 		d.stopHostTun(podUID, false)
+		d.tunnel.Revoke(podUID)
 		status = metrics.StatusFailed
 		return fmt.Errorf("record confined pod sandbox: %w", err)
 	}
 	if guestIP != "" {
 		if err := d.store.UpdateGuestIP(podUID, guestIP); err != nil {
+			d.stopHostTun(podUID, false)
+			d.tunnel.Revoke(podUID)
 			status = metrics.StatusFailed
 			return fmt.Errorf("record pod guest IP: %w", err)
 		}
 		cfg.GuestIP = guestIP
+	}
+	if dev, ino, statErr := socketat.StatNonHostNSPath(ns); statErr == nil {
+		_ = d.store.UpdateNetNSIdentity(podUID, dev, ino)
+	}
+	if d.ingress != nil {
+		d.ingress.Allow(podUID)
 	}
 	cfg.SandboxID = pod.GetId()
 	cfg.ConfinedSandboxID = pod.GetId()
@@ -1902,6 +1960,9 @@ func (d *Driver) validateCreateContainerSecurity(ctx context.Context, pod *nriap
 	podUID := types.UID(pod.GetUid())
 	ctrName := ctr.GetName()
 	if ctrName == "" {
+		if d.kubeClient != nil {
+			return fmt.Errorf("pod %s/%s: refusing to start unnamed container without security validation", pod.GetNamespace(), pod.GetName())
+		}
 		return nil
 	}
 	podObj := d.lookupPod(pod.GetNamespace(), pod.GetName())
@@ -1920,6 +1981,9 @@ func (d *Driver) validateCreateContainerSecurity(ctx context.Context, pod *nriap
 		}
 	}
 	if !found {
+		if d.kubeClient != nil {
+			return fmt.Errorf("pod %s/%s: container %q not found in attested Pod spec (uid %s); refusing to start unvalidated container", pod.GetNamespace(), pod.GetName(), ctrName, podUID)
+		}
 		return nil
 	}
 	if err := validateContainerSecurityContext(ctrName, sc); err != nil {
@@ -1966,14 +2030,28 @@ func (d *Driver) rejectUnpreparedAgentsNetPod(ctx context.Context, pod *nriapi.P
 	}
 
 	claimNames, hasPendingTemplates := podReferencedClaimNames(podObj)
-	if fromCache && hasPendingTemplates && d.kubeClient != nil {
+	needRefresh := fromCache && (hasPendingTemplates || podMayUseExtendedResourceClaims(podObj))
+	if needRefresh && d.kubeClient != nil {
 		getCtx, cancel := withDefaultLookupTimeout(ctx)
 		fetched, err := d.kubeClient.CoreV1().Pods(pod.GetNamespace()).Get(getCtx, pod.GetName(), metav1.GetOptions{})
 		cancel()
-		if err == nil && (podUID == "" || fetched.UID == podUID) {
-			podObj = fetched
-			claimNames, _ = podReferencedClaimNames(podObj)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("refresh pod %s/%s to verify ResourceClaims: %w", pod.GetNamespace(), pod.GetName(), err)
 		}
+		if podUID != "" && fetched.UID != podUID {
+			return nil
+		}
+		podObj = fetched
+		claimNames, hasPendingTemplates = podReferencedClaimNames(podObj)
+	}
+	if hasPendingTemplates {
+		err := fmt.Errorf("pod %s/%s (uid %s) has unresolved ResourceClaimTemplate references; refusing to start unconfined sandbox",
+			podObj.Namespace, podObj.Name, podUID)
+		d.recordUnpreparedPodRejection(pod, err)
+		return err
 	}
 	if len(claimNames) == 0 {
 		return nil
@@ -2032,6 +2110,31 @@ func (d *Driver) recordUnpreparedPodRejection(pod *nriapi.PodSandbox, err error)
 		d.eventRecorder.Eventf(podObjectRef(pod), corev1.EventTypeWarning, eventReasonPrepareFailed,
 			"refusing to start pod %s/%s: %s", pod.GetNamespace(), pod.GetName(), sanitizeEventError(err))
 	}
+}
+
+func podMayUseExtendedResourceClaims(pod *corev1.Pod) bool {
+	if pod == nil || pod.Status.ExtendedResourceClaimStatus != nil {
+		return false
+	}
+	hasExt := func(rl corev1.ResourceList) bool {
+		for name := range rl {
+			if strings.Contains(string(name), "/") {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range pod.Spec.Containers {
+		if hasExt(pod.Spec.Containers[i].Resources.Requests) || hasExt(pod.Spec.Containers[i].Resources.Limits) {
+			return true
+		}
+	}
+	for i := range pod.Spec.InitContainers {
+		if hasExt(pod.Spec.InitContainers[i].Resources.Requests) || hasExt(pod.Spec.InitContainers[i].Resources.Limits) {
+			return true
+		}
+	}
+	return false
 }
 
 func podReferencedClaimNames(pod *corev1.Pod) ([]string, bool) {
@@ -2257,10 +2360,19 @@ func (d *Driver) reportResourceClaimDeviceStatusAsync(cfg store.PodConfig, ready
 		}
 
 		err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			// Prevent a delayed revoke for a retired PodSandbox from overwriting a newer generation.
-			if !ready && cfg.SandboxID != "" {
-				if cur, ok := d.store.Get(cfg.PodUID); ok && cur.SandboxID != "" && cur.SandboxID != cfg.SandboxID {
-					return nil
+			// Guard against delayed status writes overwriting newer lifecycle state:
+			// - Delayed revoke (!ready) must not overwrite a newer SandboxID.
+			// - Delayed ready must not overwrite a subsequent Stop/Remove/Unprepare.
+			if cfg.SandboxID != "" {
+				cur, ok := d.store.Get(cfg.PodUID)
+				if !ready {
+					if ok && cur.SandboxID != "" && cur.SandboxID != cfg.SandboxID {
+						return nil
+					}
+				} else {
+					if !ok || cur.SandboxID != cfg.SandboxID || cur.ConfinedSandboxID != cfg.SandboxID {
+						return nil
+					}
 				}
 			}
 

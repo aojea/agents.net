@@ -72,6 +72,9 @@ func TestBoltStoreCheckpointAndReload(t *testing.T) {
 	if err := s1.UpdateConfinedSandbox(podUID, "sb-id-1"); err != nil {
 		t.Fatalf("UpdateConfinedSandbox: %v", err)
 	}
+	if err := s1.UpdateNetNSIdentity(podUID, 42, 9001); err != nil {
+		t.Fatalf("UpdateNetNSIdentity: %v", err)
+	}
 	if err := s1.UpdateGuestIP(podUID, "10.244.0.8"); err != nil {
 		t.Fatalf("UpdateGuestIP: %v", err)
 	}
@@ -101,6 +104,9 @@ func TestBoltStoreCheckpointAndReload(t *testing.T) {
 	}
 	if got.SandboxID != "sb-id-1" || got.ConfinedSandboxID != "sb-id-1" {
 		t.Fatalf("sandboxID/confinedSandboxID lost after reload: sandboxID=%q confinedSandboxID=%q", got.SandboxID, got.ConfinedSandboxID)
+	}
+	if got.NetNSDev != 42 || got.NetNSIno != 9001 {
+		t.Fatalf("netns identity lost after reload: dev=%d ino=%d, want 42/9001", got.NetNSDev, got.NetNSIno)
 	}
 	// Updating with the same sandbox ID preserves ConfinedSandboxID; changing or clearing it clears ConfinedSandboxID.
 	if err := s2.UpdateSandbox(podUID, "sb-id-1", "/var/run/netns/cni-1", time.Time{}); err != nil {
@@ -177,6 +183,19 @@ func TestUpsertRejectsConflictingClaimAndAllowsIdempotentRetry(t *testing.T) {
 	})
 	if !errors.Is(err, ErrClaimConflict) {
 		t.Fatalf("conflicting Upsert err = %v, want ErrClaimConflict", err)
+	}
+
+	// Conflicting PodUID for an already-bound ClaimUID must also fail with ErrClaimConflict.
+	err = st.Upsert(PodConfig{
+		PodUID:    types.UID("pod-other-uid"),
+		ClaimUID:  claimA,
+		ClaimName: "net-a",
+	})
+	if !errors.Is(err, ErrClaimConflict) {
+		t.Fatalf("duplicate ClaimUID across pods err = %v, want ErrClaimConflict", err)
+	}
+	if _, ok := st.Get("pod-other-uid"); ok {
+		t.Fatal("pod-other-uid was inserted despite ClaimUID conflict")
 	}
 
 	got, ok := st.Get(podUID)

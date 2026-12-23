@@ -110,6 +110,7 @@ func ParseIsolationMode(raw string) (IsolationMode, error) {
 // file descriptors: [tunFD, brokerFD]. OpDialInbound accompanies 1 SCM_RIGHTS
 // file descriptor: [streamFD].
 type ControlRequest struct {
+	ID                 uint64   `json:"id,omitempty"`
 	Op                 string   `json:"op"`
 	PodID              string   `json:"pod_id"`
 	MTU                int      `json:"mtu,omitempty"`
@@ -127,6 +128,7 @@ type ControlRequest struct {
 
 // ControlResponse is the worker's JSON reply datagram for one ControlRequest.
 type ControlResponse struct {
+	ID    uint64 `json:"id,omitempty"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	Stack string `json:"stack,omitempty"`

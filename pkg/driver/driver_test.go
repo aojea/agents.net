@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
@@ -306,7 +308,18 @@ func TestReportResourceClaimDeviceStatusPropagatesShareID(t *testing.T) {
 	})
 	claim.Status.Allocation.Devices.Results[0].ShareID = &shareID
 
-	fakeClient := fake.NewClientset(claim)
+	sharePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-1", Namespace: "agents", UID: "pod-uid-share"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "agent",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+	fakeClient := fake.NewClientset(claim, sharePod)
 	drv, err := New(Config{
 		NodeName:          "worker-1",
 		KubeClient:        fakeClient,
@@ -387,9 +400,22 @@ func TestReportResourceClaimIngressDiscoveryAndRevocation(t *testing.T) {
 		},
 	})
 	claim.Status.Allocation.Devices.Results[0].ShareID = &shareID
+	claim.Status.ReservedFor[0].Name = "web-agent"
 
+	ingressPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-agent", Namespace: "agents", UID: "pod-uid-ingress"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "agent",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
 	fakeClient := fake.NewClientset(
 		claim,
+		ingressPod,
 		&corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{Name: "worker-2"},
 			Status: corev1.NodeStatus{
@@ -1007,6 +1033,17 @@ func TestPrepareResourceClaimHardening(t *testing.T) {
 	netAdminPodUID := types.UID("pod-uid-netadmin")
 
 	fakeClient := fake.NewClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "sb-1", Namespace: "allowed-ns", UID: "pod-uid-ns-allow"},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "agent",
+					SecurityContext: &corev1.SecurityContext{
+						Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+					},
+				}},
+			},
+		},
 		&corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "valid-cert-pod", Namespace: "agents", UID: validPodUID},
 			Spec: corev1.PodSpec{
@@ -1883,10 +1920,54 @@ func TestValidateContainerSecurityContextRequiresDroppingNetRaw(t *testing.T) {
 			},
 		},
 		{
-			name: "dropping CAP_NET_RAW allowed",
+			name:    "dropping lowercase cap_net_raw rejected",
+			sc:      &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"cap_net_raw"}}},
+			wantErr: "must drop CAP_NET_RAW",
+		},
+		{
+			name:    "dropping prefixed CAP_NET_RAW rejected (containerd ignores CAP_ prefix in Drop)",
+			sc:      &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"CAP_NET_RAW"}}},
+			wantErr: "must drop CAP_NET_RAW",
+		},
+		{
+			name:    "dropping lowercase all rejected",
+			sc:      &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"all"}}},
+			wantErr: "must drop CAP_NET_RAW",
+		},
+		{
+			name:    "dropping whitespace-padded NET_RAW rejected",
+			sc:      &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{" NET_RAW "}}},
+			wantErr: "must drop CAP_NET_RAW",
+		},
+		{
+			name: "adding SYS_ADMIN rejected",
 			sc: &corev1.SecurityContext{
-				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"cap_net_raw"}},
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+					Add:  []corev1.Capability{"SYS_ADMIN"},
+				},
 			},
+			wantErr: "forbidden capability",
+		},
+		{
+			name: "adding SYS_PTRACE rejected",
+			sc: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+					Add:  []corev1.Capability{"SYS_PTRACE"},
+				},
+			},
+			wantErr: "forbidden capability",
+		},
+		{
+			name: "adding BPF rejected",
+			sc: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+					Add:  []corev1.Capability{"BPF"},
+				},
+			},
+			wantErr: "forbidden capability",
 		},
 	}
 
@@ -1903,5 +1984,305 @@ func TestValidateContainerSecurityContextRequiresDroppingNetRaw(t *testing.T) {
 				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestPrepareResourceClaimRejectsMissingPodHostNamespacesAndHostPorts(t *testing.T) {
+	ctx := t.Context()
+	dropAllSC := &corev1.SecurityContext{
+		Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+
+	hostPIDPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "hostpid-pod", Namespace: "agents", UID: "pod-uid-hostpid"},
+		Spec: corev1.PodSpec{
+			HostPID:    true,
+			Containers: []corev1.Container{{Name: "agent", SecurityContext: dropAllSC}},
+		},
+	}
+	hostIPCPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "hostipc-pod", Namespace: "agents", UID: "pod-uid-hostipc"},
+		Spec: corev1.PodSpec{
+			HostIPC:    true,
+			Containers: []corev1.Container{{Name: "agent", SecurityContext: dropAllSC}},
+		},
+	}
+	hostPortPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "hostport-pod", Namespace: "agents", UID: "pod-uid-hostport"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:            "agent",
+				SecurityContext: dropAllSC,
+				Ports:           []corev1.ContainerPort{{ContainerPort: 8080, HostPort: 18080}},
+			}},
+		},
+	}
+	initHostPortPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "init-hostport-pod", Namespace: "agents", UID: "pod-uid-init-hostport"},
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{
+				Name:            "init",
+				SecurityContext: dropAllSC,
+				Ports:           []corev1.ContainerPort{{ContainerPort: 8081, HostPort: 18081}},
+			}},
+			Containers: []corev1.Container{{Name: "agent", SecurityContext: dropAllSC}},
+		},
+	}
+
+	fakeClient := fake.NewClientset(hostPIDPod, hostIPCPod, hostPortPod, initHostPortPod)
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	drv, err := New(Config{
+		NodeName:   "worker-1",
+		KubeClient: fakeClient,
+		Store:      st,
+		Tunnel:     tm,
+		NetNS:      &fakeNetNS{},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	drv.nriConnected.Store(true)
+
+	cases := []struct {
+		name    string
+		podUID  types.UID
+		podName string
+		wantErr string
+	}{
+		{"missing pod", "pod-uid-missing", "no-such-pod", "refusing to prepare without Pod security validation"},
+		{"hostPID", "pod-uid-hostpid", "hostpid-pod", "hostPID"},
+		{"hostIPC", "pod-uid-hostipc", "hostipc-pod", "hostIPC"},
+		{"container hostPort", "pod-uid-hostport", "hostport-pod", "hostPort"},
+		{"initContainer hostPort", "pod-uid-init-hostport", "init-hostport-pod", "hostPort"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			claim := makeTestClaim(tc.podUID, types.UID("claim-"+string(tc.podUID)), params.NetworkParameters{
+				ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+			})
+			claim.Status.ReservedFor[0].Name = tc.podName
+			res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{claim})
+			if err != nil {
+				t.Fatalf("PrepareResourceClaims: %v", err)
+			}
+			gotErr := res[claim.UID].Err
+			if gotErr == nil || !strings.Contains(gotErr.Error(), tc.wantErr) {
+				t.Fatalf("prepare err = %v, want substring %q", gotErr, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCreateContainerFailsClosedOnUnknownOrEmptyContainer(t *testing.T) {
+	ctx := t.Context()
+	const podUID = types.UID("pod-uid-unknown-ctr")
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-1", Namespace: "agents", UID: podUID},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "agent",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+	claim := makeTestClaim(podUID, "claim-uid-unknown-ctr", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	fakeClient := fake.NewClientset(pod, claim)
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+	drv, err := New(Config{
+		NodeName:   "worker-1",
+		KubeClient: fakeClient,
+		Store:      st,
+		Tunnel:     tm,
+		NetNS:      &fakeNetNS{},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	drv.nriConnected.Store(true)
+
+	if res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{claim}); err != nil || res[claim.UID].Err != nil {
+		t.Fatalf("PrepareResourceClaims: %v / %+v", err, res)
+	}
+	nriPod := &nriapi.PodSandbox{
+		Id:        "sb-unknown-ctr",
+		Uid:       string(podUID),
+		Name:      "sb-1",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/u"}}},
+	}
+	if err := drv.RunPodSandbox(ctx, nriPod); err != nil {
+		t.Fatalf("RunPodSandbox: %v", err)
+	}
+
+	if _, _, err := drv.CreateContainer(ctx, nriPod, &nriapi.Container{Name: ""}); err == nil || !strings.Contains(err.Error(), "unnamed container") {
+		t.Fatalf("CreateContainer(empty name) = %v, want unnamed container error", err)
+	}
+	if _, _, err := drv.CreateContainer(ctx, nriPod, &nriapi.Container{Name: "unlisted-ephemeral"}); err == nil || !strings.Contains(err.Error(), "not found in attested Pod spec") {
+		t.Fatalf("CreateContainer(unknown name) = %v, want not found in attested Pod spec error", err)
+	}
+}
+
+func TestRejectUnpreparedAgentsNetPodRefreshErrorUnresolvedTemplateAndExtendedResource(t *testing.T) {
+	ctx := t.Context()
+	tmplName := "agents-net-tmpl"
+	unresolvedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "tmpl-pod", Namespace: "agents", UID: "pod-uid-tmpl"},
+		Spec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{
+				Name:                      "net",
+				ResourceClaimTemplateName: &tmplName,
+			}},
+		},
+	}
+	extClaimName := "ext-net-claim"
+	extPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "ext-pod", Namespace: "agents", UID: "pod-uid-ext"},
+		Status: corev1.PodStatus{
+			ExtendedResourceClaimStatus: &corev1.PodExtendedResourceClaimStatus{
+				ResourceClaimName: extClaimName,
+			},
+		},
+	}
+	extClaim := makeTestClaim("pod-uid-ext", "claim-uid-ext", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	extClaim.Name = extClaimName
+
+	fakeClient := fake.NewClientset(unresolvedPod, extPod, extClaim)
+	var failPodGet atomic.Bool
+	fakeClient.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if failPodGet.Load() {
+			return true, nil, errors.New("apiserver unavailable")
+		}
+		return false, nil, nil
+	})
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+	drv, err := New(Config{
+		NodeName:      "worker-1",
+		KubeClient:    fakeClient,
+		Store:         st,
+		Tunnel:        tm,
+		NetNS:         &fakeNetNS{},
+		EventRecorder: record.NewFakeRecorder(16),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 1. Unresolved ResourceClaimTemplateName fails closed.
+	err = drv.RunPodSandbox(ctx, &nriapi.PodSandbox{
+		Id:        "sb-tmpl",
+		Uid:       "pod-uid-tmpl",
+		Name:      "tmpl-pod",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/tmpl"}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "unresolved ResourceClaimTemplate") {
+		t.Fatalf("RunPodSandbox(unresolved template) = %v, want unresolved ResourceClaimTemplate error", err)
+	}
+
+	// 2. Unprepared ExtendedResourceClaimStatus referencing dra.agents.net fails closed.
+	err = drv.RunPodSandbox(ctx, &nriapi.PodSandbox{
+		Id:        "sb-ext",
+		Uid:       "pod-uid-ext",
+		Name:      "ext-pod",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/ext"}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not prepared") {
+		t.Fatalf("RunPodSandbox(unprepared extended resource claim) = %v, want not prepared error", err)
+	}
+
+	// 3. API error during Pod Get on template refresh fails closed instead of allowing start.
+	failPodGet.Store(true)
+	err = drv.RunPodSandbox(ctx, &nriapi.PodSandbox{
+		Id:        "sb-tmpl-err",
+		Uid:       "pod-uid-tmpl",
+		Name:      "tmpl-pod",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/tmpl"}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "apiserver unavailable") {
+		t.Fatalf("RunPodSandbox(API error) = %v, want fail-closed API error", err)
+	}
+}
+
+func TestRunPodSandboxConfinementFailureLeavesSandboxUnrecorded(t *testing.T) {
+	ctx := t.Context()
+	const podUID = types.UID("pod-uid-fail-confine")
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-1", Namespace: "agents", UID: podUID},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "agent",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+	claim := makeTestClaim(podUID, "claim-uid-fail-confine", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModeNetworkPolicyDenyAll,
+	})
+	fakeClient := fake.NewClientset(pod, claim)
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	netns := &fakeNetNS{blockErr: errors.New("tc clsact failed")}
+	drv, err := New(Config{
+		NodeName:   "worker-1",
+		KubeClient: fakeClient,
+		Store:      st,
+		Tunnel:     tm,
+		NetNS:      netns,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	drv.nriConnected.Store(true)
+
+	if res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{claim}); err != nil || res[claim.UID].Err != nil {
+		t.Fatalf("PrepareResourceClaims: %v / %+v", err, res)
+	}
+	if err := drv.RunPodSandbox(ctx, &nriapi.PodSandbox{
+		Id:        "sb-fail",
+		Uid:       string(podUID),
+		Name:      "sb-1",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/fail"}}},
+	}); err == nil || !strings.Contains(err.Error(), "tc clsact failed") {
+		t.Fatalf("RunPodSandbox = %v, want tc clsact failed", err)
+	}
+
+	cfg, ok := st.Get(podUID)
+	if !ok {
+		t.Fatal("expected PodConfig to remain in store")
+	}
+	if cfg.SandboxID != "" || cfg.ConfinedSandboxID != "" {
+		t.Fatalf("failed RunPodSandbox recorded SandboxID=%q ConfinedSandboxID=%q, want both empty", cfg.SandboxID, cfg.ConfinedSandboxID)
 	}
 }

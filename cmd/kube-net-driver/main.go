@@ -121,6 +121,9 @@ func main() {
 	if err != nil {
 		klog.Fatalf("%v", err)
 	}
+	if hostTunSocket != "" && isolationMode == hosttun.IsolationPerPod {
+		klog.Fatalf("--host-tun-isolation=per-pod cannot be combined with --host-tun-socket (external stack socket is shared)")
+	}
 
 	if nodeName == "" {
 		klog.Fatalf("--node-name or NODE_NAME environment variable is required")

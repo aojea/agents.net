@@ -106,13 +106,26 @@ func recvMsgWithFDs(f *os.File, maxPayload, maxFDs int) ([]byte, []int, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("parse control message: %w", err)
 		}
+		var parseErr error
 		for _, cm := range cmsgs {
-			parsed, err := unix.ParseUnixRights(&cm)
-			if err != nil {
-				closeFDs(fds)
-				return nil, nil, fmt.Errorf("parse SCM_RIGHTS: %w", err)
+			if cm.Header.Level == unix.SOL_SOCKET && cm.Header.Type == unix.SCM_RIGHTS {
+				parsed, err := unix.ParseUnixRights(&cm)
+				if err != nil {
+					if parseErr == nil {
+						parseErr = fmt.Errorf("parse SCM_RIGHTS: %w", err)
+					}
+					continue
+				}
+				fds = append(fds, parsed...)
+				continue
 			}
-			fds = append(fds, parsed...)
+			if parseErr == nil {
+				parseErr = fmt.Errorf("unexpected control message level=%d type=%d", cm.Header.Level, cm.Header.Type)
+			}
+		}
+		if parseErr != nil {
+			closeFDs(fds)
+			return nil, nil, parseErr
 		}
 	}
 	if flags&unix.MSG_TRUNC != 0 || flags&unix.MSG_CTRUNC != 0 {

@@ -1021,6 +1021,12 @@ func evalSeccompBPF(t *testing.T, filter []unix.SockFilter, arch, nr uint32, arg
 			} else {
 				pc += 1 + int(ins.Jf)
 			}
+		case unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K:
+			if acc >= ins.K {
+				pc += 1 + int(ins.Jt)
+			} else {
+				pc += 1 + int(ins.Jf)
+			}
 		case unix.BPF_RET | unix.BPF_K:
 			return ins.K
 		default:
@@ -1083,10 +1089,85 @@ func TestSeccompBPFFilterValidationAndFailClosedArch(t *testing.T) {
 			{"deny-io-uring-setup", a.auditArch, a.sysIoUringSetup, 1, deny},
 			{"deny-compat-arch", unix.AUDIT_ARCH_I386, a.sysSocket, unix.AF_UNIX, deny},
 		}
+		if a.goarch == "amd64" {
+			cases = append(cases,
+				struct {
+					name string
+					arch uint32
+					nr   uint32
+					arg0 uint64
+					want uint32
+				}{"deny-x32-socket", a.auditArch, 0x40000029, unix.AF_INET, deny},
+				struct {
+					name string
+					arch uint32
+					nr   uint32
+					arg0 uint64
+					want uint32
+				}{"deny-x32-socketpair", a.auditArch, 0x40000035, unix.AF_INET, deny},
+				struct {
+					name string
+					arch uint32
+					nr   uint32
+					arg0 uint64
+					want uint32
+				}{"deny-x32-io-uring", a.auditArch, 0x400001a9, 1, deny},
+			)
+		}
 		for _, tc := range cases {
 			if got := evalSeccompBPF(t, filter, tc.arch, tc.nr, tc.arg0); got != tc.want {
 				t.Errorf("%s/%s: got action %#x, want %#x", a.goarch, tc.name, got, tc.want)
 			}
+		}
+	}
+}
+
+func TestPostListenSeccompFilterValidation(t *testing.T) {
+	const (
+		allow = uint32(unix.SECCOMP_RET_ALLOW)
+		deny  = uint32(unix.SECCOMP_RET_ERRNO) | uint32(unix.EPERM)
+	)
+
+	for _, badArch := range []string{"386", "riscv64", ""} {
+		if _, err := buildPostListenSeccompFilter(badArch); err == nil {
+			t.Fatalf("buildPostListenSeccompFilter(%q) succeeded, want error", badArch)
+		}
+	}
+
+	arches := []struct {
+		goarch    string
+		auditArch uint32
+		deniedNRs []uint32
+		allowedNR uint32
+	}{
+		{
+			goarch:    "amd64",
+			auditArch: unix.AUDIT_ARCH_X86_64,
+			deniedNRs: []uint32{41, 42, 49, 53, 59, 62, 101, 310, 311, 322, 425, 434, 438, 0x40000000, 0x40000029},
+			allowedNR: 0, // read
+		},
+		{
+			goarch:    "arm64",
+			auditArch: unix.AUDIT_ARCH_AARCH64,
+			deniedNRs: []uint32{117, 129, 198, 199, 200, 203, 221, 270, 271, 281, 425, 434, 438},
+			allowedNR: 63, // read
+		},
+	}
+	for _, a := range arches {
+		filter, err := buildPostListenSeccompFilter(a.goarch)
+		if err != nil {
+			t.Fatalf("buildPostListenSeccompFilter(%s): %v", a.goarch, err)
+		}
+		for _, nr := range a.deniedNRs {
+			if got := evalSeccompBPF(t, filter, a.auditArch, nr, unix.AF_UNIX); got != deny {
+				t.Errorf("%s nr=%#x: got %#x, want deny %#x", a.goarch, nr, got, deny)
+			}
+		}
+		if got := evalSeccompBPF(t, filter, a.auditArch, a.allowedNR, 0); got != allow {
+			t.Errorf("%s allowedNR=%d: got %#x, want allow %#x", a.goarch, a.allowedNR, got, allow)
+		}
+		if got := evalSeccompBPF(t, filter, unix.AUDIT_ARCH_I386, a.allowedNR, 0); got != deny {
+			t.Errorf("%s compat arch: got %#x, want deny %#x", a.goarch, got, deny)
 		}
 	}
 }
@@ -1573,4 +1654,107 @@ func TestWatchSocketSetDeadlineAndStopNoDeadlockOnHungWorker(t *testing.T) {
 			t.Fatal("in-flight Attach did not unblock after Manager.Close")
 		}
 	})
+}
+
+func TestDialSeqPacketRejectsSymlinkAndNonSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ht-dial-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	realSock := filepath.Join(dir, "real.sock")
+	lfd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("socket: %v", err)
+	}
+	defer func() { _ = unix.Close(lfd) }()
+	if err := unix.Bind(lfd, &unix.SockaddrUnix{Name: realSock}); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	if err := unix.Listen(lfd, 4); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	linkSock := filepath.Join(dir, "link.sock")
+	if err := os.Symlink(realSock, linkSock); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if fd, err := dialSeqPacket(linkSock); err == nil {
+		_ = unix.Close(fd)
+		t.Fatal("dialSeqPacket followed symlink, want rejection")
+	}
+
+	regFile := filepath.Join(dir, "regular")
+	if err := os.WriteFile(regFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	if fd, err := dialSeqPacket(regFile); err == nil {
+		_ = unix.Close(fd)
+		t.Fatal("dialSeqPacket accepted regular file, want rejection")
+	}
+
+	fd, err := dialSeqPacket(realSock)
+	if err != nil {
+		t.Fatalf("dialSeqPacket(realSock): %v", err)
+	}
+	_ = unix.Close(fd)
+}
+
+func TestWorkerProtocolDesyncRejectsMismatchedID(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ht-desync-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sockPath := filepath.Join(dir, "desync.sock")
+	lfd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("socket: %v", err)
+	}
+	defer func() { _ = unix.Close(lfd) }()
+	if err := unix.Bind(lfd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	if err := unix.Listen(lfd, 4); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	go func() {
+		cfd, _, err := unix.Accept4(lfd, unix.SOCK_CLOEXEC)
+		if err != nil {
+			return
+		}
+		defer func() { _ = unix.Close(cfd) }()
+		f := os.NewFile(uintptr(cfd), "desync-peer")
+		defer func() { _ = f.Close() }()
+		_, fds, err := recvMsgWithFDs(f, maxControlMsgBytes, 2)
+		closeFDs(fds)
+		if err != nil {
+			return
+		}
+		// Reply with a mismatched response ID to simulate protocol desync.
+		raw, _ := json.Marshal(ControlResponse{ID: 999, OK: true})
+		_ = sendMsgWithFDs(f, raw)
+	}()
+
+	mgr := NewManager(ManagerConfig{
+		WorkerSocket:   sockPath,
+		ControlTimeout: 2 * time.Second,
+	})
+	defer func() { _ = mgr.Close() }()
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("socketpair: %v", err)
+	}
+	_ = unix.Close(fds[0])
+
+	_, err = mgr.Attach(AttachConfig{
+		PodID:       "pod-desync",
+		TunFD:       fds[1],
+		ServeEgress: serveMockCONNECT("desync"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "desync") {
+		t.Fatalf("Attach with mismatched response ID = %v, want desync error", err)
+	}
 }

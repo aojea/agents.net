@@ -17,6 +17,7 @@
 package socketat
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -173,6 +174,49 @@ func runCrossNetNSHelper(t *testing.T) {
 	if !enteredPodNS {
 		t.Fatalf("DoAtNonHostNSPath(podNS) did not execute callback")
 	}
+
+	// StatNonHostNSPath and DialAtNonHostPathContext must pin (dev, ino) and honor ctx.
+	dev, ino, err := StatNonHostNSPath(podFDPath)
+	if err != nil {
+		t.Fatalf("StatNonHostNSPath(podNS): %v", err)
+	}
+	if _, _, err := StatNonHostNSPath("/proc/self/ns/net"); !errors.Is(err, ErrHostNetNS) {
+		t.Fatalf("StatNonHostNSPath(host) = %v, want ErrHostNetNS", err)
+	}
+
+	ln2, err := ListenAt(int(podNS.Fd()), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenAt pod netns (2): %v", err)
+	}
+	defer func() { _ = ln2.Close() }()
+	go func() {
+		c, err := ln2.Accept()
+		if err != nil {
+			return
+		}
+		_ = c.Close()
+	}()
+
+	// Mismatched inode must be rejected fail-closed.
+	if c, err := DialAtNonHostPathContext(context.Background(), podFDPath, dev, ino+1, "tcp", ln2.Addr().String()); err == nil {
+		_ = c.Close()
+		t.Fatal("DialAtNonHostPathContext accepted mismatched inode")
+	}
+	// Pre-cancelled context must fail immediately.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if c, err := DialAtNonHostPathContext(cancelledCtx, podFDPath, dev, ino, "tcp", ln2.Addr().String()); !errors.Is(err, context.Canceled) {
+		if c != nil {
+			_ = c.Close()
+		}
+		t.Fatalf("DialAtNonHostPathContext(cancelled) = %v, want context.Canceled", err)
+	}
+	// Valid (dev, ino) succeeds.
+	c2, err := DialAtNonHostPathContext(context.Background(), podFDPath, dev, ino, "tcp", ln2.Addr().String())
+	if err != nil {
+		t.Fatalf("DialAtNonHostPathContext(valid): %v", err)
+	}
+	_ = c2.Close()
 }
 
 func TestVerifyNonHostNetNSFDAndDoAtNonHostNSPathRejectHostAndNonNSFS(t *testing.T) {

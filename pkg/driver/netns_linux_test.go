@@ -103,6 +103,30 @@ func TestHasLeadingMatchAllDrop(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "matchall drop on non-zero chain is ignored",
+			filters: []netlink.Filter{
+				&netlink.MatchAll{
+					FilterAttrs: netlink.FilterAttrs{Priority: 1, Protocol: unix.ETH_P_ALL, Chain: new(uint32(1))},
+					Actions: []netlink.Action{
+						&netlink.GenericAction{ActionAttrs: netlink.ActionAttrs{Action: netlink.TC_ACT_SHOT}},
+					},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "matchall drop on explicit chain 0 is accepted",
+			filters: []netlink.Filter{
+				&netlink.MatchAll{
+					FilterAttrs: netlink.FilterAttrs{Priority: 1, Protocol: unix.ETH_P_ALL, Chain: new(uint32(0))},
+					Actions: []netlink.Action{
+						&netlink.GenericAction{ActionAttrs: netlink.ActionAttrs{Action: netlink.TC_ACT_SHOT}},
+					},
+				},
+			},
+			want: true,
+		},
 	}
 
 	for _, tc := range tests {

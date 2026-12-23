@@ -17,6 +17,7 @@
 package socketat
 
 import (
+	"context"
 	"errors"
 	"net"
 	"time"
@@ -43,14 +44,29 @@ func DialAtPath(_, _, _ string, _ time.Duration) (net.Conn, error) {
 	return nil, errUnsupportedOS
 }
 
+// DialAtNonHostPathContext returns an error on non-Linux platforms.
+func DialAtNonHostPathContext(_ context.Context, _ string, _, _ uint64, _, _ string) (net.Conn, error) {
+	return nil, errUnsupportedOS
+}
+
 // DialAt returns an error on non-Linux platforms.
 func DialAt(_ int, _, _ string, _ time.Duration) (net.Conn, error) {
+	return nil, errUnsupportedOS
+}
+
+// DialAtContext returns an error on non-Linux platforms.
+func DialAtContext(_ context.Context, _ int, _, _ string) (net.Conn, error) {
 	return nil, errUnsupportedOS
 }
 
 // VerifyNonHostNetNSFD returns an error on non-Linux platforms.
 func VerifyNonHostNetNSFD(_ int) error {
 	return errUnsupportedOS
+}
+
+// StatNonHostNSPath returns an error on non-Linux platforms.
+func StatNonHostNSPath(_ string) (uint64, uint64, error) {
+	return 0, 0, errUnsupportedOS
 }
 
 // DoAtNonHostNSPath returns an error on non-Linux platforms.

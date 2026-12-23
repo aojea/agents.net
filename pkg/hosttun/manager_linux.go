@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -258,7 +259,7 @@ func (m *Manager) DialInbound(ctx context.Context, podID string, addr netip.Addr
 	if err != nil {
 		return nil, fmt.Errorf("socketpair for inbound stream: %w", err)
 	}
-	callErr := wp.call(ControlRequest{
+	callErr := wp.callContext(ctx, ControlRequest{
 		Op:    OpDialInbound,
 		PodID: podID,
 		Addr:  addr.Unmap().String(),
@@ -406,8 +407,22 @@ func (m *Manager) connectWorkerSocket() (*workerProcess, error) {
 				return nil, fmt.Errorf("create socket watcher pipe: %w", pipeErr)
 			}
 			pid := 0
-			if ucred, credErr := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED); credErr == nil {
-				pid = int(ucred.Pid)
+			ucred, credErr := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
+			if credErr != nil {
+				_ = unix.Close(stopPipe[0])
+				_ = unix.Close(stopPipe[1])
+				_ = unix.Close(watchFD)
+				_ = unix.Close(fd)
+				return nil, fmt.Errorf("read SO_PEERCRED on host-tun stack socket: %w", credErr)
+			}
+			pid = int(ucred.Pid)
+			selfUID := uint32(os.Geteuid())
+			if ucred.Uid != DefaultWorkerUID && ucred.Uid != selfUID {
+				_ = unix.Close(stopPipe[0])
+				_ = unix.Close(stopPipe[1])
+				_ = unix.Close(watchFD)
+				_ = unix.Close(fd)
+				return nil, fmt.Errorf("host-tun stack socket peer UID %d is not allowed (want %d or %d)", ucred.Uid, DefaultWorkerUID, selfUID)
 			}
 			wp := &workerProcess{
 				mgr:        m,
@@ -417,6 +432,7 @@ func (m *Manager) connectWorkerSocket() (*workerProcess, error) {
 				watchFD:    watchFD,
 				stopRFD:    stopPipe[0],
 				stopWFD:    stopPipe[1],
+				callSem:    make(chan struct{}, 1),
 				done:       make(chan struct{}),
 			}
 			go wp.watchSocket()
@@ -445,11 +461,25 @@ func (m *Manager) connectWorkerSocket() (*workerProcess, error) {
 }
 
 func dialSeqPacket(socketPath string) (int, error) {
+	// Open via O_PATH|O_NOFOLLOW to reject symlinks on the shared emptyDir
+	// and verify the target is a Unix socket before connecting via /proc/self/fd.
+	pathFD, err := unix.Open(socketPath, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	defer func() { _ = unix.Close(pathFD) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(pathFD, &st); err != nil {
+		return -1, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return -1, fmt.Errorf("worker socket path %q is not a Unix socket", socketPath)
+	}
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
 	}
-	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: socketPath}); err != nil {
+	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: fmt.Sprintf("/proc/self/fd/%d", pathFD)}); err != nil {
 		_ = unix.Close(fd)
 		return -1, err
 	}
@@ -501,6 +531,7 @@ func (m *Manager) spawnWorker(scope string) (*workerProcess, error) {
 		watchFD:    -1,
 		stopRFD:    -1,
 		stopWFD:    -1,
+		callSem:    make(chan struct{}, 1),
 		done:       make(chan struct{}),
 	}
 	go wp.watch()
@@ -612,11 +643,12 @@ type workerProcess struct {
 	stopWFD    int
 	stopWOnce  sync.Once
 
-	callMu   sync.Mutex
-	stateMu  sync.Mutex
-	stopping bool
-	dead     bool
-	done     chan struct{}
+	callSem   chan struct{}
+	nextReqID atomic.Uint64
+	stateMu   sync.Mutex
+	stopping  bool
+	dead      bool
+	done      chan struct{}
 }
 
 func (w *workerProcess) isDead() bool {
@@ -693,22 +725,53 @@ func (w *workerProcess) watchSocket() {
 	}
 }
 
+func (w *workerProcess) killOnProtocolFailure() {
+	w.stateMu.Lock()
+	w.dead = true
+	w.stateMu.Unlock()
+	w.unblockCtrl()
+	if w.cmd != nil && w.cmd.Process != nil {
+		_ = w.cmd.Process.Kill()
+	}
+}
+
 func (w *workerProcess) call(req ControlRequest, fds ...int) error {
+	return w.callContext(context.Background(), req, fds...)
+}
+
+func (w *workerProcess) callContext(ctx context.Context, req ControlRequest, fds ...int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case w.callSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-w.callSem }()
+
+	if w.isDead() {
+		return errors.New("host-tun worker is dead")
+	}
+
+	req.ID = w.nextReqID.Add(1)
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
-	w.callMu.Lock()
-	defer w.callMu.Unlock()
 
-	if err := w.ctrlParent.SetDeadline(time.Now().Add(w.mgr.controlTimeout())); err != nil {
+	deadline := time.Now().Add(w.mgr.controlTimeout())
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := w.ctrlParent.SetDeadline(deadline); err != nil {
 		return fmt.Errorf("set control socket deadline: %w", err)
 	}
 	defer func() { _ = w.ctrlParent.SetDeadline(time.Time{}) }()
 
 	if err := sendMsgWithFDs(w.ctrlParent, raw, fds...); err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			w.unblockCtrl()
+			w.killOnProtocolFailure()
 		}
 		return err
 	}
@@ -716,13 +779,23 @@ func (w *workerProcess) call(req ControlRequest, fds ...int) error {
 	closeFDs(respFDs)
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			w.unblockCtrl()
+			w.killOnProtocolFailure()
 		}
 		return err
 	}
 	var resp ControlResponse
 	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		w.killOnProtocolFailure()
 		return fmt.Errorf("decode worker response: %w", err)
+	}
+	if w.mgr.cfg.WorkerBin == "" {
+		if resp.ID != req.ID {
+			w.killOnProtocolFailure()
+			return fmt.Errorf("worker control protocol desync: got response ID %d, want %d", resp.ID, req.ID)
+		}
+	} else if resp.ID != 0 && resp.ID != req.ID {
+		w.killOnProtocolFailure()
+		return fmt.Errorf("worker control protocol desync: got response ID %d, want %d", resp.ID, req.ID)
 	}
 	if !resp.OK {
 		return fmt.Errorf("worker rejected %s: %s", req.Op, resp.Error)
@@ -931,7 +1004,7 @@ func buildWorkerSysProcAttr() *syscall.SysProcAttr {
 	// because Go's scheduler can terminate the OS thread that called Start
 	// while the parent process is still alive (go.dev/issue/27505).
 	attr := &syscall.SysProcAttr{
-		Cloneflags: unix.CLONE_NEWNET,
+		Cloneflags: unix.CLONE_NEWNET | unix.CLONE_NEWIPC,
 	}
 	// Drop to nobody:nogroup before execve whenever 65534 is mapped in the
 	// current user namespace (always true in real root containers and on hosts;

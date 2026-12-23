@@ -177,14 +177,35 @@ type vethBlockTarget struct {
 	name       string
 }
 
+func resolvePodNetNSID(hostHandle *netlink.Handle, netnsPath string) (int, error) {
+	fd, err := unix.Open(netnsPath, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return -1, fmt.Errorf("open pod netns %q for netnsid lookup: %w", netnsPath, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := socketat.VerifyNonHostNetNSFD(fd); err != nil {
+		return -1, fmt.Errorf("verify pod netns %q for netnsid lookup: %w", netnsPath, err)
+	}
+	return hostHandle.GetNetNsIdByFd(fd)
+}
+
+func isConfirmedHostVethPeer(peer netlink.Link, podIfIndex, podNSID int) bool {
+	if peer == nil || peer.Type() != "veth" || podNSID < 0 {
+		return false
+	}
+	attrs := peer.Attrs()
+	return attrs.ParentIndex == podIfIndex && attrs.NetNsID == podNSID
+}
+
 // BlockNonLoopbackNICs attaches a tc clsact qdisc with matchall gact DROP filters
 // on both ingress and egress of every non-loopback NIC inside the Pod netns and
 // on each confirmed host-side veth peer via pure netlink (zero exec, zero
 // iptables/nftables). Blocking on the host veth peer stops AF_PACKET sockets
 // using PACKET_QDISC_BYPASS (which skips the Pod-side egress qdisc) and drops
 // inbound frames before they enter the Pod netns. Non-veth links, or veth links
-// whose peer cannot be blocked with leading filters in the host netns, are
-// additionally brought administratively DOWN so dev_direct_xmit fails closed.
+// whose peer cannot be confirmed in the host netns via IFLA_LINK_NETNSID or
+// blocked with leading Chain 0 filters, are additionally brought administratively
+// DOWN so dev_direct_xmit fails closed.
 func (*linuxNetNSManager) BlockNonLoopbackNICs(netnsPath string, allowHostTun bool) error {
 	var vethTargets []vethBlockTarget
 	err := socketat.DoAtNonHostNSPath(netnsPath, func() error {
@@ -205,8 +226,12 @@ func (*linuxNetNSManager) BlockNonLoopbackNICs(netnsPath string, allowHostTun bo
 			if err := attachDropAllTC(handle, link); err != nil {
 				return err
 			}
+			podLeading, err := hasLeadingDropOnBothHooks(handle, link)
+			if err != nil {
+				return fmt.Errorf("verify pod link %q drop filters: %w", link.Attrs().Name, err)
+			}
 			attrs := link.Attrs()
-			if link.Type() == "veth" && attrs.ParentIndex > 0 {
+			if podLeading && link.Type() == "veth" && attrs.ParentIndex > 0 {
 				vethTargets = append(vethTargets, vethBlockTarget{
 					podIfIndex: attrs.Index,
 					peerIdx:    attrs.ParentIndex,
@@ -216,7 +241,7 @@ func (*linuxNetNSManager) BlockNonLoopbackNICs(netnsPath string, allowHostTun bo
 			}
 			if attrs.Flags&net.FlagUp != 0 {
 				if err := handle.LinkSetDown(link); err != nil {
-					return fmt.Errorf("bring non-veth link %q down: %w", attrs.Name, err)
+					return fmt.Errorf("bring link %q down: %w", attrs.Name, err)
 				}
 			}
 		}
@@ -235,10 +260,15 @@ func (*linuxNetNSManager) BlockNonLoopbackNICs(netnsPath string, allowHostTun bo
 	}
 	defer hostHandle.Close()
 
+	podNSID, err := resolvePodNetNSID(hostHandle, netnsPath)
+	if err != nil {
+		return err
+	}
+
 	var fallbackDownIfIndices []int
 	for _, target := range vethTargets {
 		peer, err := hostHandle.LinkByIndex(target.peerIdx)
-		if err != nil || peer.Type() != "veth" || peer.Attrs().ParentIndex != target.podIfIndex {
+		if err != nil || !isConfirmedHostVethPeer(peer, target.podIfIndex, podNSID) {
 			fallbackDownIfIndices = append(fallbackDownIfIndices, target.podIfIndex)
 			continue
 		}
@@ -402,9 +432,17 @@ func (*linuxNetNSManager) VerifyNonLoopbackNICsBlocked(netnsPath string, allowHo
 	}
 	defer hostHandle.Close()
 
+	podNSID, err := resolvePodNetNSID(hostHandle, netnsPath)
+	if err != nil {
+		return false, err
+	}
+	if podNSID < 0 {
+		return false, nil
+	}
+
 	for _, target := range vethTargets {
 		peer, err := hostHandle.LinkByIndex(target.peerIdx)
-		if err != nil || peer.Type() != "veth" || peer.Attrs().ParentIndex != target.podIfIndex {
+		if err != nil || !isConfirmedHostVethPeer(peer, target.podIfIndex, podNSID) {
 			return false, nil
 		}
 		leading, err := hasLeadingDropOnBothHooks(hostHandle, peer)
@@ -427,21 +465,29 @@ func isMatchAllDrop(f netlink.Filter) bool {
 	return ok && gact.Action == netlink.TC_ACT_SHOT
 }
 
-// hasLeadingMatchAllDrop reports whether the first filter at the highest
-// precedence (lowest Priority) among filters is an ETH_P_ALL matchall filter
-// whose first action is TC_ACT_SHOT, ensuring no other filter at <= minPrio
-// precedes it on the hook.
+// hasLeadingMatchAllDrop reports whether the first Chain 0 filter at the
+// highest precedence (lowest Priority) among Chain 0 filters is an ETH_P_ALL
+// matchall filter whose first action is TC_ACT_SHOT, ensuring no other filter
+// at <= minPrio precedes it on Chain 0 of the hook.
 func hasLeadingMatchAllDrop(filters []netlink.Filter) bool {
-	if len(filters) == 0 {
-		return false
-	}
-	minPrio := filters[0].Attrs().Priority
-	firstAtMin := filters[0]
-	for _, f := range filters[1:] {
-		if p := f.Attrs().Priority; p < minPrio {
-			minPrio = p
+	var (
+		found      bool
+		minPrio    uint16
+		firstAtMin netlink.Filter
+	)
+	for _, f := range filters {
+		attrs := f.Attrs()
+		if attrs.Chain != nil && *attrs.Chain != 0 {
+			continue
+		}
+		if !found || attrs.Priority < minPrio {
+			found = true
+			minPrio = attrs.Priority
 			firstAtMin = f
 		}
+	}
+	if !found {
+		return false
 	}
 	return isMatchAllDrop(firstAtMin)
 }
@@ -887,15 +933,23 @@ func (m *linuxNetNSManager) startL2VethHostTun(req HostTunRequest) (io.Closer, s
 		if info.peerIdx <= 0 || info.podIfIndex <= 0 {
 			return nil, "", fmt.Errorf("pod veth in %q has invalid index/peer index (%d/%d)", req.NetNSPath, info.podIfIndex, info.peerIdx)
 		}
-		peer, err := netlink.LinkByIndex(info.peerIdx)
+		hostHandle, err := netlink.NewHandle()
+		if err != nil {
+			return nil, "", fmt.Errorf("open host netlink handle for L2 veth lookup: %w", err)
+		}
+		defer hostHandle.Close()
+
+		podNSID, err := resolvePodNetNSID(hostHandle, req.NetNSPath)
+		if err != nil {
+			return nil, "", err
+		}
+		peer, err := hostHandle.LinkByIndex(info.peerIdx)
 		if err != nil {
 			return nil, "", fmt.Errorf("lookup host veth peer index %d: %w", info.peerIdx, err)
 		}
-		if peer.Type() != "veth" {
-			return nil, "", fmt.Errorf("host peer index %d (%s) is %q, want veth", info.peerIdx, peer.Attrs().Name, peer.Type())
-		}
-		if peer.Attrs().ParentIndex != info.podIfIndex {
-			return nil, "", fmt.Errorf("host veth peer index %d (%s) has peer index %d, want pod veth index %d", info.peerIdx, peer.Attrs().Name, peer.Attrs().ParentIndex, info.podIfIndex)
+		if !isConfirmedHostVethPeer(peer, info.podIfIndex, podNSID) {
+			return nil, "", fmt.Errorf("host peer index %d (%s, type=%s, parent=%d, netnsid=%d) does not match pod veth (index=%d, netnsid=%d)",
+				info.peerIdx, peer.Attrs().Name, peer.Type(), peer.Attrs().ParentIndex, peer.Attrs().NetNsID, info.podIfIndex, podNSID)
 		}
 		hostMAC = peer.Attrs().HardwareAddr.String()
 		if len(info.addresses) == 0 {

@@ -123,16 +123,33 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["pods"]
+        resources: ["pods", "pods/ephemeralcontainers"]
   variables:
     - name: allContainers
       expression: >-
         object.spec.containers +
         (has(object.spec.initContainers) ? object.spec.initContainers : []) +
         (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+    - name: portContainers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : [])
   validations:
     - expression: "!has(object.spec.hostNetwork) || object.spec.hostNetwork == false"
       message: "hostNetwork is forbidden for agents.net sandbox Pods"
+      reason: Forbidden
+    - expression: "!has(object.spec.hostPID) || object.spec.hostPID == false"
+      message: "hostPID is forbidden for agents.net sandbox Pods"
+      reason: Forbidden
+    - expression: "!has(object.spec.hostIPC) || object.spec.hostIPC == false"
+      message: "hostIPC is forbidden for agents.net sandbox Pods"
+      reason: Forbidden
+    - expression: >-
+        variables.portContainers.all(c,
+          !has(c.ports) ||
+          c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)
+        )
+      message: "hostPort is forbidden for agents.net sandbox Pods"
       reason: Forbidden
     - expression: >-
         !has(object.spec.resourceClaims) ||
@@ -152,18 +169,31 @@ spec:
           has(c.securityContext) &&
           has(c.securityContext.capabilities) &&
           has(c.securityContext.capabilities.drop) &&
-          c.securityContext.capabilities.drop.exists(cap, cap in ['ALL', 'all', 'NET_RAW', 'CAP_NET_RAW'])
+          c.securityContext.capabilities.drop.exists(cap, cap in ['ALL', 'NET_RAW'])
         )
-      message: "every container in an agents.net sandbox Pod must drop ALL or NET_RAW capabilities"
+      message: "every container in an agents.net sandbox Pod must drop exact ALL or NET_RAW capabilities"
       reason: Forbidden
     - expression: >-
         variables.allContainers.all(c,
           !has(c.securityContext) ||
           !has(c.securityContext.capabilities) ||
           !has(c.securityContext.capabilities.add) ||
-          c.securityContext.capabilities.add.all(cap, !(cap in ['ALL', 'all', 'NET_ADMIN', 'CAP_NET_ADMIN', 'NET_RAW', 'CAP_NET_RAW']))
+          c.securityContext.capabilities.add.all(cap,
+            !(cap.trim().upperAscii() in [
+              'ALL', 'CAP_ALL',
+              'NET_ADMIN', 'CAP_NET_ADMIN',
+              'NET_RAW', 'CAP_NET_RAW',
+              'SYS_ADMIN', 'CAP_SYS_ADMIN',
+              'SYS_PTRACE', 'CAP_SYS_PTRACE',
+              'SYS_MODULE', 'CAP_SYS_MODULE',
+              'DAC_READ_SEARCH', 'CAP_DAC_READ_SEARCH',
+              'SYS_RAWIO', 'CAP_SYS_RAWIO',
+              'BPF', 'CAP_BPF',
+              'PERFMON', 'CAP_PERFMON'
+            ])
+          )
         )
-      message: "containers in an agents.net sandbox Pod cannot add ALL, NET_ADMIN, or NET_RAW capabilities"
+      message: "containers in an agents.net sandbox Pod cannot add forbidden capabilities"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
