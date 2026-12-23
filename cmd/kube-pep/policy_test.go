@@ -519,7 +519,7 @@ func TestRootedLookupQueriesFQDN(t *testing.T) {
 			if q.Type == dnsmessage.TypeA {
 				addrs = []netip.Addr{netip.MustParseAddr("93.184.216.34")}
 			}
-			reply, err := buildDoHWireResponse(hdr, q, dnsmessage.RCodeSuccess, addrs)
+			reply, err := buildDoHWireResponse(hdr, q, dnsmessage.RCodeSuccess, addrs, false)
 			if err != nil {
 				continue
 			}

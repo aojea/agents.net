@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -58,6 +59,10 @@ const (
 	dohPath           = "/dns-query"
 	dohMediaType      = "application/dns-message"
 	maxDoHBodyBytes   = 64 * 1024
+
+	// RFC 8914 Extended DNS Error option code and INFO-CODE 15 ("Blocked").
+	edns0OptionCodeEDE uint16 = 15
+	edeCodeBlocked     uint16 = 15
 
 	headerPrincipal  = "Agents-Net-Principal"
 	headerGeneration = "Agents-Net-Generation"
@@ -982,8 +987,10 @@ func handleDoHH2(w http.ResponseWriter, r *http.Request, s session) {
 }
 
 // resolveDoHQuery enforces the boundary policy on one RFC 1035 wire DNS query.
-// Disallowed names uniformly receive REFUSED without querying upstream DNS,
-// preventing DNS exfiltration and internal existence oracles.
+// Policy-denied names return NXDOMAIN with a zero-TTL SOA record and RFC 8914
+// Extended DNS Error 15 (Blocked) without querying upstream DNS, so stub
+// resolvers advance cleanly across search lists without negative caching or
+// DNS exfiltration.
 func resolveDoHQuery(ctx context.Context, p *policy, wire string, query []byte, s session) ([]byte, int, string) {
 	var qp dnsmessage.Parser
 	qhdr, err := qp.Start(query)
@@ -1031,7 +1038,7 @@ func resolveDoHQuery(ctx context.Context, p *policy, wire string, query []byte, 
 		rec := s.record(wire, "dns", q.Name.String())
 		rec.Decision, rec.Reason = "block", "dns-query-refused"
 		audit(rec)
-		reply, encErr := buildDoHWireResponse(qhdr, q, dnsmessage.RCodeRefused, nil)
+		reply, encErr := buildDoHWireResponse(qhdr, q, dnsmessage.RCodeRefused, nil, false)
 		if encErr != nil {
 			return nil, http.StatusInternalServerError, "encode-dns-failed"
 		}
@@ -1047,11 +1054,13 @@ func resolveDoHQuery(ctx context.Context, p *policy, wire string, query []byte, 
 
 	var rcode dnsmessage.RCode
 	var addrs []netip.Addr
+	var blocked bool
 	switch {
 	case v.reason != "":
 		rec.Decision, rec.Reason = "block", v.reason
 		audit(rec)
-		rcode = dnsmessage.RCodeRefused
+		rcode = dnsmessage.RCodeNameError
+		blocked = true
 	case v.notFound:
 		rec.Decision, rec.Reason = "allow", "nxdomain"
 		audit(rec)
@@ -1070,7 +1079,7 @@ func resolveDoHQuery(ctx context.Context, p *policy, wire string, query []byte, 
 		addrs = v.addresses
 	}
 
-	reply, err := buildDoHWireResponse(qhdr, q, rcode, addrs)
+	reply, err := buildDoHWireResponse(qhdr, q, rcode, addrs, blocked)
 	if err != nil {
 		return nil, http.StatusInternalServerError, "encode-dns-failed"
 	}
@@ -1089,7 +1098,7 @@ func buildDoHWireError(qhdr dnsmessage.Header, rcode dnsmessage.RCode) ([]byte, 
 	return b.Finish()
 }
 
-func buildDoHWireResponse(qhdr dnsmessage.Header, q dnsmessage.Question, rcode dnsmessage.RCode, addrs []netip.Addr) ([]byte, error) {
+func buildDoHWireResponse(qhdr dnsmessage.Header, q dnsmessage.Question, rcode dnsmessage.RCode, addrs []netip.Addr, blocked bool) ([]byte, error) {
 	b := dnsmessage.NewBuilder(make([]byte, 0, 512), dnsmessage.Header{
 		ID:                 qhdr.ID,
 		Response:           true,
@@ -1128,6 +1137,40 @@ func buildDoHWireResponse(qhdr dnsmessage.Header, q dnsmessage.Question, rcode d
 					}
 				}
 			}
+		}
+	}
+	if blocked {
+		if err := b.StartAuthorities(); err != nil {
+			return nil, err
+		}
+		soaHdr := dnsmessage.ResourceHeader{
+			Name:  dnsmessage.MustNewName("."),
+			Type:  dnsmessage.TypeSOA,
+			Class: dnsmessage.ClassINET,
+			TTL:   0,
+		}
+		if err := b.SOAResource(soaHdr, dnsmessage.SOAResource{
+			NS:     dnsmessage.MustNewName("blocked.agents.net."),
+			MBox:   dnsmessage.MustNewName("hostmaster.agents.net."),
+			Serial: 1,
+			MinTTL: 0,
+		}); err != nil {
+			return nil, err
+		}
+		if err := b.StartAdditionals(); err != nil {
+			return nil, err
+		}
+		var optHdr dnsmessage.ResourceHeader
+		if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
+			return nil, err
+		}
+		if err := b.OPTResource(optHdr, dnsmessage.OPTResource{
+			Options: []dnsmessage.Option{{
+				Code: edns0OptionCodeEDE,
+				Data: binary.BigEndian.AppendUint16(nil, edeCodeBlocked),
+			}},
+		}); err != nil {
+			return nil, err
 		}
 	}
 	return b.Finish()
