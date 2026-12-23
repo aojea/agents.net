@@ -26,6 +26,15 @@ import (
 
 const edns0OptionCodeEDE uint16 = 15 // RFC 8914 Extended DNS Error
 
+func isAllowedPolicyEDE(code uint16) bool {
+	switch code {
+	case 15, 16, 17, 18: // RFC 8914 Blocked, Censored, Filtered, Prohibited
+		return true
+	default:
+		return false
+	}
+}
+
 // DoHQueryFunc forwards a raw RFC 1035 DNS wire query to an upstream RFC 8484
 // DNS-over-HTTPS Policy Enforcement Point and returns the raw DNS wire reply.
 type DoHQueryFunc func(ctx context.Context, query []byte) ([]byte, error)
@@ -90,6 +99,7 @@ func (d *DoHVirtualDNS) HandleQueryContext(ctx context.Context, query []byte) ([
 	if _, extraErr := qp.Question(); !errors.Is(extraErr, dnsmessage.ErrSectionDone) {
 		return buildDNSErrorResponse(qhdr, dnsmessage.RCodeFormatError)
 	}
+	guestHasEDNS := queryHasEDNS0(&qp)
 	if q.Class != dnsmessage.ClassINET || (q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA) {
 		return buildDNSResponse(qhdr, q, dnsmessage.RCodeRefused, netip.Addr{}, false, d.ttl())
 	}
@@ -110,12 +120,12 @@ func (d *DoHVirtualDNS) HandleQueryContext(ctx context.Context, query []byte) ([
 		return buildDNSResponse(qhdr, q, dnsmessage.RCodeServerFailure, netip.Addr{}, false, d.virtual.TTL)
 	}
 
-	ans, err := inspectDoHAnswer(rawResp, q.Type)
+	ans, err := inspectDoHAnswer(rawResp, q.Type, ttlSeconds(d.ttl()))
 	if err != nil {
 		return buildDNSResponse(qhdr, q, dnsmessage.RCodeServerFailure, netip.Addr{}, false, d.virtual.TTL)
 	}
 	if ans.rcode != dnsmessage.RCodeSuccess {
-		return buildDoHNegativeResponse(qhdr, q, ans)
+		return buildDoHNegativeResponse(qhdr, q, ans, guestHasEDNS)
 	}
 
 	// Only allocate a synthetic IP when upstream confirmed at least one record
@@ -169,17 +179,37 @@ func buildDNSErrorResponse(qhdr dnsmessage.Header, rcode dnsmessage.RCode) ([]by
 	return b.Finish()
 }
 
+func queryHasEDNS0(qp *dnsmessage.Parser) bool {
+	if err := qp.SkipAllAnswers(); err != nil {
+		return false
+	}
+	if err := qp.SkipAllAuthorities(); err != nil {
+		return false
+	}
+	for {
+		ah, err := qp.AdditionalHeader()
+		if err != nil {
+			return false
+		}
+		if ah.Type == dnsmessage.TypeOPT {
+			return true
+		}
+		if err := qp.SkipAdditional(); err != nil {
+			return false
+		}
+	}
+}
+
 type dohAnswer struct {
 	rcode    dnsmessage.RCode
 	hasMatch bool
-	soa      *dnsmessage.SOAResource
-	soaName  dnsmessage.Name
+	hasSOA   bool
 	soaTTL   uint32
 	edeCode  uint16
 	hasEDE   bool
 }
 
-func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type) (dohAnswer, error) {
+func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type, maxNegTTL uint32) (dohAnswer, error) {
 	var p dnsmessage.Parser
 	hdr, err := p.Start(raw)
 	if err != nil {
@@ -222,14 +252,16 @@ func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type) (dohAnswer, error) {
 		if err != nil {
 			return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, err
 		}
-		if ans.soa == nil && ah.Class == dnsmessage.ClassINET && ah.Type == dnsmessage.TypeSOA {
+		if !ans.hasSOA && ah.Class == dnsmessage.ClassINET && ah.Type == dnsmessage.TypeSOA {
 			soa, serr := p.SOAResource()
 			if serr != nil {
 				return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, serr
 			}
-			ans.soa = &soa
-			ans.soaName = ah.Name
-			ans.soaTTL = ah.TTL
+			// Never forward upstream SOA owner/MNAME/RNAME/timers verbatim into
+			// the sandbox (prevents a downstream covert channel); keep only the
+			// effective negative-caching TTL capped to VirtualDNS TTL.
+			ans.hasSOA = true
+			ans.soaTTL = min(ah.TTL, soa.MinTTL, maxNegTTL)
 			continue
 		}
 		if err := p.SkipAuthority(); err != nil {
@@ -250,12 +282,15 @@ func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type) (dohAnswer, error) {
 				return dohAnswer{rcode: dnsmessage.RCodeServerFailure}, oerr
 			}
 			for _, o := range opt.Options {
-				// Preserve only the 2-byte RFC 8914 INFO-CODE; strip EXTRA-TEXT and
-				// unrelated EDNS options so upstream cannot smuggle arbitrary data.
+				// Preserve only allowlisted 2-byte RFC 8914 policy INFO-CODEs; strip
+				// EXTRA-TEXT and unrelated EDNS options so upstream cannot smuggle data.
 				if o.Code == edns0OptionCodeEDE && len(o.Data) >= 2 {
-					ans.edeCode = binary.BigEndian.Uint16(o.Data[:2])
-					ans.hasEDE = true
-					break
+					code := binary.BigEndian.Uint16(o.Data[:2])
+					if isAllowedPolicyEDE(code) {
+						ans.edeCode = code
+						ans.hasEDE = true
+						break
+					}
 				}
 			}
 			continue
@@ -267,7 +302,7 @@ func inspectDoHAnswer(raw []byte, wantType dnsmessage.Type) (dohAnswer, error) {
 	return ans, nil
 }
 
-func buildDoHNegativeResponse(qhdr dnsmessage.Header, q dnsmessage.Question, ans dohAnswer) ([]byte, error) {
+func buildDoHNegativeResponse(qhdr dnsmessage.Header, q dnsmessage.Question, ans dohAnswer, guestHasEDNS bool) ([]byte, error) {
 	b := dnsmessage.NewBuilder(make([]byte, 0, 512), dnsmessage.Header{
 		ID:                 qhdr.ID,
 		Response:           true,
@@ -284,21 +319,26 @@ func buildDoHNegativeResponse(qhdr dnsmessage.Header, q dnsmessage.Question, ans
 	if err := b.Question(q); err != nil {
 		return nil, err
 	}
-	if ans.soa != nil {
+	if ans.hasSOA {
 		if err := b.StartAuthorities(); err != nil {
 			return nil, err
 		}
 		soaHdr := dnsmessage.ResourceHeader{
-			Name:  ans.soaName,
+			Name:  dnsmessage.MustNewName("."),
 			Type:  dnsmessage.TypeSOA,
 			Class: dnsmessage.ClassINET,
 			TTL:   ans.soaTTL,
 		}
-		if err := b.SOAResource(soaHdr, *ans.soa); err != nil {
+		if err := b.SOAResource(soaHdr, dnsmessage.SOAResource{
+			NS:     dnsmessage.MustNewName("blocked.agents.net."),
+			MBox:   dnsmessage.MustNewName("hostmaster.agents.net."),
+			Serial: 1,
+			MinTTL: ans.soaTTL,
+		}); err != nil {
 			return nil, err
 		}
 	}
-	if ans.hasEDE {
+	if guestHasEDNS && ans.hasEDE {
 		if err := b.StartAdditionals(); err != nil {
 			return nil, err
 		}
