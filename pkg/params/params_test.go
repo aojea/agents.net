@@ -639,3 +639,49 @@ func TestValidateCapsAndCustomAttributes(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeForRequestFirstAvailableSubRequest(t *testing.T) {
+	configs := []resourceapi.DeviceAllocationConfiguration{
+		{
+			Source:   resourceapi.AllocationConfigSourceClass,
+			Requests: []string{"agents-net"},
+			DeviceConfiguration: resourceapi.DeviceConfiguration{
+				Opaque: &resourceapi.OpaqueDeviceConfiguration{
+					Driver:     apis.DriverName,
+					Parameters: runtime.RawExtension{Raw: []byte(`{"confinementMode":"PodNetworkIsolated","allowedNamespaces":["team-a"]}`)},
+				},
+			},
+		},
+		{
+			Source:   resourceapi.AllocationConfigSourceClaim,
+			Requests: []string{"agents-net"},
+			DeviceConfiguration: resourceapi.DeviceConfiguration{
+				Opaque: &resourceapi.OpaqueDeviceConfiguration{
+					Driver:     apis.DriverName,
+					Parameters: runtime.RawExtension{Raw: []byte(`{"ingressPorts":[{"port":8080}]}`)},
+				},
+			},
+		},
+		{
+			Source:   resourceapi.AllocationConfigSourceClaim,
+			Requests: []string{"agents-net/other"},
+			DeviceConfiguration: resourceapi.DeviceConfiguration{
+				Opaque: &resourceapi.OpaqueDeviceConfiguration{
+					Driver:     apis.DriverName,
+					Parameters: runtime.RawExtension{Raw: []byte(`{"ingressPorts":[{"port":9999}]}`)},
+				},
+			},
+		},
+	}
+
+	got, err := DecodeForRequest(configs, apis.DriverName, "agents-net/sub1")
+	if err != nil {
+		t.Fatalf("DecodeForRequest(agents-net/sub1): %v", err)
+	}
+	if len(got.AllowedNamespaces) != 1 || got.AllowedNamespaces[0] != "team-a" {
+		t.Fatalf("AllowedNamespaces = %v, want [team-a] inherited from base request", got.AllowedNamespaces)
+	}
+	if len(got.IngressPorts) != 1 || got.IngressPorts[0].Port != 8080 {
+		t.Fatalf("IngressPorts = %+v, want [{Port:8080}] without sibling subrequest", got.IngressPorts)
+	}
+}

@@ -61,6 +61,9 @@ func RunWorker() error {
 	if err := hardenWorkerProcess(); err != nil {
 		return fmt.Errorf("harden host-tun worker: %w", err)
 	}
+	if err := installPostListenSeccomp(); err != nil {
+		return fmt.Errorf("install post-listen seccomp: %w", err)
+	}
 
 	ctrlFD := DefaultCtrlFD
 	if raw := os.Getenv(EnvCtrlFD); raw != "" {
@@ -122,6 +125,9 @@ func ServeSocket(ctx context.Context, socketPath string) error {
 	}
 	if err := unix.Listen(lnFD, 16); err != nil {
 		return fmt.Errorf("listen %q: %w", socketPath, err)
+	}
+	if err := installPostListenSeccomp(); err != nil {
+		return fmt.Errorf("install post-listen seccomp: %w", err)
 	}
 
 	lnFile := os.NewFile(uintptr(lnFD), "hosttun-listen")
@@ -329,6 +335,12 @@ func (w *builtinWorker) handleRequest(payload []byte, fds []int) ControlResponse
 		closeFDs(fds)
 		return ControlResponse{OK: false, Error: fmt.Sprintf("decode request: %v", err)}
 	}
+	resp := w.dispatchRequest(req, fds)
+	resp.ID = req.ID
+	return resp
+}
+
+func (w *builtinWorker) dispatchRequest(req ControlRequest, fds []int) ControlResponse {
 	switch req.Op {
 	case OpAdd:
 		if req.PodID == "" {

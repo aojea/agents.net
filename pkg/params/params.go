@@ -191,11 +191,14 @@ func DecodeForRequest(configs []resourceapi.DeviceAllocationConfiguration, drive
 	// Apply FromClass configurations first, then FromClaim configurations, regardless of slice ordering.
 	classCfgs := make([]resourceapi.DeviceAllocationConfiguration, 0, len(configs))
 	claimCfgs := make([]resourceapi.DeviceAllocationConfiguration, 0, len(configs))
+	baseRequest, _, hasSubRequest := strings.Cut(requestName, "/")
 	for _, cfg := range configs {
 		if cfg.Opaque == nil || cfg.Opaque.Driver != driverName || len(cfg.Opaque.Parameters.Raw) == 0 {
 			continue
 		}
-		if requestName != "" && len(cfg.Requests) > 0 && !slices.Contains(cfg.Requests, requestName) {
+		if requestName != "" && len(cfg.Requests) > 0 &&
+			!slices.Contains(cfg.Requests, requestName) &&
+			(!hasSubRequest || !slices.Contains(cfg.Requests, baseRequest)) {
 			continue
 		}
 		if cfg.Source == resourceapi.AllocationConfigSourceClass {

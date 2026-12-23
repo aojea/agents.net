@@ -31,7 +31,9 @@ import (
 	nriapi "github.com/containerd/nri/pkg/api"
 	"github.com/containerd/nri/pkg/stub"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/record"
@@ -598,9 +600,31 @@ func TestEndToEndNRISessionAndRuntimeRestart(t *testing.T) {
 	tm, _ := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
 	defer tm.Close()
 
+	pod1Obj := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "agents", UID: "pod-1-uid"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "agent",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+	pod2Obj := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod-2", Namespace: "agents", UID: "pod-2-uid"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "agent",
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
 	drv, err := New(Config{
 		NodeName:      "node-1",
-		KubeClient:    fake.NewClientset(),
+		KubeClient:    fake.NewClientset(pod1Obj, pod2Obj),
 		Store:         st,
 		Tunnel:        tm,
 		NetNS:         &fakeNetNS{},
@@ -643,6 +667,7 @@ func TestEndToEndNRISessionAndRuntimeRestart(t *testing.T) {
 	claim1 := makeTestClaim("pod-1-uid", "claim-1-uid", params.NetworkParameters{
 		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
 	})
+	claim1.Status.ReservedFor[0].Name = "pod-1"
 	res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{claim1})
 	if err != nil || res[claim1.UID].Err != nil {
 		t.Fatalf("PrepareResourceClaims(claim1) = (%+v, %v), want success", res, err)
@@ -683,6 +708,7 @@ func TestEndToEndNRISessionAndRuntimeRestart(t *testing.T) {
 	claim2 := makeTestClaim("pod-2-uid", "claim-2-uid", params.NetworkParameters{
 		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
 	})
+	claim2.Status.ReservedFor[0].Name = "pod-2"
 	if _, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{claim2}); err == nil || !strings.Contains(err.Error(), "not connected") {
 		t.Fatalf("PrepareResourceClaims while disconnected = %v, want not connected error", err)
 	}

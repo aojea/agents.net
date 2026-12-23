@@ -58,6 +58,8 @@ type PodConfig struct {
 	SandboxID         string                     `json:"sandboxID,omitempty"`
 	ConfinedSandboxID string                     `json:"confinedSandboxID,omitempty"`
 	NetNS             string                     `json:"netNS,omitempty"`
+	NetNSDev          uint64                     `json:"netNSDev,omitempty"`
+	NetNSIno          uint64                     `json:"netNSIno,omitempty"`
 	GuestIP           string                     `json:"guestIP,omitempty"`
 	Parameters        params.NetworkParameters   `json:"parameters"`
 	SocketPaths       SocketPaths                `json:"socketPaths"`
@@ -132,6 +134,11 @@ func (s *PodConfigStore) Upsert(cfg PodConfig) error {
 	defer s.mu.Unlock()
 	if prev, ok := s.byPod[cloned.PodUID]; ok && prev.ClaimUID != "" && cloned.ClaimUID != "" && prev.ClaimUID != cloned.ClaimUID {
 		return fmt.Errorf("%w: pod %s already bound to claim %s, rejecting claim %s", ErrClaimConflict, cloned.PodUID, prev.ClaimUID, cloned.ClaimUID)
+	}
+	if cloned.ClaimUID != "" {
+		if prevPod, ok := s.byClaim[cloned.ClaimUID]; ok && prevPod != cloned.PodUID {
+			return fmt.Errorf("%w: claim %s already bound to pod %s, rejecting pod %s", ErrClaimConflict, cloned.ClaimUID, prevPod, cloned.PodUID)
+		}
 	}
 	if s.backend != nil {
 		data, err := json.Marshal(cloned)
@@ -239,6 +246,8 @@ func (s *PodConfigStore) UpdateSandbox(podUID types.UID, sandboxID, netNS string
 	cfg.NetNS = netNS
 	if sandboxID == "" || (cfg.ConfinedSandboxID != "" && cfg.ConfinedSandboxID != sandboxID) {
 		cfg.ConfinedSandboxID = ""
+		cfg.NetNSDev = 0
+		cfg.NetNSIno = 0
 	}
 	if !now.IsZero() {
 		cfg.LastNRIActivity = now
@@ -260,6 +269,24 @@ func (s *PodConfigStore) UpdateConfinedSandbox(podUID types.UID, sandboxID strin
 		return nil
 	}
 	cfg.ConfinedSandboxID = sandboxID
+	if err := s.persistLocked(podUID, cfg); err != nil {
+		return err
+	}
+	s.byPod[podUID] = cfg
+	return nil
+}
+
+// UpdateNetNSIdentity records the verified Linux nsfs (dev, ino) identity of
+// the Pod's network namespace so later dials can detect path or PID reuse.
+func (s *PodConfigStore) UpdateNetNSIdentity(podUID types.UID, dev, ino uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg, ok := s.byPod[podUID]
+	if !ok {
+		return nil
+	}
+	cfg.NetNSDev = dev
+	cfg.NetNSIno = ino
 	if err := s.persistLocked(podUID, cfg); err != nil {
 		return err
 	}
