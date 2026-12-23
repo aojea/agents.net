@@ -40,6 +40,8 @@ var errExtendedConnectNotSupported = errors.New("PEP does not advertise HTTP/2 e
 const (
 	defaultH2InitialWindow = 65535
 	defaultH2MaxFrameSize  = 16384
+	maxH2WriteFrameSize    = 1 << 20
+	rfcH2MaxFrameSizeLimit = (1 << 24) - 1
 )
 
 // dialH2ConnectUDP opens an RFC 9298 / RFC 8441 HTTP/2 extended CONNECT
@@ -114,8 +116,8 @@ func (u *upstreamDialer) dialH2ConnectUDP(ctx context.Context, host, port string
 			if v, ok := f.Value(http2.SettingInitialWindowSize); ok {
 				initialWin = int64(v)
 			}
-			if v, ok := f.Value(http2.SettingMaxFrameSize); ok && v >= defaultH2MaxFrameSize {
-				maxFrame = int(v)
+			if v, ok := f.Value(http2.SettingMaxFrameSize); ok && v >= defaultH2MaxFrameSize && v <= rfcH2MaxFrameSizeLimit {
+				maxFrame = min(int(v), maxH2WriteFrameSize)
 			}
 			if err := fr.WriteSettingsAck(); err != nil {
 				return abort(err)
@@ -234,8 +236,8 @@ func (u *upstreamDialer) dialH2ConnectUDP(ctx context.Context, host, port string
 					initialWin = int64(v)
 					streamWin += delta
 				}
-				if v, ok := f.Value(http2.SettingMaxFrameSize); ok && v >= defaultH2MaxFrameSize {
-					maxFrame = int(v)
+				if v, ok := f.Value(http2.SettingMaxFrameSize); ok && v >= defaultH2MaxFrameSize && v <= rfcH2MaxFrameSizeLimit {
+					maxFrame = min(int(v), maxH2WriteFrameSize)
 				}
 				if err := fr.WriteSettingsAck(); err != nil {
 					return abort(err)
@@ -400,7 +402,11 @@ func (s *h2UDPStream) readLoop() {
 				if _, werr := s.pw.Write(data); werr != nil {
 					return
 				}
-				inc := uint32(len(data))
+			}
+			// Credit the full HTTP/2 DATA frame payload length (including any
+			// padding bytes) per RFC 9113 Section 6.9.1 so padded frames cannot
+			// silently exhaust flow-control windows.
+			if inc := f.Header().Length; inc > 0 {
 				s.writeMu.Lock()
 				_ = s.fr.WriteWindowUpdate(0, inc)
 				_ = s.fr.WriteWindowUpdate(1, inc)
@@ -428,8 +434,8 @@ func (s *h2UDPStream) readLoop() {
 					s.initialWin = int64(v)
 					s.streamWin += delta
 				}
-				if v, ok := f.Value(http2.SettingMaxFrameSize); ok && v >= defaultH2MaxFrameSize {
-					s.maxFrame = int(v)
+				if v, ok := f.Value(http2.SettingMaxFrameSize); ok && v >= defaultH2MaxFrameSize && v <= rfcH2MaxFrameSizeLimit {
+					s.maxFrame = min(int(v), maxH2WriteFrameSize)
 				}
 				s.winCond.Broadcast()
 				s.winMu.Unlock()

@@ -153,6 +153,16 @@ func (r *Registry) SyncClaim(claim *resourceapi.ResourceClaim) {
 			return
 		}
 	}
+	if entry.PodNamespace != "" && entry.PodName != "" {
+		pk := podKey(entry.PodNamespace, entry.PodName)
+		if existing, exists := r.byPod[pk]; exists && !sameClaim(existing, entry) {
+			klog.ErrorS(nil, "refusing to overwrite existing Pod route owned by a different ResourceClaim",
+				"pod", pk,
+				"existingClaim", existing.ClaimKey,
+				"conflictingClaim", entry.ClaimKey)
+			return
+		}
+	}
 	r.byClaim[claimKey] = entry
 	if entry.PodNamespace != "" && entry.PodName != "" {
 		r.byPod[podKey(entry.PodNamespace, entry.PodName)] = entry
@@ -420,6 +430,10 @@ type Config struct {
 	// BridgeServerName pins the TLS ServerName used when verifying node ingress
 	// bridges instead of trusting ResourceClaim.status.devices[].data.ingress.serverName.
 	BridgeServerName string
+	// VerifyBridgeConnection optionally verifies the TLS connection state against
+	// the expected peer DNS name or IP literal (preserving IP literals that
+	// crypto/tls strips from ConnectionState.ServerName).
+	VerifyBridgeConnection func(cs tls.ConnectionState, expectedHost string) error
 	// ValidateEndpoint is called before dialing an ingress bridge endpoint (for example,
 	// to restrict connections to cluster Node IPs and/or an allowed bridge port).
 	ValidateEndpoint func(endpoint string) error
@@ -427,14 +441,15 @@ type Config struct {
 
 // Handler routes external HTTP requests to isolated Pods discovered through Registry.
 type Handler struct {
-	registry            *Registry
-	tlsConfig           *tls.Config
-	allowInsecureBridge bool
-	dialTimeout         time.Duration
-	routingMode         RoutingMode
-	bridgeServerName    string
-	validateEndpoint    func(endpoint string) error
-	transport           *http.Transport
+	registry               *Registry
+	tlsConfig              *tls.Config
+	allowInsecureBridge    bool
+	dialTimeout            time.Duration
+	routingMode            RoutingMode
+	bridgeServerName       string
+	verifyBridgeConnection func(cs tls.ConnectionState, expectedHost string) error
+	validateEndpoint       func(endpoint string) error
+	transport              *http.Transport
 
 	auditMu  sync.Mutex
 	auditOut io.Writer
@@ -465,14 +480,15 @@ func NewHandler(cfg Config) (*Handler, error) {
 		auditOut = os.Stdout
 	}
 	h := &Handler{
-		registry:            cfg.Registry,
-		tlsConfig:           cfg.TLSConfig,
-		allowInsecureBridge: cfg.AllowInsecureBridge,
-		dialTimeout:         dialTimeout,
-		routingMode:         routingMode,
-		bridgeServerName:    cfg.BridgeServerName,
-		validateEndpoint:    cfg.ValidateEndpoint,
-		auditOut:            auditOut,
+		registry:               cfg.Registry,
+		tlsConfig:              cfg.TLSConfig,
+		allowInsecureBridge:    cfg.AllowInsecureBridge,
+		dialTimeout:            dialTimeout,
+		routingMode:            routingMode,
+		bridgeServerName:       cfg.BridgeServerName,
+		verifyBridgeConnection: cfg.VerifyBridgeConnection,
+		validateEndpoint:       cfg.ValidateEndpoint,
+		auditOut:               auditOut,
 	}
 	h.transport = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -802,16 +818,42 @@ func (h *Handler) dialConnectBridge(ctx context.Context, ing apis.IngressStatus,
 		} else {
 			tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
 		}
+		var expectedHost string
 		switch {
 		case h.bridgeServerName != "":
-			tlsCfg.ServerName = h.bridgeServerName
+			expectedHost = h.bridgeServerName
 		case tlsCfg.ServerName != "":
 			// Preserve explicitly pinned ServerName from Config.TLSConfig.
+			expectedHost = tlsCfg.ServerName
 		case ing.ServerName != "":
-			tlsCfg.ServerName = ing.ServerName
+			expectedHost = ing.ServerName
 		default:
 			if host, _, err := net.SplitHostPort(ing.Endpoint); err == nil {
-				tlsCfg.ServerName = host
+				expectedHost = host
+			}
+		}
+		if expectedHost == "" {
+			_ = conn.Close()
+			return nil, fmt.Errorf("missing expected TLS peer identity for ingress bridge %s", ing.Endpoint)
+		}
+		tlsCfg.ServerName = expectedHost
+		if h.verifyBridgeConnection != nil {
+			verifyFn := h.verifyBridgeConnection
+			tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
+				return verifyFn(cs, expectedHost)
+			}
+		} else if baseVerify := tlsCfg.VerifyConnection; baseVerify != nil {
+			tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
+				if err := baseVerify(cs); err != nil {
+					return err
+				}
+				if len(cs.PeerCertificates) == 0 {
+					return errors.New("ingress bridge presented no server certificate")
+				}
+				if err := cs.PeerCertificates[0].VerifyHostname(expectedHost); err != nil {
+					return fmt.Errorf("verify ingress bridge peer %q: %w", expectedHost, err)
+				}
+				return nil
 			}
 		}
 		tlsConn := tls.Client(conn, tlsCfg)

@@ -163,6 +163,14 @@ func (c *BoundaryClient) QueryDoH(ctx context.Context, query []byte) ([]byte, er
 	defer conn.Close()
 	defer resp.Body.Close()
 
+	// Re-arm ctx deadline/cancellation across the DoH response body read so a
+	// stalled boundary cannot hang QueryDoH indefinitely after sending headers.
+	stopBody := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopBody()
+	if d, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(d)
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, refusal(resp)
 	}

@@ -38,9 +38,34 @@ type BoundaryClientH2 struct {
 	// Header is copied into every tunnel request.
 	Header http.Header
 
-	mu sync.Mutex
-	t  *http2.Transport
-	cc *http2.ClientConn
+	mu     sync.Mutex
+	t      *http2.Transport
+	cc     *http2.ClientConn
+	oldCCs []*http2.ClientConn
+	closed bool
+}
+
+// Close closes the active and any previously replaced HTTP/2 boundary sessions.
+func (c *BoundaryClientH2) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	active := c.cc
+	c.cc = nil
+	old := c.oldCCs
+	c.oldCCs = nil
+	c.mu.Unlock()
+	var firstErr error
+	if active != nil {
+		if err := active.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, cc := range old {
+		if err := cc.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func (c *BoundaryClientH2) authority() string {
@@ -55,6 +80,9 @@ func (c *BoundaryClientH2) authority() string {
 func (c *BoundaryClientH2) session(ctx context.Context) (*http2.ClientConn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil, net.ErrClosed
+	}
 	if c.cc != nil && c.cc.CanTakeNewRequest() {
 		return c.cc, nil
 	}
@@ -64,6 +92,18 @@ func (c *BoundaryClientH2) session(ctx context.Context) (*http2.ClientConn, erro
 			ReadIdleTimeout: 30 * time.Second, // h2 PING keepalive on an idle boundary
 		}
 	}
+	// Prune already-dead sessions from oldCCs before opening a replacement.
+	kept := c.oldCCs[:0]
+	for _, prev := range c.oldCCs {
+		state := prev.State()
+		if state.Closed || state.StreamsActive == 0 {
+			_ = prev.Close()
+			continue
+		}
+		kept = append(kept, prev)
+	}
+	c.oldCCs = kept
+
 	nc, err := c.DialBoundary(ctx)
 	if err != nil {
 		return nil, err
@@ -91,6 +131,13 @@ func (c *BoundaryClientH2) session(ctx context.Context) (*http2.ClientConn, erro
 	if err != nil {
 		nc.Close()
 		return nil, err
+	}
+	if c.cc != nil {
+		if c.cc.State().StreamsActive == 0 {
+			_ = c.cc.Close()
+		} else {
+			c.oldCCs = append(c.oldCCs, c.cc)
+		}
 	}
 	c.cc = cc
 	return cc, nil

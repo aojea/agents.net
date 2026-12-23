@@ -23,17 +23,68 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/aojea/agents.net/pkg/apis"
 	"github.com/aojea/agents.net/pkg/auth"
 )
+
+func makeTestDNSQuery(t *testing.T, id uint16, fqdn string, qtype dnsmessage.Type) []byte {
+	t.Helper()
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true})
+	if err := b.StartQuestions(); err != nil {
+		t.Fatalf("StartQuestions: %v", err)
+	}
+	if err := b.Question(dnsmessage.Question{
+		Name:  dnsmessage.MustNewName(fqdn),
+		Type:  qtype,
+		Class: dnsmessage.ClassINET,
+	}); err != nil {
+		t.Fatalf("Question: %v", err)
+	}
+	wire, err := b.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	return wire
+}
+
+func makeTestDNSAReply(t *testing.T, query []byte, ip [4]byte) []byte {
+	t.Helper()
+	var p dnsmessage.Parser
+	hdr, err := p.Start(query)
+	if err != nil {
+		t.Fatalf("parse query: %v", err)
+	}
+	q, err := p.Question()
+	if err != nil {
+		t.Fatalf("parse question: %v", err)
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+		ID:                 hdr.ID,
+		Response:           true,
+		RecursionDesired:   hdr.RecursionDesired,
+		RecursionAvailable: true,
+		RCode:              dnsmessage.RCodeSuccess,
+	})
+	_ = b.StartQuestions()
+	_ = b.Question(q)
+	_ = b.StartAnswers()
+	_ = b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: ip})
+	wire, err := b.Finish()
+	if err != nil {
+		t.Fatalf("Finish reply: %v", err)
+	}
+	return wire
+}
 
 func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 	ctx := t.Context()
@@ -97,9 +148,10 @@ func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 			gotUnifiedPrincipal = r.Header.Get(auth.HeaderPrincipal)
 			gotUnifiedBody = append([]byte(nil), body...)
 			mu.Unlock()
+			reply := makeTestDNSAReply(t, body, [4]byte{10, 96, 0, 10})
 			w.Header().Set("Content-Type", "application/dns-message")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("unified-dns-reply"))
+			_, _ = w.Write(reply)
 		}),
 	}
 	go func() { _ = srv.Serve(tlsLn) }()
@@ -126,13 +178,14 @@ func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 				if err != nil {
 					return
 				}
-				_, _ = io.ReadAll(req.Body)
+				body, _ := io.ReadAll(req.Body)
 				mu.Lock()
 				gotSeparatePrincipal = req.Header.Get(auth.HeaderPrincipal)
 				mu.Unlock()
-				reply := "separate-dns-reply"
+				reply := makeTestDNSAReply(t, body, [4]byte{10, 96, 0, 20})
 				_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: "+
-					"18\r\nConnection: close\r\n\r\n"+reply)
+					strconv.Itoa(len(reply))+"\r\nConnection: close\r\n\r\n")
+				_, _ = conn.Write(reply)
 			}(c)
 		}
 	}()
@@ -224,20 +277,61 @@ func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 	}
 	_, _ = connBR.ReadString('\n')
 
-	code, reply := sendDoH(t, podUnified, []byte("wire-query-bytes"))
-	if code != http.StatusOK || reply != "unified-dns-reply" {
-		t.Fatalf("Unified DoH = (%d, %q), want (200, unified-dns-reply)", code, reply)
+	unifiedQuery := makeTestDNSQuery(t, 0x1111, "api.example.", dnsmessage.TypeA)
+	code, reply := sendDoH(t, podUnified, unifiedQuery)
+	if code != http.StatusOK {
+		t.Fatalf("Unified DoH status = %d, want 200", code)
+	}
+	// Verify serveDoH scrubbed upstream real IP (10.96.0.10) to 0.0.0.0 before returning.
+	var p dnsmessage.Parser
+	rhdr, err := p.Start([]byte(reply))
+	if err != nil || rhdr.RCode != dnsmessage.RCodeSuccess || rhdr.ID != 0x1111 {
+		t.Fatalf("Unified DoH scrubbed reply header = (%+v, %v), want NOERROR ID=0x1111", rhdr, err)
+	}
+	_ = p.SkipAllQuestions()
+	ah, err := p.AnswerHeader()
+	if err != nil || ah.Type != dnsmessage.TypeA {
+		t.Fatalf("Unified DoH scrubbed answer header = (%+v, %v), want A", ah, err)
+	}
+	arec, err := p.AResource()
+	if err != nil || arec.A != [4]byte{0, 0, 0, 0} {
+		t.Fatalf("Unified DoH leaked real upstream IP %v, want scrubbed 0.0.0.0", arec.A)
 	}
 	if got := unifiedConnCount.Load(); got != 2 {
 		t.Fatalf("expected 2 separate HTTP/2 TCP connections (1 CONNECT + 1 DoH), got %d", got)
 	}
 	_ = connCli.Close()
 	mu.Lock()
-	if gotUnifiedPrincipal != "k8s://agents/unified" || string(gotUnifiedBody) != "wire-query-bytes" {
+	if gotUnifiedPrincipal != "k8s://agents/unified" || !bytes.Equal(gotUnifiedBody, unifiedQuery) {
 		mu.Unlock()
-		t.Fatalf("unified PEP saw principal=%q body=%q", gotUnifiedPrincipal, string(gotUnifiedBody))
+		t.Fatalf("unified PEP saw principal=%q bodyLen=%d (want %d)", gotUnifiedPrincipal, len(gotUnifiedBody), len(unifiedQuery))
 	}
 	mu.Unlock()
+
+	// Unsupported RR type (TXT) is refused locally without forwarding to upstream.
+	txtQuery := makeTestDNSQuery(t, 0x2222, "exfil.example.", dnsmessage.TypeTXT)
+	code, txtReply := sendDoH(t, podUnified, txtQuery)
+	if code != http.StatusOK {
+		t.Fatalf("TXT DoH status = %d, want 200 with DNS REFUSED", code)
+	}
+	var pTXT dnsmessage.Parser
+	txtHdr, err := pTXT.Start([]byte(txtReply))
+	if err != nil || txtHdr.RCode != dnsmessage.RCodeRefused {
+		t.Fatalf("TXT DoH reply = (%+v, %v), want RCodeRefused", txtHdr, err)
+	}
+
+	// Malformed / duplicate Content-Length on POST /dns-query is rejected with 400.
+	rawCli, rawSrv := net.Pipe()
+	if err := mgr.ServeConn(podUnified, rawSrv); err != nil {
+		t.Fatalf("ServeConn raw bad CL: %v", err)
+	}
+	_ = rawCli.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.WriteString(rawCli, "POST /dns-query HTTP/1.1\r\nHost: boundary\r\nContent-Type: application/dns-message\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n12345")
+	badLine, _ := bufio.NewReader(rawCli).ReadString('\n')
+	_ = rawCli.Close()
+	if !strings.HasPrefix(badLine, "HTTP/1.1 400 ") {
+		t.Fatalf("duplicate Content-Length status = %q, want 400", badLine)
+	}
 
 	// 3. Separate DNS PEP mode routes /dns-query to DNSEnforcementPoint instead of Traffic PEP.
 	const podSep = types.UID("pod-doh-separate")
@@ -249,9 +343,15 @@ func TestDoHForwardingUnifiedAndSeparatePEP(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EnsureListener separate: %v", err)
 	}
-	code, reply = sendDoH(t, podSep, []byte("sep-query"))
-	if code != http.StatusOK || !strings.EqualFold(reply, "separate-dns-reply") {
-		t.Fatalf("Separate DNS PEP DoH = (%d, %q), want (200, separate-dns-reply)", code, reply)
+	sepQuery := makeTestDNSQuery(t, 0x3333, "sep.example.", dnsmessage.TypeA)
+	code, reply = sendDoH(t, podSep, sepQuery)
+	if code != http.StatusOK {
+		t.Fatalf("Separate DNS PEP DoH status = %d, want 200", code)
+	}
+	var pSep dnsmessage.Parser
+	sepHdr, err := pSep.Start([]byte(reply))
+	if err != nil || sepHdr.RCode != dnsmessage.RCodeSuccess || sepHdr.ID != 0x3333 {
+		t.Fatalf("Separate DNS PEP reply = (%+v, %v), want NOERROR ID=0x3333", sepHdr, err)
 	}
 	mu.Lock()
 	if gotSeparatePrincipal != "k8s://agents/separate" {

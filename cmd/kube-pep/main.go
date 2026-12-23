@@ -551,7 +551,9 @@ func idleWatch(stop func()) (touch, cancel func()) {
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		ticker := time.NewTicker(max(idle/4, time.Millisecond))
 		defer ticker.Stop()
 		for {
@@ -566,7 +568,10 @@ func idleWatch(stop func()) (touch, cancel func()) {
 			}
 		}
 	}()
-	return func() { last.Store(time.Now().UnixNano()) }, func() { close(done) }
+	return func() { last.Store(time.Now().UnixNano()) }, func() {
+		close(done)
+		<-exited
+	}
 }
 
 // relay copies client<->upstream until upstream ends or the tunnel is
@@ -731,8 +736,14 @@ func connectTarget(h *head) (host, port, reason string) {
 	if _, err := parsePort(port); err != nil {
 		return "", "", "malformed-port"
 	}
-	if hostField := h.header.Get("Host"); hostField != "" && !sameAuthority(hostField, h.target) {
-		return "", "", "authority-mismatch"
+	if hostVals := h.header.Values("Host"); len(hostVals) == 1 {
+		hostField := strings.TrimSpace(hostVals[0])
+		if hostField == "" {
+			return "", "", "missing-host"
+		}
+		if !sameAuthority(hostField, h.target) {
+			return "", "", "authority-mismatch"
+		}
 	}
 	return host, port, ""
 }
@@ -970,7 +981,10 @@ func handleDoHH2(w http.ResponseWriter, r *http.Request, s session) {
 		refuse(h2Responder{w}, "h2", "dns", dohPath, s, http.StatusMethodNotAllowed, "doh-disabled")
 		return
 	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(headTimeout.Load()))
 	query, err := io.ReadAll(io.LimitReader(r.Body, maxDoHBodyBytes+1))
+	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil || len(query) == 0 || len(query) > maxDoHBodyBytes {
 		malformed(h2Responder{w}, "h2", "dns", dohPath, s, "malformed-doh-body")
 		return
@@ -1247,6 +1261,11 @@ func serveH2(s session) http.HandlerFunc {
 			return
 		}
 		f, _ := w.(http.Flusher)
+		rc := http.NewResponseController(w)
+		abortH2Stream := func() {
+			_ = rc.SetReadDeadline(time.Now())
+			_ = rc.SetWriteDeadline(time.Now())
+		}
 		if proto := r.Header.Get(":protocol"); proto != "" {
 			if proto != "connect-udp" {
 				malformed(h2Responder{w}, "h2", "", r.URL.EscapedPath(), reqSession, "unsupported-protocol")
@@ -1274,11 +1293,10 @@ func serveH2(s session) http.HandlerFunc {
 			w.Header().Set("Capsule-Protocol", "?1")
 			w.WriteHeader(http.StatusOK)
 			f.Flush()
-			// Closing upstream ends the handler, which closes the stream.
 			pumpUDP(tun2connect.NewCapsuleStream(struct {
 				io.Reader
 				io.Writer
-			}{r.Body, flushWriter{w, f}}), upstream, func() {})
+			}{r.Body, flushWriter{w, f}}), upstream, abortH2Stream)
 			return
 		}
 
@@ -1305,7 +1323,7 @@ func serveH2(s session) http.HandlerFunc {
 		relay(struct {
 			io.Reader
 			io.Writer
-		}{r.Body, flushWriter{w, f}}, upstream, func() {})
+		}{r.Body, flushWriter{w, f}}, upstream, abortH2Stream)
 	}
 }
 
@@ -1314,7 +1332,13 @@ func serveH2(s session) http.HandlerFunc {
 // read, so a flood cannot hold handler goroutines.
 func serveListener(ln net.Listener, useH2 bool, maxConnections, maxStreams int) error {
 	slots := make(chan struct{}, maxConnections)
-	h2s := &http2.Server{MaxConcurrentStreams: uint32(maxStreams), IdleTimeout: idleTimeout.Load()}
+	h2s := &http2.Server{
+		MaxConcurrentStreams: uint32(maxStreams),
+		IdleTimeout:          idleTimeout.Load(),
+		ReadIdleTimeout:      30 * time.Second,
+		PingTimeout:          15 * time.Second,
+		WriteByteTimeout:     headTimeout.Load(),
+	}
 	wire := "h1"
 	if useH2 {
 		wire = "h2"
@@ -1386,24 +1410,23 @@ func main() {
 		log.Fatal(err)
 	}
 
+	u, err := url.Parse(*listen)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if u.Scheme == "tcp" && *clientCA == "" && (len(p.allowedNamespaces) > 0 || len(p.allowedServiceAccounts) > 0) {
+		log.Fatal("tcp:// listener with allowed_namespaces or allowed_service_accounts requires -tls-client-ca (mTLS) to authenticate workload identity headers")
+	}
+
 	// x/net's h2 server only advertises extended CONNECT (UDP over h2)
 	// under GODEBUG=http2xconnect=1 (golang/go#71128), read at init --
 	// re-exec once with it set.
 	if *h2 && !strings.Contains(os.Getenv("GODEBUG"), "http2xconnect=1") {
-		godebug := os.Getenv("GODEBUG")
-		if godebug != "" {
-			godebug += ","
-		}
-		env := append(os.Environ(), "GODEBUG="+godebug+"http2xconnect=1")
+		env := withGoDebug(os.Environ(), "http2xconnect=1")
 		if exe, err := os.Executable(); err == nil {
 			syscall.Exec(exe, os.Args, env)
 		}
 		log.Print("[!] re-exec failed; UDP over h2 (extended CONNECT) will be refused")
-	}
-
-	u, err := url.Parse(*listen)
-	if err != nil {
-		log.Fatal(err)
 	}
 	var ln net.Listener
 	switch u.Scheme {
@@ -1424,4 +1447,20 @@ func main() {
 	log.Printf("boundary listening on %s (policy=%s sandbox=%q version=%q generation=%q udp=%v h2=%v tls=%v mtls=%v max-connections=%d max-streams=%d idle-timeout=%s)",
 		*listen, *policyPath, p.sandbox, p.version, p.generation, p.udp, *h2, *tlsCert != "", *clientCA != "", *maxConnections, *maxStreams, *idle)
 	log.Fatal(serveListener(ln, *h2, *maxConnections, *maxStreams))
+}
+
+func withGoDebug(environ []string, kv string) []string {
+	out := make([]string, 0, len(environ)+1)
+	var existing string
+	for _, entry := range environ {
+		if val, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
+			existing = val
+			continue
+		}
+		out = append(out, entry)
+	}
+	if existing != "" {
+		return append(out, "GODEBUG="+existing+","+kv)
+	}
+	return append(out, "GODEBUG="+kv)
 }

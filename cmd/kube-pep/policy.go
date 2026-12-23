@@ -786,6 +786,20 @@ func (p *policy) authorizeIdentity(s session) (string, bool) {
 			return "namespace-not-allowed", false
 		}
 	}
+	// If the mTLS client certificate carries a Kubernetes SPIFFE URI SAN
+	// (spiffe://<trust-domain>/ns/<ns>/sa/<sa>), require any attested identity
+	// headers to agree with the cryptographic SPIFFE workload identity.
+	if peerNS, peerSA, isSPIFFE := parseSPIFFEIdentity(s.peer); isSPIFFE {
+		if ns != peerNS {
+			return "namespace-not-allowed", false
+		}
+		if hasPrincipal && principalSA != "" && principalSA != peerSA {
+			return "service-account-not-allowed", false
+		}
+		if hasSA && attrSA != peerSA {
+			return "service-account-not-allowed", false
+		}
+	}
 	if needSA {
 		var sa string
 		hasPrincipalSA := principalSA != ""
@@ -800,13 +814,36 @@ func (p *policy) authorizeIdentity(s session) (string, bool) {
 		case hasSA:
 			sa = attrSA
 		default:
-			return "service-account-not-allowed", false
+			if _, peerSA, isSPIFFE := parseSPIFFEIdentity(s.peer); isSPIFFE {
+				sa = peerSA
+			} else {
+				return "service-account-not-allowed", false
+			}
 		}
 		if _, allowed := p.allowedServiceAccounts[ns+"/"+sa]; !allowed {
 			return "service-account-not-allowed", false
 		}
 	}
 	return "", true
+}
+
+func parseSPIFFEIdentity(peer string) (ns, sa string, ok bool) {
+	rest, hasPrefix := strings.CutPrefix(peer, "spiffe://")
+	if !hasPrefix {
+		return "", "", false
+	}
+	_, path, found := strings.Cut(rest, "/")
+	if !found {
+		return "", "", false
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) != 4 || parts[0] != "ns" || parts[2] != "sa" {
+		return "", "", false
+	}
+	if !isValidK8sNamespace(parts[1]) || !isValidK8sServiceAccount(parts[3]) {
+		return "", "", false
+	}
+	return parts[1], parts[3], true
 }
 
 // isValidK8sNamespace validates a Kubernetes DNS-1123 namespace label.

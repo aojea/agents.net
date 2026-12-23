@@ -22,8 +22,11 @@ import (
 )
 
 const (
-	nicID       = 1
-	maxInFlight = 1024 // pending TCP forwarder requests
+	nicID         = 1
+	maxInFlight   = 1024 // pending TCP forwarder requests
+	tcpMinBuf     = 4 << 10
+	tcpDefaultBuf = 64 << 10
+	tcpMaxBuf     = 256 << 10
 )
 
 type Config struct {
@@ -114,11 +117,19 @@ func New(cfg Config) (*Engine, error) {
 	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
 		return nil, fmt.Errorf("tun2connect: enable SACK: %s", err)
 	}
+	rcvBuf := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcpMinBuf, Default: tcpDefaultBuf, Max: tcpMaxBuf}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &rcvBuf); err != nil {
+		return nil, fmt.Errorf("tun2connect: set TCP receive buffer range: %s", err)
+	}
+	sndBuf := tcpip.TCPSendBufferSizeRangeOption{Min: tcpMinBuf, Default: tcpDefaultBuf, Max: tcpMaxBuf}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sndBuf); err != nil {
+		return nil, fmt.Errorf("tun2connect: set TCP send buffer range: %s", err)
+	}
 	// Register transport handlers and keep the NIC disabled until all NIC
 	// options and routes are installed so fdbased's reader goroutine cannot
 	// race with stack initialization.
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber,
-		tcp.NewForwarder(s, 0, maxInFlight, e.handleTCP).HandlePacket)
+		tcp.NewForwarder(s, tcpDefaultBuf, maxInFlight, e.handleTCP).HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber,
 		udp.NewForwarder(s, e.handleUDP).HandlePacket)
 	if err := s.CreateNICWithOptions(nicID, cfg.Device, stack.NICOptions{Disabled: true}); err != nil {

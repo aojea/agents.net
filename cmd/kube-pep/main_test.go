@@ -1202,6 +1202,11 @@ func TestServeH2HostAndMasqueAndDoHH1Smuggling(t *testing.T) {
 			raw:    "POST /dns-query HTTP/1.1\r\nHost: boundary\r\nContent-Type: application/dns-message\r\nContent-Length: +" + strconv.Itoa(len(dohBody)) + "\r\n\r\n" + dohBody,
 			reason: "malformed-doh-length",
 		},
+		{
+			name:   "empty Host header on H1 CONNECT",
+			raw:    "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: \r\n\r\n",
+			reason: "missing-host",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, reason, _ := rawRequest(t, tc.raw)
@@ -1209,5 +1214,19 @@ func TestServeH2HostAndMasqueAndDoHH1Smuggling(t *testing.T) {
 				t.Fatalf("got %d %q, want 400 %q", status, reason, tc.reason)
 			}
 		})
+	}
+
+	env := withGoDebug([]string{"PATH=/usr/bin", "GODEBUG=netdns=go"}, "http2xconnect=1")
+	godebugCount := 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GODEBUG=") {
+			godebugCount++
+			if kv != "GODEBUG=netdns=go,http2xconnect=1" {
+				t.Fatalf("withGoDebug produced %q, want GODEBUG=netdns=go,http2xconnect=1", kv)
+			}
+		}
+	}
+	if godebugCount != 1 {
+		t.Fatalf("withGoDebug produced %d GODEBUG entries, want 1", godebugCount)
 	}
 }

@@ -103,6 +103,13 @@ func (f *Forwarder) RelayTCP(ctx context.Context, guest, upstream net.Conn) {
 	relay(guest, upstream)
 }
 
+var udpDatagramPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, maxDatagramSize)
+		return &buf
+	},
+}
+
 func (f *Forwarder) RelayUDP(ctx context.Context, guest net.Conn, session DatagramConn) {
 	stop := context.AfterFunc(ctx, func() {
 		guest.Close()
@@ -119,7 +126,9 @@ func (f *Forwarder) RelayUDP(ctx context.Context, guest net.Conn, session Datagr
 		defer workers.Done()
 		defer guest.Close()
 		defer session.Close()
-		buf := make([]byte, maxDatagramSize)
+		bufPtr := udpDatagramPool.Get().(*[]byte)
+		defer udpDatagramPool.Put(bufPtr)
+		buf := *bufPtr
 		for {
 			guest.SetReadDeadline(time.Now().Add(idleTimeout))
 			count, err := guest.Read(buf)

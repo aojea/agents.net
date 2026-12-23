@@ -21,6 +21,7 @@ package tunnel
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 
@@ -548,6 +550,7 @@ func (l *sandboxListener) rearm() {
 		closers = append(closers, closeFn)
 		_ = conn.Close()
 	}
+	l.identityGen++
 	l.revokeCtx, l.revokeCancel = context.WithCancel(context.Background())
 	l.revoked = false
 	l.mu.Unlock()
@@ -561,15 +564,21 @@ func (l *sandboxListener) rearm() {
 func (l *sandboxListener) updateIdentity(id auth.WorkloadIdentity, revokeActive bool) {
 	l.mu.Lock()
 	l.identity = id
+	var oldCancel context.CancelFunc
 	var closers []func()
 	if revokeActive {
 		l.identityGen++
+		oldCancel = l.revokeCancel
+		l.revokeCtx, l.revokeCancel = context.WithCancel(context.Background())
 		for conn, closeFn := range l.active {
 			closers = append(closers, closeFn)
 			_ = conn.Close()
 		}
 	}
 	l.mu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
 	for _, fn := range closers {
 		fn()
 	}
@@ -682,13 +691,15 @@ func (l *sandboxListener) admitConn(conn net.Conn) bool {
 
 func (l *sandboxListener) setConnCloser(conn net.Conn, gen uint64, fn func()) bool {
 	l.mu.Lock()
-	if l.revoked || l.stopped || l.identityGen != gen {
+	if l.revoked || l.stopped || l.identityGen != gen || l.revokeCtx.Err() != nil {
 		l.mu.Unlock()
 		return false
 	}
-	if _, ok := l.active[conn]; ok {
-		l.active[conn] = fn
+	if _, ok := l.active[conn]; !ok {
+		l.mu.Unlock()
+		return false
 	}
+	l.active[conn] = fn
 	l.mu.Unlock()
 	return true
 }
@@ -829,22 +840,24 @@ func (l *sandboxListener) serveConn(conn net.Conn) {
 		return
 	}
 
-	_ = conn.SetWriteDeadline(time.Now().Add(l.manager.headTimeout))
-	switch {
-	case h.isUDP:
-		_, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n")
-	case h.isHTTPProxy:
-		_, err = io.WriteString(up.w, h.originReqHead)
-	default:
-		_, err = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-	}
-	_ = conn.SetWriteDeadline(time.Time{})
-	if err != nil {
-		return
+	clientReader := io.Reader(br)
+	if h.isHTTPProxy {
+		clientReader = io.MultiReader(strings.NewReader(h.originReqHead), br)
+	} else {
+		_ = conn.SetWriteDeadline(time.Now().Add(l.manager.headTimeout))
+		if h.isUDP {
+			_, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n")
+		} else {
+			_, err = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		}
+		_ = conn.SetWriteDeadline(time.Time{})
+		if err != nil {
+			return
+		}
 	}
 
 	metrics.TunnelsTotal.WithLabelValues(transport, l.authMode, "allow", "allowed").Inc()
-	outN, inN := relayStream(br, conn, up, l.idleTimeout, func() { _ = conn.Close() })
+	outN, inN := relayStream(clientReader, conn, up, l.idleTimeout, func() { _ = conn.Close() })
 	l.emitAudit(AuditRecord{
 		Connection:     connID,
 		Transport:      transport,
@@ -885,18 +898,50 @@ func (l *sandboxListener) serveDoH(conn net.Conn, br *bufio.Reader, h *requestHe
 	}
 
 	_ = conn.SetReadDeadline(time.Now().Add(l.manager.headTimeout))
-	query := make([]byte, h.contentLength)
-	if _, err := io.ReadFull(br, query); err != nil {
+	rawQuery := make([]byte, h.contentLength)
+	if _, err := io.ReadFull(br, rawQuery); err != nil {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+
+	qhdr, question, sanitizedQuery, localReply, err := sanitizeDoHQuery(rawQuery)
+	if err != nil {
+		metrics.TunnelsTotal.WithLabelValues("dns", l.dnsAuthMode, "deny", "malformed").Inc()
+		l.emitAudit(AuditRecord{
+			Connection: connID,
+			Transport:  "dns",
+			Target:     dohPath,
+			Decision:   "deny",
+			Reason:     "malformed-dns-query",
+			DurationMS: time.Since(start).Milliseconds(),
+		})
+		writeH1Deny(conn, l.manager.headTimeout, http.StatusBadRequest, "malformed-dns-query")
+		return
+	}
+	if localReply != nil {
+		_ = conn.SetWriteDeadline(time.Now().Add(l.manager.headTimeout))
+		head := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", dohMediaType, len(localReply))
+		if _, err := io.WriteString(conn, head); err == nil {
+			_, _ = conn.Write(localReply)
+		}
+		metrics.TunnelsTotal.WithLabelValues("dns", l.dnsAuthMode, "deny", "dns_query_refused").Inc()
+		l.emitAudit(AuditRecord{
+			Connection: connID,
+			Transport:  "dns",
+			Target:     question.Name.String(),
+			Decision:   "deny",
+			Reason:     "dns-query-refused",
+			DurationMS: time.Since(start).Milliseconds(),
+		})
+		return
+	}
 
 	id, _, revokeCtx := l.snapshotIdentityAndContext()
 	dialCtx, cancel := context.WithTimeout(revokeCtx, l.manager.dialTimeout)
 	defer cancel()
 
 	dialStart := time.Now()
-	reply, err := l.dnsDialer.doDoH(dialCtx, query, id)
+	upstreamReply, err := l.dnsDialer.doDoH(dialCtx, sanitizedQuery, id)
 	metrics.TunnelDialDurationSeconds.WithLabelValues(l.dnsDialer.negotiatedProtocol(false), l.dnsAuthMode).Observe(time.Since(dialStart).Seconds())
 	if err != nil {
 		if denied, ok := errors.AsType[*upstreamDeniedError](err); ok {
@@ -940,6 +985,21 @@ func (l *sandboxListener) serveDoH(conn net.Conn, br *bufio.Reader, h *requestHe
 		return
 	}
 
+	reply, err := scrubDoHReply(qhdr, question, upstreamReply)
+	if err != nil {
+		metrics.TunnelsTotal.WithLabelValues("dns", l.dnsAuthMode, "error", "upstream_unavailable").Inc()
+		l.emitAudit(AuditRecord{
+			Connection: connID,
+			Transport:  "dns",
+			Target:     question.Name.String(),
+			Decision:   "error",
+			Reason:     "malformed-dns-reply",
+			DurationMS: time.Since(start).Milliseconds(),
+		})
+		writeH1Deny(conn, l.manager.headTimeout, http.StatusBadGateway, "malformed-dns-reply")
+		return
+	}
+
 	_ = conn.SetWriteDeadline(time.Now().Add(l.manager.headTimeout))
 	head := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", dohMediaType, len(reply))
 	if _, err := io.WriteString(conn, head); err != nil {
@@ -952,14 +1012,198 @@ func (l *sandboxListener) serveDoH(conn net.Conn, br *bufio.Reader, h *requestHe
 	l.emitAudit(AuditRecord{
 		Connection:     connID,
 		Transport:      "dns",
-		Target:         dohPath,
+		Target:         question.Name.String(),
 		Decision:       "allow",
 		UpstreamStatus: http.StatusOK,
 		Reason:         "allowed",
-		BytesOut:       int64(len(query)),
+		BytesOut:       int64(len(sanitizedQuery)),
 		BytesIn:        int64(len(reply)),
 		DurationMS:     time.Since(start).Milliseconds(),
 	})
+}
+
+const (
+	dohEDNSOptionEDE     = 15
+	dohEDEBlockedMinCode = 15 // RFC 8914 Blocked (15) .. Censored (18)
+	dohEDEBlockedMaxCode = 18
+)
+
+// sanitizeDoHQuery validates an incoming RFC 1035 wire DNS query from the
+// untrusted kube-netstack worker and rebuilds a clean A/AAAA IN query with no
+// EDNS0, authority, or additional records so a compromised worker cannot smuggle
+// TXT/ANY/SRV queries or arbitrary EDNS0 payloads to the upstream PEP.
+func sanitizeDoHQuery(raw []byte) (dnsmessage.Header, dnsmessage.Question, []byte, []byte, error) {
+	var p dnsmessage.Parser
+	qhdr, err := p.Start(raw)
+	if err != nil {
+		return dnsmessage.Header{}, dnsmessage.Question{}, nil, nil, err
+	}
+	if qhdr.Response || qhdr.OpCode != 0 {
+		return dnsmessage.Header{}, dnsmessage.Question{}, nil, nil, errors.New("not a standard DNS query")
+	}
+	q, err := p.Question()
+	if err != nil {
+		return dnsmessage.Header{}, dnsmessage.Question{}, nil, nil, err
+	}
+	if _, err := p.Question(); !errors.Is(err, dnsmessage.ErrSectionDone) {
+		return dnsmessage.Header{}, dnsmessage.Question{}, nil, nil, errors.New("multiple DNS questions")
+	}
+	if q.Class != dnsmessage.ClassINET || (q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA) {
+		refused, err := buildScrubbedDoHReply(qhdr, q, dnsmessage.RCodeRefused, false, false, 0)
+		return qhdr, q, nil, refused, err
+	}
+	name := strings.TrimSuffix(q.Name.String(), ".")
+	if !isValidTargetHost(name) || isLiteralIPTarget(name) {
+		refused, err := buildScrubbedDoHReply(qhdr, q, dnsmessage.RCodeRefused, false, false, 0)
+		return qhdr, q, nil, refused, err
+	}
+	b := dnsmessage.NewBuilder(make([]byte, 0, 128), dnsmessage.Header{
+		ID:               qhdr.ID,
+		RecursionDesired: true,
+	})
+	if err := b.StartQuestions(); err != nil {
+		return dnsmessage.Header{}, dnsmessage.Question{}, nil, nil, err
+	}
+	if err := b.Question(q); err != nil {
+		return dnsmessage.Header{}, dnsmessage.Question{}, nil, nil, err
+	}
+	clean, err := b.Finish()
+	if err != nil {
+		return dnsmessage.Header{}, dnsmessage.Question{}, nil, nil, err
+	}
+	return qhdr, q, clean, nil, nil
+}
+
+// scrubDoHReply strips real upstream IP RDATA, arbitrary authority records, and
+// non-policy EDNS0 options before returning a DoH response to kube-netstack.
+// Positive answers carry placeholder RDATA (0.0.0.0 / ::) because kube-netstack
+// always synthesizes its own 198.18.0.0/15 or 100::/64 address, so internal
+// ClusterIPs or upstream resolver IPs never cross into the untrusted worker.
+func scrubDoHReply(qhdr dnsmessage.Header, q dnsmessage.Question, upstream []byte) ([]byte, error) {
+	var p dnsmessage.Parser
+	rhdr, err := p.Start(upstream)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.SkipAllQuestions(); err != nil {
+		return nil, err
+	}
+	hasAnswer := false
+	for {
+		ah, err := p.AnswerHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ah.Class == dnsmessage.ClassINET && ah.Type == q.Type {
+			hasAnswer = true
+		}
+		if err := p.SkipAnswer(); err != nil {
+			return nil, err
+		}
+	}
+	if err := p.SkipAllAuthorities(); err != nil {
+		return nil, err
+	}
+	var (
+		hasEDE  bool
+		edeCode uint16
+	)
+	for {
+		ah, err := p.AdditionalHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ah.Type == dnsmessage.TypeOPT {
+			opt, err := p.OPTResource()
+			if err != nil {
+				return nil, err
+			}
+			for _, o := range opt.Options {
+				if o.Code == dohEDNSOptionEDE && len(o.Data) >= 2 {
+					code := binary.BigEndian.Uint16(o.Data[:2])
+					if code >= dohEDEBlockedMinCode && code <= dohEDEBlockedMaxCode {
+						hasEDE = true
+						edeCode = code
+						break
+					}
+				}
+			}
+			continue
+		}
+		if err := p.SkipAdditional(); err != nil {
+			return nil, err
+		}
+	}
+	return buildScrubbedDoHReply(qhdr, q, rhdr.RCode, hasAnswer, hasEDE, edeCode)
+}
+
+func buildScrubbedDoHReply(qhdr dnsmessage.Header, q dnsmessage.Question, rcode dnsmessage.RCode, hasAnswer, hasEDE bool, edeCode uint16) ([]byte, error) {
+	b := dnsmessage.NewBuilder(make([]byte, 0, 256), dnsmessage.Header{
+		ID:                 qhdr.ID,
+		Response:           true,
+		RecursionDesired:   qhdr.RecursionDesired,
+		RecursionAvailable: true,
+		RCode:              rcode,
+	})
+	b.EnableCompression()
+	if err := b.StartQuestions(); err != nil {
+		return nil, err
+	}
+	if err := b.Question(q); err != nil {
+		return nil, err
+	}
+	if rcode == dnsmessage.RCodeSuccess && hasAnswer {
+		if err := b.StartAnswers(); err != nil {
+			return nil, err
+		}
+		rh := dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: dnsmessage.ClassINET, TTL: 30}
+		if q.Type == dnsmessage.TypeA {
+			if err := b.AResource(rh, dnsmessage.AResource{}); err != nil {
+				return nil, err
+			}
+		} else if q.Type == dnsmessage.TypeAAAA {
+			if err := b.AAAAResource(rh, dnsmessage.AAAAResource{}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if rcode == dnsmessage.RCodeNameError || rcode == dnsmessage.RCodeRefused {
+		if err := b.StartAuthorities(); err != nil {
+			return nil, err
+		}
+		zone := dnsmessage.MustNewName("blocked.agents.net.")
+		ns := dnsmessage.MustNewName("ns.blocked.agents.net.")
+		mbox := dnsmessage.MustNewName("hostmaster.blocked.agents.net.")
+		if err := b.SOAResource(
+			dnsmessage.ResourceHeader{Name: zone, Type: dnsmessage.TypeSOA, Class: dnsmessage.ClassINET, TTL: 0},
+			dnsmessage.SOAResource{NS: ns, MBox: mbox, Serial: 1, Refresh: 0, Retry: 0, Expire: 0, MinTTL: 0},
+		); err != nil {
+			return nil, err
+		}
+	}
+	if hasEDE {
+		if err := b.StartAdditionals(); err != nil {
+			return nil, err
+		}
+		var optHdr dnsmessage.ResourceHeader
+		if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
+			return nil, err
+		}
+		ede := make([]byte, 2)
+		binary.BigEndian.PutUint16(ede, edeCode)
+		if err := b.OPTResource(optHdr, dnsmessage.OPTResource{
+			Options: []dnsmessage.Option{{Code: dohEDNSOptionEDE, Data: ede}},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return b.Finish()
 }
 
 func (l *sandboxListener) emitAudit(rec AuditRecord) {

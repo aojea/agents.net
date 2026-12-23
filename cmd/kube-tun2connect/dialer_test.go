@@ -2,10 +2,13 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -47,10 +50,16 @@ func TestDialVSOCKInvalidAddresses(t *testing.T) {
 	}
 
 	for _, addr := range badAddrs {
-		_, err := dialVSOCK(addr)
+		_, err := dialVSOCK(context.Background(), addr)
 		if err == nil {
 			t.Errorf("dialVSOCK(%q) expected error, got nil", addr)
 		}
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dialVSOCK(cancelled, "2:10050"); !errors.Is(err, context.Canceled) {
+		t.Errorf("dialVSOCK(cancelled) = %v, want context.Canceled", err)
 	}
 }
 
@@ -83,6 +92,11 @@ func TestIngressOnlyReachesPinnedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	if info, err := os.Stat(socket); err != nil {
+		t.Fatalf("stat ingress socket: %v", err)
+	} else if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("ingress socket mode = %04o, want 0600", perm)
+	}
 	pinnedPorts := &portSet{}
 	pinnedPorts.add(pinned)
 	go serveIngress(ln, pinnedPorts, false)
