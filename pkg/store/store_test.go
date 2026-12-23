@@ -124,12 +124,18 @@ func TestBoltStoreCheckpointAndReload(t *testing.T) {
 	if byClaim, ok := s2.GetByClaimUID(claimUID); !ok || byClaim.PodUID != podUID {
 		t.Fatalf("GetByClaimUID failed after reload: ok=%v got=%+v", ok, byClaim)
 	}
+	if byName, ok := s2.GetByClaimName("agents", "sb-1-network"); !ok || byName.PodUID != podUID {
+		t.Fatalf("GetByClaimName failed after reload: ok=%v got=%+v", ok, byName)
+	}
 
 	if err := s2.Delete(podUID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, ok := s2.Get(podUID); ok {
 		t.Fatalf("expected pod deleted")
+	}
+	if _, ok := s2.GetByClaimName("agents", "sb-1-network"); ok {
+		t.Fatalf("expected claim name index removed on delete")
 	}
 }
 
@@ -197,6 +203,12 @@ func TestUpsertRejectsConflictingClaimAndAllowsIdempotentRetry(t *testing.T) {
 	got, ok = st.Get(podUID)
 	if !ok || got.ClaimName != "net-a-updated" || got.ConfinedSandboxID != "sb-1" {
 		t.Fatalf("idempotent retry not reflected: ok=%v got=%+v", ok, got)
+	}
+	if _, ok := st.GetByClaimName("", "net-a"); ok {
+		t.Fatalf("stale claim name net-a still indexed after update")
+	}
+	if byUpdated, ok := st.GetByClaimName("", "net-a-updated"); !ok || byUpdated.PodUID != podUID {
+		t.Fatalf("updated claim name net-a-updated not indexed: ok=%v got=%+v", ok, byUpdated)
 	}
 
 	// Reload from BoltDB and verify conflict did not corrupt persisted checkpoint.

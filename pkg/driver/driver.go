@@ -1068,10 +1068,13 @@ func requestDeviceClassName(claim *resourceapi.ResourceClaim, requestName string
 	return apis.DefaultDeviceClassName
 }
 
-func isForbiddenCapability(capName corev1.Capability) bool {
+func normalizeCapability(capName corev1.Capability) string {
 	norm := strings.ToUpper(strings.TrimSpace(string(capName)))
-	norm = strings.TrimPrefix(norm, "CAP_")
-	switch norm {
+	return strings.TrimPrefix(norm, "CAP_")
+}
+
+func isForbiddenCapability(capName corev1.Capability) bool {
+	switch normalizeCapability(capName) {
 	case "NET_ADMIN", "NET_RAW", "ALL":
 		return true
 	default:
@@ -1079,19 +1082,34 @@ func isForbiddenCapability(capName corev1.Capability) bool {
 	}
 }
 
+func dropsNetRaw(sc *corev1.SecurityContext) bool {
+	if sc == nil || sc.Capabilities == nil {
+		return false
+	}
+	for _, capName := range sc.Capabilities.Drop {
+		switch normalizeCapability(capName) {
+		case "ALL", "NET_RAW":
+			return true
+		}
+	}
+	return false
+}
+
 func validateContainerSecurityContext(containerName string, sc *corev1.SecurityContext) error {
-	if sc == nil {
-		return nil
-	}
-	if sc.Privileged != nil && *sc.Privileged {
-		return fmt.Errorf("container %q requests privileged mode, which is forbidden by dra-agents-net", containerName)
-	}
-	if sc.Capabilities != nil {
-		for _, capName := range sc.Capabilities.Add {
-			if isForbiddenCapability(capName) {
-				return fmt.Errorf("container %q requests forbidden capability %q (CAP_NET_ADMIN and CAP_NET_RAW are forbidden by dra-agents-net)", containerName, capName)
+	if sc != nil {
+		if sc.Privileged != nil && *sc.Privileged {
+			return fmt.Errorf("container %q requests privileged mode, which is forbidden by dra-agents-net", containerName)
+		}
+		if sc.Capabilities != nil {
+			for _, capName := range sc.Capabilities.Add {
+				if isForbiddenCapability(capName) {
+					return fmt.Errorf("container %q requests forbidden capability %q (CAP_NET_ADMIN and CAP_NET_RAW are forbidden by dra-agents-net)", containerName, capName)
+				}
 			}
 		}
+	}
+	if !dropsNetRaw(sc) {
+		return fmt.Errorf("container %q must drop CAP_NET_RAW (set securityContext.capabilities.drop to [\"ALL\"] or [\"NET_RAW\"])", containerName)
 	}
 	return nil
 }
@@ -1705,7 +1723,7 @@ func (d *Driver) enforcePodConfinement(pod *nriapi.PodSandbox, cfg store.PodConf
 // handed to kube-netstack. For L2 runtimes such as gVisor runsc, it moves the
 // host veth peer into an empty isolated netns and hands an AF_PACKET descriptor
 // to kube-netstack so unmodified workloads route through the same pipeline.
-func (d *Driver) RunPodSandbox(_ context.Context, pod *nriapi.PodSandbox) error {
+func (d *Driver) RunPodSandbox(ctx context.Context, pod *nriapi.PodSandbox) error {
 	start := time.Now()
 	status := metrics.StatusNoop
 	defer func() {
@@ -1715,6 +1733,10 @@ func (d *Driver) RunPodSandbox(_ context.Context, pod *nriapi.PodSandbox) error 
 	podUID := types.UID(pod.GetUid())
 	cfg, ok := d.store.Get(podUID)
 	if !ok {
+		if err := d.rejectUnpreparedAgentsNetPod(ctx, pod); err != nil {
+			status = metrics.StatusFailed
+			return err
+		}
 		return nil
 	}
 
@@ -1794,6 +1816,10 @@ func (d *Driver) CreateContainer(ctx context.Context, pod *nriapi.PodSandbox, ct
 	podUID := types.UID(pod.GetUid())
 	cfg, ok := d.store.Get(podUID)
 	if !ok {
+		if err := d.rejectUnpreparedAgentsNetPod(ctx, pod); err != nil {
+			status = metrics.StatusFailed
+			return nil, nil, err
+		}
 		return nil, nil, nil
 	}
 
@@ -1900,6 +1926,184 @@ func (d *Driver) validateCreateContainerSecurity(ctx context.Context, pod *nriap
 		return fmt.Errorf("pod %s/%s: %w", pod.GetNamespace(), pod.GetName(), err)
 	}
 	return nil
+}
+
+const staticPodConfigSourceAnnotation = "kubernetes.io/config.source"
+
+// rejectUnpreparedAgentsNetPod fails closed in NRI hooks when a Pod UID is not
+// in the prepared store yet references a dra-agents-net ResourceClaim. Kubelet
+// calls NodePrepareResources once per ResourceClaim UID, so a second Pod sharing
+// the same ResourceClaim via resourceClaimName reaches RunPodSandbox without
+// triggering PrepareResourceClaims.
+func (d *Driver) rejectUnpreparedAgentsNetPod(ctx context.Context, pod *nriapi.PodSandbox) error {
+	if pod == nil || pod.GetNamespace() == "" || pod.GetName() == "" {
+		return nil
+	}
+	if pod.GetAnnotations()[staticPodConfigSourceAnnotation] == "file" {
+		return nil
+	}
+
+	podUID := types.UID(pod.GetUid())
+	podObj := d.lookupPod(pod.GetNamespace(), pod.GetName())
+	fromCache := podObj != nil && (podUID == "" || podObj.UID == podUID)
+	if !fromCache {
+		if d.kubeClient == nil {
+			return nil
+		}
+		getCtx, cancel := withDefaultLookupTimeout(ctx)
+		fetched, err := d.kubeClient.CoreV1().Pods(pod.GetNamespace()).Get(getCtx, pod.GetName(), metav1.GetOptions{})
+		cancel()
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("lookup pod %s/%s to verify ResourceClaims: %w", pod.GetNamespace(), pod.GetName(), err)
+		}
+		if podUID != "" && fetched.UID != podUID {
+			return nil
+		}
+		podObj = fetched
+	}
+
+	claimNames, hasPendingTemplates := podReferencedClaimNames(podObj)
+	if fromCache && hasPendingTemplates && d.kubeClient != nil {
+		getCtx, cancel := withDefaultLookupTimeout(ctx)
+		fetched, err := d.kubeClient.CoreV1().Pods(pod.GetNamespace()).Get(getCtx, pod.GetName(), metav1.GetOptions{})
+		cancel()
+		if err == nil && (podUID == "" || fetched.UID == podUID) {
+			podObj = fetched
+			claimNames, _ = podReferencedClaimNames(podObj)
+		}
+	}
+	if len(claimNames) == 0 {
+		return nil
+	}
+
+	for _, claimName := range claimNames {
+		if existing, ok := d.store.GetByClaimName(podObj.Namespace, claimName); ok && existing.PodUID != podUID {
+			err := fmt.Errorf("dra-agents-net claim %s/%s is already bound to pod %s/%s (uid %s); dra-agents-net supports one pod per ResourceClaim (use ResourceClaimTemplate)",
+				podObj.Namespace, claimName, existing.PodNamespace, existing.PodName, existing.PodUID)
+			d.recordUnpreparedPodRejection(pod, err)
+			return err
+		}
+		if d.kubeClient == nil {
+			continue
+		}
+		getCtx, cancel := withDefaultLookupTimeout(ctx)
+		claim, err := d.kubeClient.ResourceV1().ResourceClaims(podObj.Namespace).Get(getCtx, claimName, metav1.GetOptions{})
+		cancel()
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("verify ResourceClaim %s/%s for pod %s/%s: %w", podObj.Namespace, claimName, podObj.Namespace, podObj.Name, err)
+		}
+		if !d.claimTargetsDriver(claim) {
+			continue
+		}
+		var rejErr error
+		if len(claim.Status.ReservedFor) > 1 {
+			rejErr = fmt.Errorf("dra-agents-net claim %s/%s is reserved for %d pods and not prepared for pod %s/%s (uid %s); dra-agents-net supports one pod per ResourceClaim (use ResourceClaimTemplate)",
+				claim.Namespace, claim.Name, len(claim.Status.ReservedFor), podObj.Namespace, podObj.Name, podUID)
+		} else {
+			rejErr = fmt.Errorf("dra-agents-net claim %s/%s was not prepared for pod %s/%s (uid %s); refusing to start unconfined sandbox",
+				claim.Namespace, claim.Name, podObj.Namespace, podObj.Name, podUID)
+		}
+		d.recordUnpreparedPodRejection(pod, rejErr)
+		return rejErr
+	}
+	return nil
+}
+
+func withDefaultLookupTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, 5*time.Second)
+}
+
+func (d *Driver) recordUnpreparedPodRejection(pod *nriapi.PodSandbox, err error) {
+	klog.ErrorS(err, "refusing to start unconfined sandbox referencing dra-agents-net claim",
+		"pod", klog.KRef(pod.GetNamespace(), pod.GetName()), "podUID", pod.GetUid())
+	if d.eventRecorder != nil {
+		d.eventRecorder.Eventf(podObjectRef(pod), corev1.EventTypeWarning, eventReasonPrepareFailed,
+			"refusing to start pod %s/%s: %s", pod.GetNamespace(), pod.GetName(), sanitizeEventError(err))
+	}
+}
+
+func podReferencedClaimNames(pod *corev1.Pod) ([]string, bool) {
+	if pod == nil {
+		return nil, false
+	}
+	seen := make(map[string]struct{})
+	var names []string
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+
+	statusByPodClaim := make(map[string]string, len(pod.Status.ResourceClaimStatuses))
+	for i := range pod.Status.ResourceClaimStatuses {
+		rcs := &pod.Status.ResourceClaimStatuses[i]
+		if rcs.ResourceClaimName != nil && *rcs.ResourceClaimName != "" {
+			statusByPodClaim[rcs.Name] = *rcs.ResourceClaimName
+			add(*rcs.ResourceClaimName)
+		}
+	}
+
+	hasPendingTemplates := false
+	for i := range pod.Spec.ResourceClaims {
+		rc := &pod.Spec.ResourceClaims[i]
+		if rc.ResourceClaimName != nil && *rc.ResourceClaimName != "" {
+			add(*rc.ResourceClaimName)
+		}
+		if rc.ResourceClaimTemplateName != nil && *rc.ResourceClaimTemplateName != "" {
+			if resolved := statusByPodClaim[rc.Name]; resolved != "" {
+				add(resolved)
+			} else {
+				hasPendingTemplates = true
+			}
+		}
+	}
+	if pod.Status.ExtendedResourceClaimStatus != nil && pod.Status.ExtendedResourceClaimStatus.ResourceClaimName != "" {
+		add(pod.Status.ExtendedResourceClaimStatus.ResourceClaimName)
+	}
+	return names, hasPendingTemplates
+}
+
+func (d *Driver) claimTargetsDriver(claim *resourceapi.ResourceClaim) bool {
+	if claim == nil {
+		return false
+	}
+	if claim.Status.Allocation != nil {
+		for i := range claim.Status.Allocation.Devices.Results {
+			if claim.Status.Allocation.Devices.Results[i].Driver == d.driverName {
+				return true
+			}
+		}
+		for i := range claim.Status.Allocation.Devices.Config {
+			cfg := &claim.Status.Allocation.Devices.Config[i]
+			if cfg.Opaque != nil && cfg.Opaque.Driver == d.driverName {
+				return true
+			}
+		}
+	}
+	for i := range claim.Spec.Devices.Config {
+		cfg := &claim.Spec.Devices.Config[i]
+		if cfg.Opaque != nil && cfg.Opaque.Driver == d.driverName {
+			return true
+		}
+	}
+	return false
 }
 
 // StopPodSandbox immediately revokes the current sandbox's listeners and closes all active tunnels.

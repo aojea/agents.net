@@ -1632,3 +1632,276 @@ func TestPrepareEventSanitizesHostPathsAndPreservesPolicyMessages(t *testing.T) 
 		t.Fatalf("Warning Event over-redacted claim namespace/name: %q", ev2)
 	}
 }
+
+func TestSharedResourceClaimAndUnpreparedPodRejectedFailClosed(t *testing.T) {
+	ctx := t.Context()
+	const (
+		pod1UID  = types.UID("pod-uid-first")
+		pod2UID  = types.UID("pod-uid-second")
+		pod3UID  = types.UID("pod-uid-unprepared")
+		pod4UID  = types.UID("pod-uid-other-driver")
+		pod5UID  = types.UID("pod-uid-regular")
+		claimUID = types.UID("claim-uid-shared")
+	)
+
+	sharedClaimName := "shared-net"
+	unpreparedClaimName := "unprepared-net"
+	gpuClaimName := "shared-gpu"
+
+	dropAllSC := &corev1.SecurityContext{
+		Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+
+	pod1 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: "agents", UID: pod1UID},
+		Spec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "net", ResourceClaimName: &sharedClaimName}},
+			Containers:     []corev1.Container{{Name: "agent", SecurityContext: dropAllSC}},
+		},
+	}
+	pod2 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: "agents", UID: pod2UID},
+		Spec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "net", ResourceClaimName: &sharedClaimName}},
+			Containers:     []corev1.Container{{Name: "agent", SecurityContext: dropAllSC}},
+		},
+	}
+	pod3 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "unprepared", Namespace: "agents", UID: pod3UID},
+		Spec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "net", ResourceClaimName: &unpreparedClaimName}},
+			Containers:     []corev1.Container{{Name: "agent", SecurityContext: dropAllSC}},
+		},
+	}
+	pod4 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-pod", Namespace: "agents", UID: pod4UID},
+		Spec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &gpuClaimName}},
+			Containers:     []corev1.Container{{Name: "worker"}},
+		},
+	}
+	pod5 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "regular-pod", Namespace: "agents", UID: pod5UID},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "app"}},
+		},
+	}
+
+	sharedClaim := makeTestClaim(pod1UID, claimUID, params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	sharedClaim.Name = sharedClaimName
+	sharedClaim.Status.ReservedFor[0].Name = "first"
+
+	unpreparedClaim := makeTestClaim(pod3UID, "claim-uid-unprepared", params.NetworkParameters{
+		ConfinementMode: apis.ConfinementModePodNetworkIsolated,
+	})
+	unpreparedClaim.Name = unpreparedClaimName
+	unpreparedClaim.Status.ReservedFor = append(unpreparedClaim.Status.ReservedFor, resourceapi.ResourceClaimConsumerReference{
+		Resource: "pods",
+		Name:     "extra-pod",
+		UID:      "pod-uid-extra",
+	})
+
+	gpuClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: gpuClaimName, Namespace: "agents", UID: "claim-uid-gpu"},
+		Status: resourceapi.ResourceClaimStatus{
+			Allocation: &resourceapi.AllocationResult{
+				Devices: resourceapi.DeviceAllocationResult{
+					Results: []resourceapi.DeviceRequestAllocationResult{{
+						Request: "gpu",
+						Driver:  "gpu.example.com",
+						Pool:    "worker-1",
+						Device:  "gpu-0",
+					}},
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientset(pod1, pod2, pod3, pod4, pod5, sharedClaim, unpreparedClaim, gpuClaim)
+	st, _ := store.New(nil)
+	tm, err := tunnel.NewManager(shortTempDir(t), nil, tunnel.WithAuditWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	recorder := record.NewFakeRecorder(16)
+	drv, err := New(Config{
+		NodeName:      "worker-1",
+		KubeClient:    fakeClient,
+		Store:         st,
+		Tunnel:        tm,
+		NetNS:         &fakeNetNS{},
+		EventRecorder: recorder,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	drv.nriConnected.Store(true)
+
+	// 1. Prepare and start first Pod using shared-net.
+	if res, err := drv.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{sharedClaim}); err != nil || res[claimUID].Err != nil {
+		t.Fatalf("PrepareResourceClaims(first): err=%v res=%+v", err, res)
+	}
+	if err := drv.RunPodSandbox(ctx, &nriapi.PodSandbox{
+		Id:        "sb-first",
+		Uid:       string(pod1UID),
+		Name:      "first",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/first"}}},
+	}); err != nil {
+		t.Fatalf("RunPodSandbox(first): %v", err)
+	}
+
+	// 2. Second Pod shares shared-net without kubelet calling PrepareResourceClaims again.
+	// Both RunPodSandbox and CreateContainer MUST fail closed and emit a Warning event.
+	nriSecond := &nriapi.PodSandbox{
+		Id:        "sb-second",
+		Uid:       string(pod2UID),
+		Name:      "second",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/second"}}},
+	}
+	if err := drv.RunPodSandbox(ctx, nriSecond); err == nil || !strings.Contains(err.Error(), "already bound") {
+		t.Fatalf("RunPodSandbox(second sharing claim) = %v, want already bound error", err)
+	}
+	select {
+	case ev := <-recorder.Events:
+		if !strings.Contains(ev, "already bound") {
+			t.Fatalf("Warning Event for second pod = %q, want 'already bound'", ev)
+		}
+	default:
+		t.Fatal("expected Warning Event when rejecting second pod sharing ResourceClaim")
+	}
+	if _, _, err := drv.CreateContainer(ctx, nriSecond, &nriapi.Container{Name: "agent"}); err == nil || !strings.Contains(err.Error(), "already bound") {
+		t.Fatalf("CreateContainer(second sharing claim) = %v, want already bound error", err)
+	}
+
+	// 3. Pod referencing an unprepared dra.agents.net claim (not in store) MUST fail closed.
+	nriUnprepared := &nriapi.PodSandbox{
+		Id:        "sb-unprepared",
+		Uid:       string(pod3UID),
+		Name:      "unprepared",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/unprepared"}}},
+	}
+	if err := drv.RunPodSandbox(ctx, nriUnprepared); err == nil || !strings.Contains(err.Error(), "not prepared") {
+		t.Fatalf("RunPodSandbox(unprepared agents.net claim) = %v, want not prepared error", err)
+	}
+
+	// 4. Pod referencing a non-agents.net DRA claim (GPU) MUST remain a no-op.
+	nriGPU := &nriapi.PodSandbox{
+		Id:        "sb-gpu",
+		Uid:       string(pod4UID),
+		Name:      "gpu-pod",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/gpu"}}},
+	}
+	if err := drv.RunPodSandbox(ctx, nriGPU); err != nil {
+		t.Fatalf("RunPodSandbox(non-agents.net DRA claim): %v", err)
+	}
+	if _, _, err := drv.CreateContainer(ctx, nriGPU, &nriapi.Container{Name: "worker"}); err != nil {
+		t.Fatalf("CreateContainer(non-agents.net DRA claim): %v", err)
+	}
+
+	// 5. Regular Pod without ResourceClaims and static mirror Pods MUST remain no-ops.
+	nriRegular := &nriapi.PodSandbox{
+		Id:        "sb-regular",
+		Uid:       string(pod5UID),
+		Name:      "regular-pod",
+		Namespace: "agents",
+		Linux:     &nriapi.LinuxPodSandbox{Namespaces: []*nriapi.LinuxNamespace{{Type: "network", Path: "/var/run/netns/regular"}}},
+	}
+	if err := drv.RunPodSandbox(ctx, nriRegular); err != nil {
+		t.Fatalf("RunPodSandbox(regular pod): %v", err)
+	}
+	nriStatic := &nriapi.PodSandbox{
+		Id:          "sb-static",
+		Uid:         "pod-uid-static",
+		Name:        "kube-apiserver-control-plane",
+		Namespace:   "kube-system",
+		Annotations: map[string]string{staticPodConfigSourceAnnotation: "file"},
+	}
+	if err := drv.RunPodSandbox(ctx, nriStatic); err != nil {
+		t.Fatalf("RunPodSandbox(static pod): %v", err)
+	}
+}
+
+func TestValidateContainerSecurityContextRequiresDroppingNetRaw(t *testing.T) {
+	tests := []struct {
+		name    string
+		sc      *corev1.SecurityContext
+		wantErr string
+	}{
+		{
+			name:    "nil securityContext rejected (retains default CAP_NET_RAW)",
+			sc:      nil,
+			wantErr: "must drop CAP_NET_RAW",
+		},
+		{
+			name:    "empty securityContext rejected",
+			sc:      &corev1.SecurityContext{},
+			wantErr: "must drop CAP_NET_RAW",
+		},
+		{
+			name: "dropping unrelated cap without NET_RAW rejected",
+			sc: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"MKNOD"}},
+			},
+			wantErr: "must drop CAP_NET_RAW",
+		},
+		{
+			name: "dropping ALL but re-adding NET_RAW rejected",
+			sc: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+					Add:  []corev1.Capability{"NET_RAW"},
+				},
+			},
+			wantErr: "forbidden capability",
+		},
+		{
+			name: "privileged rejected even when dropping ALL",
+			sc: &corev1.SecurityContext{
+				Privileged:   new(true),
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			},
+			wantErr: "privileged mode",
+		},
+		{
+			name: "dropping ALL allowed",
+			sc: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			},
+		},
+		{
+			name: "dropping NET_RAW allowed",
+			sc: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"NET_RAW"}},
+			},
+		},
+		{
+			name: "dropping CAP_NET_RAW allowed",
+			sc: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"cap_net_raw"}},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateContainerSecurityContext("agent", tc.sc)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}

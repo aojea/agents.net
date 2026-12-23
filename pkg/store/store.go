@@ -73,21 +73,28 @@ type Backend interface {
 	Close() error
 }
 
+type claimNameKey struct {
+	namespace string
+	name      string
+}
+
 // PodConfigStore is a concurrency-safe cache of active sandbox Pod plumbing state
 // backed by an optional persistent checkpoint Backend.
 type PodConfigStore struct {
-	mu      sync.RWMutex
-	byPod   map[types.UID]PodConfig
-	byClaim map[types.UID]types.UID
-	backend Backend
+	mu          sync.RWMutex
+	byPod       map[types.UID]PodConfig
+	byClaim     map[types.UID]types.UID
+	byClaimName map[claimNameKey]types.UID
+	backend     Backend
 }
 
 // New creates a PodConfigStore and hydrates any checkpointed records from backend.
 func New(backend Backend) (*PodConfigStore, error) {
 	s := &PodConfigStore{
-		byPod:   make(map[types.UID]PodConfig),
-		byClaim: make(map[types.UID]types.UID),
-		backend: backend,
+		byPod:       make(map[types.UID]PodConfig),
+		byClaim:     make(map[types.UID]types.UID),
+		byClaimName: make(map[claimNameKey]types.UID),
+		backend:     backend,
 	}
 	if backend != nil {
 		raws, err := backend.LoadAll()
@@ -105,6 +112,9 @@ func New(backend Backend) (*PodConfigStore, error) {
 			s.byPod[cfg.PodUID] = cfg
 			if cfg.ClaimUID != "" {
 				s.byClaim[cfg.ClaimUID] = cfg.PodUID
+			}
+			if cfg.ClaimName != "" {
+				s.byClaimName[claimNameKey{namespace: cfg.ClaimNamespace, name: cfg.ClaimName}] = cfg.PodUID
 			}
 		}
 	}
@@ -132,14 +142,22 @@ func (s *PodConfigStore) Upsert(cfg PodConfig) error {
 			return fmt.Errorf("checkpoint pod config %s: %w", cloned.PodUID, err)
 		}
 	}
-	if prev, ok := s.byPod[cloned.PodUID]; ok && prev.ClaimUID != "" && prev.ClaimUID != cloned.ClaimUID {
-		if s.byClaim[prev.ClaimUID] == cloned.PodUID {
+	if prev, ok := s.byPod[cloned.PodUID]; ok {
+		if prev.ClaimUID != "" && prev.ClaimUID != cloned.ClaimUID && s.byClaim[prev.ClaimUID] == cloned.PodUID {
 			delete(s.byClaim, prev.ClaimUID)
+		}
+		prevKey := claimNameKey{namespace: prev.ClaimNamespace, name: prev.ClaimName}
+		newKey := claimNameKey{namespace: cloned.ClaimNamespace, name: cloned.ClaimName}
+		if prev.ClaimName != "" && prevKey != newKey && s.byClaimName[prevKey] == cloned.PodUID {
+			delete(s.byClaimName, prevKey)
 		}
 	}
 	s.byPod[cloned.PodUID] = cloned
 	if cloned.ClaimUID != "" {
 		s.byClaim[cloned.ClaimUID] = cloned.PodUID
+	}
+	if cloned.ClaimName != "" {
+		s.byClaimName[claimNameKey{namespace: cloned.ClaimNamespace, name: cloned.ClaimName}] = cloned.PodUID
 	}
 	return nil
 }
@@ -160,6 +178,24 @@ func (s *PodConfigStore) GetByClaimUID(claimUID types.UID) (PodConfig, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	podUID, ok := s.byClaim[claimUID]
+	if !ok {
+		return PodConfig{}, false
+	}
+	cfg, ok := s.byPod[podUID]
+	if !ok {
+		return PodConfig{}, false
+	}
+	return clonePodConfig(cfg), true
+}
+
+// GetByClaimName looks up a PodConfig using its DRA ResourceClaim namespace and name.
+func (s *PodConfigStore) GetByClaimName(namespace, name string) (PodConfig, bool) {
+	if name == "" {
+		return PodConfig{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	podUID, ok := s.byClaimName[claimNameKey{namespace: namespace, name: name}]
 	if !ok {
 		return PodConfig{}, false
 	}
@@ -317,8 +353,16 @@ func (s *PodConfigStore) Delete(podUID types.UID) error {
 	}
 	cfg, existed := s.byPod[podUID]
 	delete(s.byPod, podUID)
-	if existed && cfg.ClaimUID != "" && s.byClaim[cfg.ClaimUID] == podUID {
-		delete(s.byClaim, cfg.ClaimUID)
+	if existed {
+		if cfg.ClaimUID != "" && s.byClaim[cfg.ClaimUID] == podUID {
+			delete(s.byClaim, cfg.ClaimUID)
+		}
+		if cfg.ClaimName != "" {
+			key := claimNameKey{namespace: cfg.ClaimNamespace, name: cfg.ClaimName}
+			if s.byClaimName[key] == podUID {
+				delete(s.byClaimName, key)
+			}
+		}
 	}
 	return nil
 }

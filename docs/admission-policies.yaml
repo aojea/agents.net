@@ -1,0 +1,180 @@
+# Copyright 2026 The Kubernetes Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Optional ValidatingAdmissionPolicy templates for defense-in-depth alongside
+# kube-net-driver's node-side DRA/NRI enforcement.
+#
+# Customize the DeviceClass name ("dra.agents.net-team-a"), allowed namespace
+# ("team-a"), and namespace selector label ("agents.net/sandbox: true") before
+# applying.
+---
+# 1. Restrict which namespaces can reference a tenant-scoped DeviceClass in
+#    ResourceClaims (covering both exactly and firstAvailable requests).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-agents-net-deviceclass-claims
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["resourceclaims"]
+  variables:
+    - name: usesScopedClass
+      expression: >-
+        has(object.spec.devices) && has(object.spec.devices.requests) &&
+        object.spec.devices.requests.exists(r,
+          (has(r.exactly) && r.exactly.deviceClassName == 'dra.agents.net-team-a') ||
+          (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName == 'dra.agents.net-team-a'))
+        )
+  validations:
+    - expression: "!variables.usesScopedClass || request.namespace == 'team-a'"
+      messageExpression: "'DeviceClass dra.agents.net-team-a is restricted to namespace team-a (got ' + request.namespace + ')'"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-agents-net-deviceclass-claims
+spec:
+  policyName: restrict-agents-net-deviceclass-claims
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - team-a
+---
+# 2. Restrict which namespaces can reference a tenant-scoped DeviceClass in
+#    ResourceClaimTemplates.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-agents-net-deviceclass-claim-templates
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["resourceclaimtemplates"]
+  variables:
+    - name: usesScopedClass
+      expression: >-
+        has(object.spec.spec) && has(object.spec.spec.devices) && has(object.spec.spec.devices.requests) &&
+        object.spec.spec.devices.requests.exists(r,
+          (has(r.exactly) && r.exactly.deviceClassName == 'dra.agents.net-team-a') ||
+          (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName == 'dra.agents.net-team-a'))
+        )
+  validations:
+    - expression: "!variables.usesScopedClass || request.namespace == 'team-a'"
+      messageExpression: "'DeviceClass dra.agents.net-team-a is restricted to namespace team-a (got ' + request.namespace + ')'"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-agents-net-deviceclass-claim-templates
+spec:
+  policyName: restrict-agents-net-deviceclass-claim-templates
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - team-a
+---
+# 3. Harden Pods in dedicated sandbox namespaces (labeled agents.net/sandbox=true):
+#    - Reject hostNetwork: true
+#    - Reject direct resourceClaimName references so Pods use ResourceClaimTemplate
+#      (one Pod-owned ResourceClaim per Pod)
+#    - Reject privileged containers
+#    - Require every container (including init and ephemeral containers) to drop
+#      ALL or NET_RAW and forbid adding NET_ADMIN, NET_RAW, or ALL
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: harden-agents-net-sandbox-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: allContainers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : []) +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+  validations:
+    - expression: "!has(object.spec.hostNetwork) || object.spec.hostNetwork == false"
+      message: "hostNetwork is forbidden for agents.net sandbox Pods"
+      reason: Forbidden
+    - expression: >-
+        !has(object.spec.resourceClaims) ||
+        object.spec.resourceClaims.all(rc, !has(rc.resourceClaimName) || rc.resourceClaimName == '')
+      message: "sandbox Pods must use resourceClaimTemplateName (one ResourceClaim per Pod), not shared resourceClaimName"
+      reason: Forbidden
+    - expression: >-
+        variables.allContainers.all(c,
+          !has(c.securityContext) ||
+          !has(c.securityContext.privileged) ||
+          c.securityContext.privileged == false
+        )
+      message: "privileged containers are forbidden for agents.net sandbox Pods"
+      reason: Forbidden
+    - expression: >-
+        variables.allContainers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.capabilities) &&
+          has(c.securityContext.capabilities.drop) &&
+          c.securityContext.capabilities.drop.exists(cap, cap in ['ALL', 'all', 'NET_RAW', 'CAP_NET_RAW'])
+        )
+      message: "every container in an agents.net sandbox Pod must drop ALL or NET_RAW capabilities"
+      reason: Forbidden
+    - expression: >-
+        variables.allContainers.all(c,
+          !has(c.securityContext) ||
+          !has(c.securityContext.capabilities) ||
+          !has(c.securityContext.capabilities.add) ||
+          c.securityContext.capabilities.add.all(cap, !(cap in ['ALL', 'all', 'NET_ADMIN', 'CAP_NET_ADMIN', 'NET_RAW', 'CAP_NET_RAW']))
+        )
+      message: "containers in an agents.net sandbox Pod cannot add ALL, NET_ADMIN, or NET_RAW capabilities"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: harden-agents-net-sandbox-pods
+spec:
+  policyName: harden-agents-net-sandbox-pods
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        agents.net/sandbox: "true"
