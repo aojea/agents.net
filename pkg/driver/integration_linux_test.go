@@ -25,6 +25,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -48,6 +49,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -1922,4 +1924,299 @@ func testIntegrationHostTunCrossNetNS(t *testing.T) {
 	if !hasPolicyRule(rules, wantSrc, hostTunReturnTable, hostTunReturnRulePriority) {
 		t.Fatalf("missing source-IP return-path rule for 10.244.0.42/32 -> table %d: %+v", hostTunReturnTable, rules)
 	}
+}
+
+func TestIntegrationTCBlockBlocksAFPacketQdiscBypassAndNonVeth(t *testing.T) {
+	testutils.Run(t, testIntegrationTCBlockBlocksAFPacketQdiscBypassAndNonVeth, syscall.CLONE_NEWNET, syscall.CLONE_NEWNS)
+}
+
+func testIntegrationTCBlockBlocksAFPacketQdiscBypassAndNonVeth(t *testing.T) {
+	podNSPath, podNS := createNamedPodNetNS(t, "afpktbypass")
+
+	hostHandle, err := netlink.NewHandle()
+	if err != nil {
+		t.Fatalf("host netlink handle: %v", err)
+	}
+	defer hostHandle.Close()
+	podHandle, err := netlink.NewHandleAt(podNS)
+	if err != nil {
+		t.Fatalf("pod netlink handle: %v", err)
+	}
+	defer podHandle.Close()
+
+	veth := &netlink.Veth{
+		LinkAttrs: netlink.LinkAttrs{Name: "hostbp0"},
+		PeerName:  "eth0",
+	}
+	if err := hostHandle.LinkAdd(veth); err != nil {
+		t.Fatalf("add veth: %v", err)
+	}
+	podPeer, err := hostHandle.LinkByName("eth0")
+	if err != nil {
+		t.Fatalf("lookup eth0: %v", err)
+	}
+	if err := hostHandle.LinkSetNsFd(podPeer, int(podNS)); err != nil {
+		t.Fatalf("move eth0 to pod netns: %v", err)
+	}
+
+	setupLink := func(h *netlink.Handle, name, cidr string) netlink.Link {
+		link, err := h.LinkByName(name)
+		if err != nil {
+			t.Fatalf("lookup %s: %v", name, err)
+		}
+		addr, err := netlink.ParseAddr(cidr)
+		if err != nil {
+			t.Fatalf("parse %s: %v", cidr, err)
+		}
+		addr.Flags = syscall.IFA_F_NODAD
+		if err := h.AddrAdd(link, addr); err != nil {
+			t.Fatalf("addr add %s: %v", name, err)
+		}
+		if err := h.LinkSetUp(link); err != nil {
+			t.Fatalf("link up %s: %v", name, err)
+		}
+		link, err = h.LinkByName(name)
+		if err != nil {
+			t.Fatalf("re-lookup %s: %v", name, err)
+		}
+		return link
+	}
+
+	hostLink := setupLink(hostHandle, "hostbp0", "192.0.2.1/30")
+	podLink := setupLink(podHandle, "eth0", "192.0.2.2/30")
+
+	// Start a UDP echo server on hostbp0 and count received packets.
+	hostUDP, err := net.ListenPacket("udp4", "192.0.2.1:0")
+	if err != nil {
+		t.Fatalf("host UDP listen: %v", err)
+	}
+	defer func() { _ = hostUDP.Close() }()
+	hostPort := uint16(hostUDP.LocalAddr().(*net.UDPAddr).Port)
+
+	var hostReceived atomic.Int32
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := hostUDP.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			hostReceived.Add(1)
+			_, _ = hostUDP.WriteTo(append([]byte("echo:"), buf[:n]...), addr)
+		}
+	}()
+
+	const podSport uint16 = 40123
+	frame := buildRawEthernetIPv4UDPFrame(
+		podLink.Attrs().HardwareAddr,
+		hostLink.Attrs().HardwareAddr,
+		net.IPv4(192, 0, 2, 2).To4(),
+		net.IPv4(192, 0, 2, 1).To4(),
+		podSport,
+		hostPort,
+		[]byte("bypass-hello"),
+	)
+
+	sendAndRecvAFPacketBypass := func(waitForReply time.Duration) (bool, error) {
+		var gotReply bool
+		err := socketat.DoAtNonHostNSPath(podNSPath, func() error {
+			proto := htons16(unix.ETH_P_ALL)
+			fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW, int(proto))
+			if err != nil {
+				return fmt.Errorf("socket AF_PACKET: %w", err)
+			}
+			defer func() { _ = unix.Close(fd) }()
+
+			sa := &unix.SockaddrLinklayer{
+				Protocol: proto,
+				Ifindex:  podLink.Attrs().Index,
+			}
+			if err := unix.Bind(fd, sa); err != nil {
+				return fmt.Errorf("bind AF_PACKET: %w", err)
+			}
+			if err := unix.SetsockoptInt(fd, unix.SOL_PACKET, unix.PACKET_QDISC_BYPASS, 1); err != nil {
+				return fmt.Errorf("setsockopt PACKET_QDISC_BYPASS: %w", err)
+			}
+			if err := unix.Sendto(fd, frame, 0, sa); err != nil {
+				return fmt.Errorf("sendto AF_PACKET bypass: %w", err)
+			}
+
+			tv := unix.NsecToTimeval(waitForReply.Nanoseconds())
+			_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
+			deadline := time.Now().Add(waitForReply)
+			buf := make([]byte, 2048)
+			for time.Now().Before(deadline) {
+				n, _, rerr := unix.Recvfrom(fd, buf, 0)
+				if rerr != nil {
+					if rerr == unix.EAGAIN || rerr == unix.EWOULDBLOCK || rerr == unix.EINTR {
+						continue
+					}
+					return nil
+				}
+				// Ethernet(14) + IPv4(20) + UDP(8) = 42 bytes minimum.
+				if n >= 42 &&
+					binary.BigEndian.Uint16(buf[12:14]) == unix.ETH_P_IP &&
+					buf[23] == unix.IPPROTO_UDP &&
+					binary.BigEndian.Uint16(buf[34:36]) == hostPort &&
+					binary.BigEndian.Uint16(buf[36:38]) == podSport {
+					gotReply = true
+					return nil
+				}
+			}
+			return nil
+		})
+		return gotReply, err
+	}
+
+	// 1. Pre-block baseline: prove AF_PACKET + PACKET_QDISC_BYPASS reaches host and gets reply.
+	gotReply, err := sendAndRecvAFPacketBypass(time.Second)
+	if err != nil {
+		t.Fatalf("pre-block AF_PACKET bypass: %v", err)
+	}
+	if !gotReply || hostReceived.Load() == 0 {
+		t.Fatalf("pre-block AF_PACKET bypass failed: gotReply=%v hostReceived=%d", gotReply, hostReceived.Load())
+	}
+
+	// 2. Block non-loopback NICs (Pod-side + host veth peer).
+	netnsMgr := NewLinuxNetNSManager()
+	if err := netnsMgr.BlockNonLoopbackNICs(podNSPath, false); err != nil {
+		t.Fatalf("BlockNonLoopbackNICs: %v", err)
+	}
+	blocked, err := netnsMgr.VerifyNonLoopbackNICsBlocked(podNSPath, false)
+	if err != nil || !blocked {
+		t.Fatalf("VerifyNonLoopbackNICsBlocked = (%v, %v), want (true, nil)", blocked, err)
+	}
+
+	// 3. Post-block: AF_PACKET + PACKET_QDISC_BYPASS MUST NOT reach host or receive replies.
+	hostReceived.Store(0)
+	for range 3 {
+		gotReply, err = sendAndRecvAFPacketBypass(150 * time.Millisecond)
+		if err != nil {
+			t.Fatalf("post-block AF_PACKET bypass call error: %v", err)
+		}
+		if gotReply {
+			t.Fatal("AF_PACKET + PACKET_QDISC_BYPASS unexpectedly received reply after BlockNonLoopbackNICs")
+		}
+	}
+	if got := hostReceived.Load(); got != 0 {
+		t.Fatalf("host UDP server unexpectedly received %d packets from AF_PACKET + PACKET_QDISC_BYPASS", got)
+	}
+
+	// 4. Host-to-Pod UDP MUST be dropped on the host veth peer before entering Pod netns
+	// so even an AF_PACKET sniffer inside the Pod netns sees nothing.
+	var podSniffed atomic.Bool
+	sniffDone := make(chan struct{})
+	go func() {
+		defer close(sniffDone)
+		_ = socketat.DoAtNonHostNSPath(podNSPath, func() error {
+			proto := htons16(unix.ETH_P_ALL)
+			fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW, int(proto))
+			if err != nil {
+				return err
+			}
+			defer func() { _ = unix.Close(fd) }()
+			if err := unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: proto, Ifindex: podLink.Attrs().Index}); err != nil {
+				return err
+			}
+			tv := unix.NsecToTimeval((300 * time.Millisecond).Nanoseconds())
+			_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
+			buf := make([]byte, 2048)
+			deadline := time.Now().Add(300 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				n, _, rerr := unix.Recvfrom(fd, buf, 0)
+				if rerr != nil {
+					continue
+				}
+				if n >= 42 && binary.BigEndian.Uint16(buf[12:14]) == unix.ETH_P_IP &&
+					buf[23] == unix.IPPROTO_UDP && binary.BigEndian.Uint16(buf[36:38]) == podSport {
+					podSniffed.Store(true)
+					return nil
+				}
+			}
+			return nil
+		})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	hostSender, err := net.Dial("udp4", fmt.Sprintf("192.0.2.2:%d", podSport))
+	if err != nil {
+		t.Fatalf("host UDP dial: %v", err)
+	}
+	for range 3 {
+		_, _ = hostSender.Write([]byte("host-inbound"))
+	}
+	_ = hostSender.Close()
+	<-sniffDone
+	if podSniffed.Load() {
+		t.Fatal("Pod AF_PACKET socket sniffed host-to-Pod UDP frame despite host veth peer tc block")
+	}
+
+	// 5. Non-veth interface (dummy0) has no host veth peer, so BlockNonLoopbackNICs MUST
+	// bring it administratively DOWN and VerifyNonLoopbackNICsBlocked MUST detect if it is UP.
+	dummy := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "dummy0"}}
+	if err := podHandle.LinkAdd(dummy); err != nil {
+		t.Fatalf("add dummy0: %v", err)
+	}
+	dummyLink, err := podHandle.LinkByName("dummy0")
+	if err != nil {
+		t.Fatalf("lookup dummy0: %v", err)
+	}
+	if err := podHandle.LinkSetUp(dummyLink); err != nil {
+		t.Fatalf("set dummy0 up: %v", err)
+	}
+	if blocked, err := netnsMgr.VerifyNonLoopbackNICsBlocked(podNSPath, false); err != nil || blocked {
+		t.Fatalf("VerifyNonLoopbackNICsBlocked with UP dummy0 = (%v, %v), want (false, nil)", blocked, err)
+	}
+	if err := netnsMgr.BlockNonLoopbackNICs(podNSPath, false); err != nil {
+		t.Fatalf("BlockNonLoopbackNICs with dummy0: %v", err)
+	}
+	dummyLink, err = podHandle.LinkByName("dummy0")
+	if err != nil {
+		t.Fatalf("re-lookup dummy0: %v", err)
+	}
+	if dummyLink.Attrs().Flags&net.FlagUp != 0 {
+		t.Fatalf("expected non-veth dummy0 to be brought administratively DOWN, flags=%v", dummyLink.Attrs().Flags)
+	}
+	if blocked, err := netnsMgr.VerifyNonLoopbackNICsBlocked(podNSPath, false); err != nil || !blocked {
+		t.Fatalf("VerifyNonLoopbackNICsBlocked after blocking dummy0 = (%v, %v), want (true, nil)", blocked, err)
+	}
+}
+
+func htons16(v uint16) uint16 {
+	return (v<<8)&0xff00 | (v >> 8)
+}
+
+func buildRawEthernetIPv4UDPFrame(srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP, sport, dport uint16, payload []byte) []byte {
+	udpLen := 8 + len(payload)
+	ipLen := 20 + udpLen
+	frame := make([]byte, 14+ipLen)
+
+	copy(frame[0:6], dstMAC)
+	copy(frame[6:12], srcMAC)
+	binary.BigEndian.PutUint16(frame[12:14], unix.ETH_P_IP)
+
+	ip := frame[14 : 14+20]
+	ip[0] = 0x45
+	binary.BigEndian.PutUint16(ip[2:4], uint16(ipLen))
+	binary.BigEndian.PutUint16(ip[4:6], 1)
+	ip[8] = 64
+	ip[9] = unix.IPPROTO_UDP
+	copy(ip[12:16], srcIP.To4())
+	copy(ip[16:20], dstIP.To4())
+
+	var sum uint32
+	for i := 0; i < 20; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(ip[i : i+2]))
+	}
+	for sum>>16 != 0 {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	binary.BigEndian.PutUint16(ip[10:12], ^uint16(sum))
+
+	udp := frame[34 : 34+udpLen]
+	binary.BigEndian.PutUint16(udp[0:2], sport)
+	binary.BigEndian.PutUint16(udp[2:4], dport)
+	binary.BigEndian.PutUint16(udp[4:6], uint16(udpLen))
+	copy(udp[8:], payload)
+
+	return frame
 }
