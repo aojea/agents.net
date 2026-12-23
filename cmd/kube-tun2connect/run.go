@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -139,11 +140,13 @@ func runLauncher(args []string) {
 		log.Fatalf("link endpoint: %v", err)
 	}
 	var (
-		dialer     tun2connect.Dialer
-		dnsHandler tun2connect.DNSHandler = dns
+		dialer      tun2connect.Dialer
+		dnsHandler  tun2connect.DNSHandler = dns
+		closeClient func() error
 	)
 	if *h2 {
 		c := &tun2connect.BoundaryClientH2{DialBoundary: dial}
+		closeClient = c.Close
 		defer func() { _ = c.Close() }()
 		dialer = c
 		if *doh {
@@ -168,17 +171,21 @@ func runLauncher(args []string) {
 	}
 	defer eng.Close()
 
+	ingressCtx, cancelIngress := context.WithCancel(context.Background())
 	var ingressWG sync.WaitGroup
 	if ingressListener != nil {
 		defer func() {
+			cancelIngress()
 			_ = ingressListener.Close()
 			ingressWG.Wait()
 		}()
 		ingressWG.Add(1)
 		go func() {
 			defer ingressWG.Done()
-			serveIngress(ingressListener, pinned, *joinTarget == ingressTargetTUN)
+			serveIngress(ingressCtx, ingressListener, pinned, *joinTarget == ingressTargetTUN)
 		}()
+	} else {
+		defer cancelIngress()
 	}
 
 	if len(argv) == 0 {
@@ -190,11 +197,15 @@ func runLauncher(args []string) {
 	}
 	log.Printf("launcher up: device=%s boundary=%s agent=%q", *device, boundary, argv)
 	code := runChild(argv)
+	cancelIngress()
 	if ingressListener != nil {
 		_ = ingressListener.Close()
 		ingressWG.Wait()
 	}
 	eng.Close()
+	if closeClient != nil {
+		_ = closeClient()
+	}
 	os.Exit(code)
 }
 
@@ -481,14 +492,29 @@ func verifyIngressPeer(conn net.Conn) error {
 // sandbox exposing any port. Only the pinned ports are reachable: the
 // request names one, it does not choose another. With viaTUN the stream
 // is joined on the device's own address instead of loopback.
-func serveIngress(ln net.Listener, pinned *portSet, viaTUN bool) {
+func serveIngress(ctx context.Context, ln net.Listener, pinned *portSet, viaTUN bool) {
 	sem := make(chan struct{}, maxIngressConns)
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	var (
+		mu     sync.Mutex
+		active = make(map[net.Conn]struct{})
+		wg     sync.WaitGroup
+	)
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = ln.Close()
+		mu.Lock()
+		for c := range active {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	})
+	defer func() {
+		stopWatch()
+		wg.Wait()
+	}()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed) {
 				return
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -505,10 +531,25 @@ func serveIngress(ln net.Listener, pinned *portSet, viaTUN bool) {
 			_ = conn.Close()
 			continue
 		}
+		mu.Lock()
+		if ctx.Err() != nil {
+			mu.Unlock()
+			<-sem
+			_ = conn.Close()
+			return
+		}
+		active[conn] = struct{}{}
+		mu.Unlock()
+
 		wg.Add(1)
 		go func(conn net.Conn) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() {
+				mu.Lock()
+				delete(active, conn)
+				mu.Unlock()
+				<-sem
+			}()
 			defer conn.Close()
 			conn.SetDeadline(time.Now().Add(5 * time.Second))
 			br := bufio.NewReader(io.LimitReader(conn, maxIngressHead))
