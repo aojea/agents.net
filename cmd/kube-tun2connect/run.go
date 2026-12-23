@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -137,11 +140,14 @@ func runLauncher(args []string) {
 		log.Fatalf("link endpoint: %v", err)
 	}
 	var (
-		dialer     tun2connect.Dialer
-		dnsHandler tun2connect.DNSHandler = dns
+		dialer      tun2connect.Dialer
+		dnsHandler  tun2connect.DNSHandler = dns
+		closeClient func() error
 	)
 	if *h2 {
 		c := &tun2connect.BoundaryClientH2{DialBoundary: dial}
+		closeClient = c.Close
+		defer func() { _ = c.Close() }()
 		dialer = c
 		if *doh {
 			dnsHandler = tun2connect.NewDoHVirtualDNS(dns, c.QueryDoH)
@@ -165,8 +171,21 @@ func runLauncher(args []string) {
 	}
 	defer eng.Close()
 
+	ingressCtx, cancelIngress := context.WithCancel(context.Background())
+	var ingressWG sync.WaitGroup
 	if ingressListener != nil {
-		go serveIngress(ingressListener, pinned, *joinTarget == ingressTargetTUN)
+		defer func() {
+			cancelIngress()
+			_ = ingressListener.Close()
+			ingressWG.Wait()
+		}()
+		ingressWG.Add(1)
+		go func() {
+			defer ingressWG.Done()
+			serveIngress(ingressCtx, ingressListener, pinned, *joinTarget == ingressTargetTUN)
+		}()
+	} else {
+		defer cancelIngress()
 	}
 
 	if len(argv) == 0 {
@@ -177,7 +196,17 @@ func runLauncher(args []string) {
 		return
 	}
 	log.Printf("launcher up: device=%s boundary=%s agent=%q", *device, boundary, argv)
-	os.Exit(runChild(argv))
+	code := runChild(argv)
+	cancelIngress()
+	if ingressListener != nil {
+		_ = ingressListener.Close()
+		ingressWG.Wait()
+	}
+	eng.Close()
+	if closeClient != nil {
+		_ = closeClient()
+	}
+	os.Exit(code)
 }
 
 func parseRunArgs(args []string) (boundary string, command []string, ok bool) {
@@ -191,21 +220,28 @@ func parseRunArgs(args []string) (boundary string, command []string, ok bool) {
 	return boundary, command, true
 }
 
-// dropNetAdmin removes CAP_NET_ADMIN, which only TUN setup needed, from
-// every launcher thread and from the bounding set the agent inherits, so
-// neither a compromised launcher nor the agent can reconfigure networking.
-// Capability sets are per thread; the child is cloned from whichever thread
-// runs the goroutine, so all threads must agree (needs a cgo-free build).
+// dropNetAdmin removes CAP_NET_ADMIN and CAP_SETPCAP, which only TUN setup and
+// bounding-set drops needed, from every launcher thread, the bounding set, and
+// ambient capabilities, and marks the process non-dumpable so neither a
+// compromised launcher nor the agent can reconfigure networking or inspect memory.
 func dropNetAdmin() error {
+	// Drop CAP_NET_ADMIN from the bounding set first (requires CAP_SETPCAP),
+	// then drop CAP_SETPCAP itself from the bounding set.
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_CAPBSET_DROP, unix.CAP_NET_ADMIN, 0, 0, 0, 0); errno != 0 {
-		return fmt.Errorf("bounding set: %w (needs CAP_SETPCAP and CGO_ENABLED=0)", errno)
+		return fmt.Errorf("bounding set CAP_NET_ADMIN: %w (needs CAP_SETPCAP and CGO_ENABLED=0)", errno)
+	}
+	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_CAPBSET_DROP, unix.CAP_SETPCAP, 0, 0, 0, 0); errno != 0 {
+		return fmt.Errorf("bounding set CAP_SETPCAP: %w", errno)
+	}
+	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0, 0); errno != 0 && errno != unix.EINVAL {
+		return fmt.Errorf("clear ambient caps: %w", errno)
 	}
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var data [2]unix.CapUserData
 	if err := unix.Capget(&header, &data[0]); err != nil {
 		return fmt.Errorf("capget: %w", err)
 	}
-	const mask = ^uint32(1 << unix.CAP_NET_ADMIN)
+	const mask = ^uint32((1 << unix.CAP_NET_ADMIN) | (1 << unix.CAP_SETPCAP))
 	data[0].Effective &= mask
 	data[0].Permitted &= mask
 	data[0].Inheritable &= mask
@@ -214,6 +250,12 @@ func dropNetAdmin() error {
 	}
 	if kept, err := unix.PrctlRetInt(unix.PR_CAPBSET_READ, unix.CAP_NET_ADMIN, 0, 0, 0); err != nil || kept != 0 {
 		return fmt.Errorf("CAP_NET_ADMIN still in bounding set (%d, %v)", kept, err)
+	}
+	if kept, err := unix.PrctlRetInt(unix.PR_CAPBSET_READ, unix.CAP_SETPCAP, 0, 0, 0); err != nil || kept != 0 {
+		return fmt.Errorf("CAP_SETPCAP still in bounding set (%d, %v)", kept, err)
+	}
+	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_DUMPABLE, 0, 0, 0, 0, 0); errno != 0 {
+		return fmt.Errorf("set non-dumpable: %w", errno)
 	}
 	return nil
 }
@@ -323,14 +365,15 @@ func listenIngress(spec string) (net.Listener, error) {
 		return vsock.ListenContextID(unix.VMADDR_CID_ANY, uint32(port), nil)
 	}
 	path := strings.TrimPrefix(spec, "unix://")
-	os.Remove(path)
+	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		return nil, err
 	}
-	// The host-side gateway may run unprivileged; the socket file is
-	// created by container root.
-	os.Chmod(path, 0o666)
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("chmod ingress socket %q: %w", path, err)
+	}
 	return ln, nil
 }
 
@@ -408,23 +451,105 @@ func joinAddress(target string, viaTUN bool) string {
 	return net.JoinHostPort(guestAddr4, port)
 }
 
+const (
+	maxIngressConns    = 256
+	ingressIdleTimeout = 5 * time.Minute
+)
+
+func verifyIngressPeer(conn net.Conn) error {
+	if ra, ok := conn.RemoteAddr().(*vsock.Addr); ok {
+		if ra.ContextID != vsock.Host {
+			return fmt.Errorf("rejecting vsock ingress from non-host CID %d", ra.ContextID)
+		}
+		return nil
+	}
+	if uc, ok := conn.(*net.UnixConn); ok {
+		raw, err := uc.SyscallConn()
+		if err != nil {
+			return fmt.Errorf("unix ingress SyscallConn: %w", err)
+		}
+		var ucred *unix.Ucred
+		var credErr error
+		if ctrlErr := raw.Control(func(fd uintptr) {
+			ucred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		}); ctrlErr != nil {
+			return ctrlErr
+		}
+		if credErr != nil {
+			return credErr
+		}
+		selfUID := uint32(os.Geteuid())
+		if ucred.Uid != 0 && ucred.Uid != selfUID {
+			return fmt.Errorf("rejecting unix ingress from unexpected peer uid %d (want 0 or %d)", ucred.Uid, selfUID)
+		}
+	}
+	return nil
+}
+
 // serveIngress answers HTTP CONNECT on the reverse channel
 // (SPEC.md) and joins each accepted stream to the
 // agent's listener, so the host can deliver inbound requests without the
 // sandbox exposing any port. Only the pinned ports are reachable: the
 // request names one, it does not choose another. With viaTUN the stream
 // is joined on the device's own address instead of loopback.
-func serveIngress(ln net.Listener, pinned *portSet, viaTUN bool) {
+func serveIngress(ctx context.Context, ln net.Listener, pinned *portSet, viaTUN bool) {
+	sem := make(chan struct{}, maxIngressConns)
+	var (
+		mu     sync.Mutex
+		active = make(map[net.Conn]struct{})
+		wg     sync.WaitGroup
+	)
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = ln.Close()
+		mu.Lock()
+		for c := range active {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	})
+	defer func() {
+		stopWatch()
+		wg.Wait()
+	}()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed) {
 				return
 			}
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
+		if err := verifyIngressPeer(conn); err != nil {
+			log.Printf("ingress rejected unauthorized peer: %v", err)
+			_ = conn.Close()
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			_ = conn.Close()
+			continue
+		}
+		mu.Lock()
+		if ctx.Err() != nil {
+			mu.Unlock()
+			<-sem
+			_ = conn.Close()
+			return
+		}
+		active[conn] = struct{}{}
+		mu.Unlock()
+
+		wg.Add(1)
 		go func(conn net.Conn) {
+			defer wg.Done()
+			defer func() {
+				mu.Lock()
+				delete(active, conn)
+				mu.Unlock()
+				<-sem
+			}()
 			defer conn.Close()
 			conn.SetDeadline(time.Now().Add(5 * time.Second))
 			br := bufio.NewReader(io.LimitReader(conn, maxIngressHead))
@@ -442,18 +567,70 @@ func serveIngress(ln net.Listener, pinned *portSet, viaTUN bool) {
 			}
 			defer upstream.Close()
 			conn.SetDeadline(time.Time{})
-			io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n")
-			// Bytes the gateway sent after the head are tunnel data; the
-			// limited reader no longer applies once the head is consumed.
-			go func() {
-				io.Copy(upstream, io.MultiReader(bufferedBytes(br), conn))
-				if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
-					cw.CloseWrite()
-				}
-			}()
-			io.Copy(conn, upstream)
+			if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
+				return
+			}
+			relayIngressBidirectional(io.MultiReader(bufferedBytes(br), conn), conn, upstream, ingressIdleTimeout)
 		}(conn)
 	}
+}
+
+type ingressActivityReader struct {
+	io.Reader
+	touch func()
+}
+
+func (r ingressActivityReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.touch()
+	}
+	return n, err
+}
+
+func relayIngressBidirectional(clientR io.Reader, clientConn, upstream net.Conn, idle time.Duration) {
+	var lastActivity atomic.Int64
+	startTime := time.Now()
+	touch := func() { lastActivity.Store(int64(time.Since(startTime))) }
+
+	stopIdle := make(chan struct{})
+	if idle > 0 {
+		go func() {
+			timer := time.NewTimer(idle)
+			defer timer.Stop()
+			for {
+				select {
+				case <-stopIdle:
+					return
+				case <-timer.C:
+					elapsed := time.Since(startTime) - time.Duration(lastActivity.Load())
+					if elapsed >= idle {
+						_ = clientConn.Close()
+						_ = upstream.Close()
+						return
+					}
+					timer.Reset(idle - elapsed)
+				}
+			}
+		}()
+	}
+	defer close(stopIdle)
+
+	var copyWG sync.WaitGroup
+	copyWG.Add(1)
+	go func() {
+		defer copyWG.Done()
+		_, _ = io.Copy(upstream, ingressActivityReader{Reader: clientR, touch: touch})
+		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = upstream.Close()
+		}
+	}()
+	_, _ = io.Copy(clientConn, ingressActivityReader{Reader: upstream, touch: touch})
+	_ = clientConn.Close()
+	_ = upstream.Close()
+	copyWG.Wait()
 }
 
 // maxIngressHead bounds the request head read from the gateway.

@@ -52,10 +52,15 @@ const (
 	defaultIdleTimeout = 5 * time.Minute
 	maxHeadBytes       = 8 * 1024
 	maxIngressConns    = 4096
+	maxConnsPerPod     = 256
 )
 
 // DialNetNSFunc dials a literal IP:port inside a Linux network namespace.
 type DialNetNSFunc func(netnsPath, network, address string, timeout time.Duration) (net.Conn, error)
+
+// DialNetNSContextFunc dials a literal IP:port inside a verified non-host Linux
+// network namespace pinned to (dev, ino), honoring ctx cancellation/deadlines.
+type DialNetNSContextFunc func(ctx context.Context, netnsPath string, dev, ino uint64, network, address string) (net.Conn, error)
 
 // DialGuestFunc opens an inbound TCP connection into an L2 sandbox guest
 // (such as gVisor or a microVM) through kube-netstack.
@@ -63,27 +68,29 @@ type DialGuestFunc func(ctx context.Context, podUID types.UID, guestIP netip.Add
 
 // Config configures the node-local ingress bridge.
 type Config struct {
-	ListenAddr  string
-	Store       *store.PodConfigStore
-	TLSConfig   *tls.Config
-	DialNetNS   DialNetNSFunc
-	DialGuest   DialGuestFunc
-	DialTimeout time.Duration
-	HeadTimeout time.Duration
-	IdleTimeout time.Duration
+	ListenAddr       string
+	Store            *store.PodConfigStore
+	TLSConfig        *tls.Config
+	DialNetNS        DialNetNSFunc
+	DialNetNSContext DialNetNSContextFunc
+	DialGuest        DialGuestFunc
+	DialTimeout      time.Duration
+	HeadTimeout      time.Duration
+	IdleTimeout      time.Duration
 }
 
 // Server accepts HTTP/1.1 CONNECT <podUID>:<port> requests on the node host
 // network and tunnels allowed connections into the target sandbox Pod.
 type Server struct {
-	listenAddr  string
-	store       *store.PodConfigStore
-	tlsConfig   *tls.Config
-	dialNetNS   DialNetNSFunc
-	dialGuest   DialGuestFunc
-	dialTimeout time.Duration
-	headTimeout time.Duration
-	idleTimeout time.Duration
+	listenAddr       string
+	store            *store.PodConfigStore
+	tlsConfig        *tls.Config
+	dialNetNS        DialNetNSFunc
+	dialNetNSContext DialNetNSContextFunc
+	dialGuest        DialGuestFunc
+	dialTimeout      time.Duration
+	headTimeout      time.Duration
+	idleTimeout      time.Duration
 
 	mu          sync.Mutex
 	ln          net.Listener
@@ -103,8 +110,9 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, errors.New("pod config store is required")
 	}
 	dialNetNS := cfg.DialNetNS
-	if dialNetNS == nil {
-		dialNetNS = socketat.DialAtPath
+	dialNetNSContext := cfg.DialNetNSContext
+	if dialNetNS == nil && dialNetNSContext == nil {
+		dialNetNSContext = socketat.DialAtNonHostPathContext
 	}
 	dialTimeout := cfg.DialTimeout
 	if dialTimeout <= 0 {
@@ -119,16 +127,17 @@ func NewServer(cfg Config) (*Server, error) {
 		idleTimeout = defaultIdleTimeout
 	}
 	return &Server{
-		listenAddr:  cfg.ListenAddr,
-		store:       cfg.Store,
-		tlsConfig:   cfg.TLSConfig,
-		dialNetNS:   dialNetNS,
-		dialGuest:   cfg.DialGuest,
-		dialTimeout: dialTimeout,
-		headTimeout: headTimeout,
-		idleTimeout: idleTimeout,
-		revoked:     make(map[types.UID]struct{}),
-		active:      make(map[types.UID]map[net.Conn]func()),
+		listenAddr:       cfg.ListenAddr,
+		store:            cfg.Store,
+		tlsConfig:        cfg.TLSConfig,
+		dialNetNS:        dialNetNS,
+		dialNetNSContext: dialNetNSContext,
+		dialGuest:        cfg.DialGuest,
+		dialTimeout:      dialTimeout,
+		headTimeout:      headTimeout,
+		idleTimeout:      idleTimeout,
+		revoked:          make(map[types.UID]struct{}),
+		active:           make(map[types.UID]map[net.Conn]func()),
 	}, nil
 }
 
@@ -225,7 +234,8 @@ func (s *Server) acceptLoop(ln net.Listener) {
 		if s.activeConns.Add(1) > maxIngressConns {
 			s.activeConns.Add(-1)
 			metrics.IngressConnectionsTotal.WithLabelValues("deny", "max_connections").Inc()
-			s.writeError(conn, http.StatusServiceUnavailable, "busy")
+			// Close immediately without writing synchronously on conn so a stalled
+			// TLS handshake cannot head-of-line block acceptLoop.
 			_ = conn.Close()
 			continue
 		}
@@ -247,20 +257,29 @@ func (s *Server) acceptLoop(ln net.Listener) {
 	}
 }
 
-func (s *Server) registerConn(podUID types.UID, client net.Conn, cancel func()) bool {
+const (
+	registerOK = iota
+	registerRevoked
+	registerBusy
+)
+
+func (s *Server) registerConn(podUID types.UID, client net.Conn, cancel func()) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return false
+		return registerRevoked
 	}
 	if _, isRevoked := s.revoked[podUID]; isRevoked {
-		return false
+		return registerRevoked
+	}
+	if len(s.active[podUID]) >= maxConnsPerPod {
+		return registerBusy
 	}
 	if s.active[podUID] == nil {
 		s.active[podUID] = make(map[net.Conn]func())
 	}
 	s.active[podUID][client] = cancel
-	return true
+	return registerOK
 }
 
 func (s *Server) updateConnCancel(podUID types.UID, client net.Conn, cancel func()) bool {
@@ -319,12 +338,36 @@ func (s *Server) serveConn(conn net.Conn) {
 
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), s.dialTimeout)
 	defer dialCancel()
-	if !s.registerConn(podUID, conn, dialCancel) {
+	switch s.registerConn(podUID, conn, dialCancel) {
+	case registerRevoked:
 		metrics.IngressConnectionsTotal.WithLabelValues("deny", "revoked").Inc()
 		s.writeError(conn, http.StatusNotFound, "sandbox-revoked")
 		return
+	case registerBusy:
+		metrics.IngressConnectionsTotal.WithLabelValues("deny", "max_connections").Inc()
+		s.writeError(conn, http.StatusServiceUnavailable, "busy")
+		return
 	}
 	defer s.untrackConn(podUID, conn)
+
+	// Re-read and re-validate PodConfig after registering conn so a concurrent
+	// Revoke -> store.Delete -> Allow sequence cannot admit a stale or unconfined Pod.
+	cfg, ok = s.store.Get(podUID)
+	if !ok {
+		metrics.IngressConnectionsTotal.WithLabelValues("deny", "unknown_sandbox").Inc()
+		s.writeError(conn, http.StatusNotFound, "unknown-sandbox")
+		return
+	}
+	if !isTCPPortAllowed(cfg.Parameters.IngressPorts, port) {
+		metrics.IngressConnectionsTotal.WithLabelValues("deny", "port_denied").Inc()
+		s.writeError(conn, http.StatusForbidden, "port-not-permitted")
+		return
+	}
+	if cfg.SandboxID != "" && cfg.ConfinedSandboxID != cfg.SandboxID {
+		metrics.IngressConnectionsTotal.WithLabelValues("error", "not_ready").Inc()
+		s.writeError(conn, http.StatusServiceUnavailable, "sandbox-not-ready")
+		return
+	}
 
 	backend, err := s.dialPod(dialCtx, cfg, port)
 	if err != nil {
@@ -385,12 +428,19 @@ func (s *Server) dialPod(ctx context.Context, cfg store.PodConfig, port int32) (
 		return nil, errPodNotReady
 	}
 	portStr := strconv.FormatInt(int64(port), 10)
-	conn, err := s.dialNetNS(cfg.NetNS, "tcp", net.JoinHostPort("127.0.0.1", portStr), s.dialTimeout)
+	dialLoopback := func(host string) (net.Conn, error) {
+		addr := net.JoinHostPort(host, portStr)
+		if s.dialNetNSContext != nil {
+			return s.dialNetNSContext(ctx, cfg.NetNS, cfg.NetNSDev, cfg.NetNSIno, "tcp", addr)
+		}
+		return s.dialNetNS(cfg.NetNS, "tcp", addr, s.dialTimeout)
+	}
+	conn, err := dialLoopback("127.0.0.1")
 	if err == nil || ctx.Err() != nil {
 		return conn, err
 	}
 	// Fall back to IPv6 loopback for IPv6-only listeners inside the Pod netns.
-	conn6, err6 := s.dialNetNS(cfg.NetNS, "tcp", net.JoinHostPort("::1", portStr), s.dialTimeout)
+	conn6, err6 := dialLoopback("::1")
 	if err6 == nil {
 		return conn6, nil
 	}

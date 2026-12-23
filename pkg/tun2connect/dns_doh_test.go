@@ -403,16 +403,21 @@ func TestDoHVirtualDNSPreservesZeroTTLSOAAndEDE15Only(t *testing.T) {
 		_ = b.StartQuestions()
 		_ = b.Question(q)
 		_ = b.StartAuthorities()
+		// Attacker-controlled upstream SOA strings and timers must be replaced
+		// by the fixed constant SOA to prevent a downstream covert channel.
 		_ = b.SOAResource(dnsmessage.ResourceHeader{
-			Name:  dnsmessage.MustNewName("."),
+			Name:  dnsmessage.MustNewName("covert-owner.evil."),
 			Type:  dnsmessage.TypeSOA,
 			Class: dnsmessage.ClassINET,
 			TTL:   0,
 		}, dnsmessage.SOAResource{
-			NS:     dnsmessage.MustNewName("blocked.agents.net."),
-			MBox:   dnsmessage.MustNewName("hostmaster.agents.net."),
-			Serial: 1,
-			MinTTL: 0,
+			NS:      dnsmessage.MustNewName("covert-ns.evil."),
+			MBox:    dnsmessage.MustNewName("covert-mbox.evil."),
+			Serial:  0xdeadbeef,
+			Refresh: 1234,
+			Retry:   5678,
+			Expire:  9012,
+			MinTTL:  0,
 		})
 		_ = b.StartAdditionals()
 		var optHdr dnsmessage.ResourceHeader
@@ -421,15 +426,31 @@ func TestDoHVirtualDNSPreservesZeroTTLSOAAndEDE15Only(t *testing.T) {
 		_ = b.OPTResource(optHdr, dnsmessage.OPTResource{
 			Options: []dnsmessage.Option{
 				{Code: 65001, Data: []byte("untrusted-option")},
+				{Code: edns0OptionCodeEDE, Data: binary.BigEndian.AppendUint16(nil, 999)}, // non-allowlisted EDE code
 				{Code: edns0OptionCodeEDE, Data: edeWithExtra},
 			},
 		})
 		return b.Finish()
 	})
 
-	reply, err := doh.HandleQueryContext(t.Context(), buildTestDNSQuery(t, 77, "denied.example.", dnsmessage.TypeA))
+	// 1. Guest query WITH EDNS0 OPT receives fixed constant zero-TTL SOA and allowlisted 2-byte EDE 15.
+	qb := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 77, RecursionDesired: true})
+	_ = qb.StartQuestions()
+	_ = qb.Question(dnsmessage.Question{
+		Name: dnsmessage.MustNewName("denied.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+	})
+	_ = qb.StartAdditionals()
+	var qOptHdr dnsmessage.ResourceHeader
+	_ = qOptHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false)
+	_ = qb.OPTResource(qOptHdr, dnsmessage.OPTResource{})
+	ednsQuery, err := qb.Finish()
 	if err != nil {
-		t.Fatalf("HandleQueryContext: %v", err)
+		t.Fatal(err)
+	}
+
+	reply, err := doh.HandleQueryContext(t.Context(), ednsQuery)
+	if err != nil {
+		t.Fatalf("HandleQueryContext (EDNS0): %v", err)
 	}
 
 	var p dnsmessage.Parser
@@ -443,7 +464,7 @@ func TestDoHVirtualDNSPreservesZeroTTLSOAAndEDE15Only(t *testing.T) {
 	_ = p.SkipAllQuestions()
 	_ = p.SkipAllAnswers()
 
-	sawZeroSOA := false
+	sawFixedZeroSOA := false
 	for {
 		ah, err := p.AuthorityHeader()
 		if errors.Is(err, dnsmessage.ErrSectionDone) {
@@ -457,15 +478,18 @@ func TestDoHVirtualDNSPreservesZeroTTLSOAAndEDE15Only(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SOAResource: %v", err)
 			}
+			if ah.Name.String() != "." || soa.NS.String() != "blocked.agents.net." || soa.MBox.String() != "hostmaster.agents.net." || soa.Serial != 1 {
+				t.Fatalf("upstream SOA leaked verbatim: hdr=%+v soa=%+v", ah, soa)
+			}
 			if ah.TTL == 0 && soa.MinTTL == 0 {
-				sawZeroSOA = true
+				sawFixedZeroSOA = true
 			}
 		} else {
 			_ = p.SkipAuthority()
 		}
 	}
-	if !sawZeroSOA {
-		t.Fatal("expected zero-TTL SOA in Authority section")
+	if !sawFixedZeroSOA {
+		t.Fatal("expected fixed constant zero-TTL SOA in Authority section")
 	}
 
 	var edeOpts []dnsmessage.Option
@@ -489,5 +513,22 @@ func TestDoHVirtualDNSPreservesZeroTTLSOAAndEDE15Only(t *testing.T) {
 	}
 	if len(edeOpts) != 1 || edeOpts[0].Code != edns0OptionCodeEDE || len(edeOpts[0].Data) != 2 || binary.BigEndian.Uint16(edeOpts[0].Data) != 15 {
 		t.Fatalf("OPT options = %+v, want single 2-byte EDE 15 (Blocked) with extra text and unknown options stripped", edeOpts)
+	}
+
+	// 2. Plain non-EDNS0 guest query MUST NOT receive an unsolicited OPT record (RFC 6891 §7).
+	plainReply, err := doh.HandleQueryContext(t.Context(), buildTestDNSQuery(t, 78, "denied.example.", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatalf("HandleQueryContext (plain): %v", err)
+	}
+	var pp dnsmessage.Parser
+	phdr, err := pp.Start(plainReply)
+	if err != nil || phdr.ID != 78 || phdr.RCode != dnsmessage.RCodeNameError {
+		t.Fatalf("plain reply header = %+v err=%v, want ID=78 NXDOMAIN", phdr, err)
+	}
+	_ = pp.SkipAllQuestions()
+	_ = pp.SkipAllAnswers()
+	_ = pp.SkipAllAuthorities()
+	if _, err := pp.AdditionalHeader(); !errors.Is(err, dnsmessage.ErrSectionDone) {
+		t.Fatalf("non-EDNS0 query unexpectedly received Additional/OPT record: %v", err)
 	}
 }

@@ -1049,3 +1049,25 @@ func TestBridgeServerNamePinningAndEndpointValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestRegistryRefusesConflictingByPodOverwrite(t *testing.T) {
+	reg := NewRegistry(apis.DriverName)
+	ports := []apis.IngressPort{{Port: 8080, Protocol: apis.IngressProtocolTCP}}
+
+	claimA := makeStatusClaim("demo", "claim-a", "shared-name", "11111111-1111-1111-1111-111111111111", "10.0.0.1:15080", true, metav1.ConditionTrue, ports)
+	claimB := makeStatusClaim("demo", "claim-b", "shared-name", "22222222-2222-2222-2222-222222222222", "10.0.0.2:15080", true, metav1.ConditionTrue, ports)
+
+	reg.SyncClaim(claimA)
+	reg.SyncClaim(claimB)
+
+	got, ok := reg.LookupByPod("demo", "shared-name")
+	if !ok {
+		t.Fatal("expected original route for demo/shared-name to remain indexed")
+	}
+	if got.ClaimName != "claim-a" || got.PodUID != "11111111-1111-1111-1111-111111111111" {
+		t.Fatalf("byPod overwritten by conflicting claim: got %+v, want claim-a", got)
+	}
+	if _, ok := reg.LookupByUID("22222222-2222-2222-2222-222222222222"); ok {
+		t.Fatal("conflicting claimB unexpectedly indexed in byPodUID")
+	}
+}

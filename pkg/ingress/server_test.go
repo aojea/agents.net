@@ -477,6 +477,66 @@ func TestIngressIdleTimeoutClosesStalledConnection(t *testing.T) {
 	}
 }
 
+func TestIngressRejectsUnconfinedSandboxAndPassesNetNSIdentity(t *testing.T) {
+	st, err := store.New(nil)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	const podUID = types.UID("pod-pin-1")
+	if err := st.Upsert(store.PodConfig{
+		PodUID:            podUID,
+		NetNS:             "/var/run/netns/pinned",
+		NetNSDev:          77,
+		NetNSIno:          8888,
+		SandboxID:         "sb-2",
+		ConfinedSandboxID: "sb-1", // Mismatched / unconfined sandbox.
+		Parameters: params.NetworkParameters{
+			IngressPorts: []apis.IngressPort{{Port: 8080, Protocol: apis.IngressProtocolTCP}},
+		},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	var gotDev, gotIno uint64
+	srv, err := NewServer(Config{
+		ListenAddr: "127.0.0.1:0",
+		Store:      st,
+		DialNetNSContext: func(_ context.Context, _ string, dev, ino uint64, _, _ string) (net.Conn, error) {
+			gotDev, gotIno = dev, ino
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	addr, err := srv.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	// Unconfined sandbox must fail closed with 503 sandbox-not-ready before dialing.
+	if resp := rawConnect(t, addr.String(), fmt.Sprintf("CONNECT %s:8080 HTTP/1.1\r\nHost: %s:8080\r\n\r\n", podUID, podUID)); !strings.HasPrefix(resp, "HTTP/1.1 503 ") || !strings.Contains(resp, "sandbox-not-ready") {
+		t.Fatalf("unconfined sandbox response = %q, want 503 sandbox-not-ready", resp)
+	}
+	if gotDev != 0 || gotIno != 0 {
+		t.Fatalf("DialNetNSContext called for unconfined sandbox: dev=%d ino=%d", gotDev, gotIno)
+	}
+
+	// Mark confined and verify (dev, ino) are forwarded to DialNetNSContext.
+	if err := st.UpdateConfinedSandbox(podUID, "sb-2"); err != nil {
+		t.Fatalf("UpdateConfinedSandbox: %v", err)
+	}
+	if resp := rawConnect(t, addr.String(), fmt.Sprintf("CONNECT %s:8080 HTTP/1.1\r\nHost: %s:8080\r\n\r\n", podUID, podUID)); !strings.HasPrefix(resp, "HTTP/1.1 200 ") {
+		t.Fatalf("confined sandbox response = %q, want 200", resp)
+	}
+	if gotDev != 77 || gotIno != 8888 {
+		t.Fatalf("DialNetNSContext got (dev=%d, ino=%d), want (77, 8888)", gotDev, gotIno)
+	}
+}
+
 func rawConnect(t *testing.T, addr, req string) string {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)

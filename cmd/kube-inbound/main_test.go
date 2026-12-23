@@ -349,4 +349,35 @@ func TestBuildBridgeMTLSConfigPinnedServerName(t *testing.T) {
 		_ = c.Close()
 		t.Fatal("expected tls.Dial with mismatched pinned ServerName to fail")
 	}
+
+	// Unpinned ServerName against IP-literal listener where server cert lacks IP SAN
+	// MUST fail closed (crypto/tls strips IP literals from cs.ServerName).
+	unpinnedCfg, verifyWithHost, err := buildBridgeMTLSConfigWithVerifier(caPath, certPath, keyPath, "")
+	if err != nil {
+		t.Fatalf("buildBridgeMTLSConfigWithVerifier(unpinned): %v", err)
+	}
+	unpinnedCfg.ServerName = "127.0.0.1"
+	if c, err := tls.Dial("tcp", ln.Addr().String(), unpinnedCfg); err == nil {
+		_ = c.Close()
+		t.Fatal("expected unpinned tls.Dial with IP ServerName to fail closed")
+	}
+	// Passing explicit expected IP host into verifyWithHost also rejects cert without IP SAN.
+	ipCfg := unpinnedCfg.Clone()
+	ipCfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		return verifyWithHost(cs, "127.0.0.1")
+	}
+	if c, err := tls.Dial("tcp", ln.Addr().String(), ipCfg); err == nil {
+		_ = c.Close()
+		t.Fatal("expected verifyWithHost(127.0.0.1) to reject cert without 127.0.0.1 IP SAN")
+	}
+	// Passing matching DNS name succeeds via verifyWithHost.
+	dnsCfg := unpinnedCfg.Clone()
+	dnsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		return verifyWithHost(cs, "dra-agents-net.local")
+	}
+	c2, err := tls.Dial("tcp", ln.Addr().String(), dnsCfg)
+	if err != nil {
+		t.Fatalf("verifyWithHost(dra-agents-net.local) failed: %v", err)
+	}
+	_ = c2.Close()
 }

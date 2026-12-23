@@ -99,9 +99,12 @@ func main() {
 		klog.Fatalf("create kubernetes client: %v", err)
 	}
 
-	tlsCfg, err := buildBridgeMTLSConfig(bridgeCA, bridgeClientCert, bridgeClientKey, bridgeServerName)
+	tlsCfg, verifyBridgeConn, err := buildBridgeMTLSConfigWithVerifier(bridgeCA, bridgeClientCert, bridgeClientKey, bridgeServerName)
 	if err != nil {
 		klog.Fatalf("configure mandatory bridge mTLS: %v", err)
+	}
+	if !validateNodeIPs && allowedBridgePort == 0 {
+		klog.InfoS("WARNING: neither --validate-node-ips nor --allowed-bridge-port is set; consider enabling both in production to restrict ingress bridge endpoints")
 	}
 
 	reg := gateway.NewRegistry(driverName)
@@ -138,11 +141,12 @@ func main() {
 	}
 
 	handler, err := gateway.NewHandler(gateway.Config{
-		Registry:         reg,
-		TLSConfig:        tlsCfg,
-		RoutingMode:      routingMode,
-		BridgeServerName: bridgeServerName,
-		ValidateEndpoint: validateEndpoint,
+		Registry:               reg,
+		TLSConfig:              tlsCfg,
+		VerifyBridgeConnection: verifyBridgeConn,
+		RoutingMode:            routingMode,
+		BridgeServerName:       bridgeServerName,
+		ValidateEndpoint:       validateEndpoint,
 	})
 	if err != nil {
 		klog.Fatalf("create gateway handler: %v", err)
@@ -441,9 +445,19 @@ func (r *rotatingBridgeTLS) loadCAPool() (*x509.CertPool, error) {
 	return r.caPool, nil
 }
 
-func (r *rotatingBridgeTLS) verifyServerConnection(cs tls.ConnectionState) error {
+func (r *rotatingBridgeTLS) verifyServerConnectionWithHost(cs tls.ConnectionState, expectedHost string) error {
 	if len(cs.PeerCertificates) == 0 {
 		return errors.New("ingress bridge presented no server certificate")
+	}
+	dnsName := r.serverName
+	if dnsName == "" {
+		dnsName = expectedHost
+	}
+	if dnsName == "" {
+		dnsName = cs.ServerName
+	}
+	if dnsName == "" {
+		return errors.New("missing expected TLS server identity for ingress bridge verification")
 	}
 	pool, err := r.loadCAPool()
 	if err != nil {
@@ -452,10 +466,6 @@ func (r *rotatingBridgeTLS) verifyServerConnection(cs tls.ConnectionState) error
 	intermediates := x509.NewCertPool()
 	for _, cert := range cs.PeerCertificates[1:] {
 		intermediates.AddCert(cert)
-	}
-	dnsName := r.serverName
-	if dnsName == "" {
-		dnsName = cs.ServerName
 	}
 	opts := x509.VerifyOptions{
 		DNSName:       dnsName,
@@ -469,9 +479,18 @@ func (r *rotatingBridgeTLS) verifyServerConnection(cs tls.ConnectionState) error
 	return nil
 }
 
+func (r *rotatingBridgeTLS) verifyServerConnection(cs tls.ConnectionState) error {
+	return r.verifyServerConnectionWithHost(cs, "")
+}
+
 func buildBridgeMTLSConfig(caPath, certPath, keyPath, serverName string) (*tls.Config, error) {
+	cfg, _, err := buildBridgeMTLSConfigWithVerifier(caPath, certPath, keyPath, serverName)
+	return cfg, err
+}
+
+func buildBridgeMTLSConfigWithVerifier(caPath, certPath, keyPath, serverName string) (*tls.Config, func(tls.ConnectionState, string) error, error) {
 	if caPath == "" || certPath == "" || keyPath == "" {
-		return nil, errors.New("--bridge-ca, --bridge-client-cert, and --bridge-client-key are all required (mTLS is mandatory)")
+		return nil, nil, errors.New("--bridge-ca, --bridge-client-cert, and --bridge-client-key are all required (mTLS is mandatory)")
 	}
 	loader := &rotatingBridgeTLS{
 		caFile:     caPath,
@@ -481,10 +500,10 @@ func buildBridgeMTLSConfig(caPath, certPath, keyPath, serverName string) (*tls.C
 	}
 	// Validate initial files eagerly at startup so broken paths fail fast.
 	if _, err := loader.loadCAPool(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := loader.getClientCertificate(nil); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return &tls.Config{
 		MinVersion:           tls.VersionTLS12,
@@ -492,5 +511,5 @@ func buildBridgeMTLSConfig(caPath, certPath, keyPath, serverName string) (*tls.C
 		InsecureSkipVerify:   true, // Verified in VerifyConnection against hot-reloaded CA pool.
 		GetClientCertificate: loader.getClientCertificate,
 		VerifyConnection:     loader.verifyServerConnection,
-	}, nil
+	}, loader.verifyServerConnectionWithHost, nil
 }

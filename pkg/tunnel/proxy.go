@@ -114,6 +114,8 @@ func readHead(br *bufio.Reader) (*requestHead, error) {
 	var hostHeader, upgrade, connection, capsuleProt, contentType, contentLengthStr string
 	var parsedHeaders []rawHeader
 	hostCount := 0
+	contentLengthCount := 0
+	hasTransferEncoding := false
 	for {
 		hline, err := readCRLFLine(br)
 		if err != nil {
@@ -148,7 +150,10 @@ func readHead(br *bufio.Reader) (*requestHead, error) {
 		case "content-type":
 			contentType = val
 		case "content-length":
+			contentLengthCount++
 			contentLengthStr = val
+		case "transfer-encoding":
+			hasTransferEncoding = true
 		}
 		parsedHeaders = append(parsedHeaders, rawHeader{key: k, lower: lowerK, val: val})
 	}
@@ -225,6 +230,12 @@ func readHead(br *bufio.Reader) (*requestHead, error) {
 
 	case http.MethodPost:
 		if target == dohPath && isDoHMediaType(contentType) {
+			if hasTransferEncoding {
+				return nil, &headError{status: 400, reason: "unsupported-transfer-encoding"}
+			}
+			if contentLengthCount != 1 || !allASCII(contentLengthStr) {
+				return nil, &headError{status: 400, reason: "malformed-doh-length"}
+			}
 			n, err := strconv.Atoi(contentLengthStr)
 			if err != nil || n <= 0 || n > maxDoHBodyBytes {
 				return nil, &headError{status: 400, reason: "malformed-doh-length"}
@@ -462,6 +473,18 @@ func headerHasToken(headerVal, token string) bool {
 func isDoHMediaType(contentType string) bool {
 	mediaType, _, _ := strings.Cut(contentType, ";")
 	return strings.EqualFold(strings.TrimSpace(mediaType), dohMediaType)
+}
+
+func allASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func sanitizeHeaderOutput(s string) string {
@@ -1153,6 +1176,7 @@ func relayStream(clientR io.Reader, clientW io.Writer, up *upstreamTunnel, idle 
 		}
 	})
 	_, _ = io.Copy(clientW, activityReader{Reader: up.r, touch: touch, bytes: &inN})
+	up.close()
 	closeClient()
 	wg.Wait()
 	return outN.Load(), inN.Load()

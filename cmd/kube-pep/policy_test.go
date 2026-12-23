@@ -631,6 +631,35 @@ func TestAllowedServiceAccountsEnforcement(t *testing.T) {
 			wantOK:     false,
 			wantReason: "service-account-not-allowed",
 		},
+		{
+			name: "SPIFFE mTLS peer mismatching principal namespace is rejected",
+			s: session{
+				peer:       "spiffe://cluster.local/ns/other-ns/sa/coding-agent",
+				principal:  "k8s://agents-net-demo/coding-agent/pod-1",
+				attributes: `ns="agents-net-demo", sa="coding-agent"`,
+			},
+			wantOK:     false,
+			wantReason: "namespace-not-allowed",
+		},
+		{
+			name: "SPIFFE mTLS peer mismatching principal service account is rejected",
+			s: session{
+				peer:       "spiffe://cluster.local/ns/agents-net-demo/sa/other-sa",
+				principal:  "k8s://agents-net-demo/coding-agent/pod-1",
+				attributes: `ns="agents-net-demo", sa="coding-agent"`,
+			},
+			wantOK:     false,
+			wantReason: "service-account-not-allowed",
+		},
+		{
+			name: "SPIFFE mTLS peer matching principal succeeds",
+			s: session{
+				peer:       "spiffe://cluster.local/ns/agents-net-demo/sa/coding-agent",
+				principal:  "k8s://agents-net-demo/coding-agent/pod-1",
+				attributes: `ns="agents-net-demo", sa="coding-agent"`,
+			},
+			wantOK: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

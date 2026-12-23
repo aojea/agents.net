@@ -30,7 +30,7 @@ import (
 )
 
 func openTUN(name string, mtu uint32) (int, error) {
-	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR, 0)
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, fmt.Errorf("open /dev/net/tun: %w (need root or CAP_NET_ADMIN)", err)
 	}
@@ -79,15 +79,37 @@ func parseVSOCK(addr string) (cid, port uint32, err error) {
 	return uint32(parsedCID), uint32(parsedPort), nil
 }
 
-// dialVSOCK opens one AF_VSOCK stream. The library returns a pollable
-// net.Conn: wrapping a blocking descriptor in os.NewFile silently loses
-// deadlines and Close cannot interrupt a blocked Read.
-func dialVSOCK(addr string) (net.Conn, error) {
+// dialVSOCK opens one AF_VSOCK stream while honoring ctx cancellation/deadlines.
+// The library returns a pollable net.Conn: wrapping a blocking descriptor in
+// os.NewFile silently loses deadlines and Close cannot interrupt a blocked Read.
+func dialVSOCK(ctx context.Context, addr string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cid, port, err := parseVSOCK(addr)
 	if err != nil {
 		return nil, err
 	}
-	return vsock.Dial(cid, port, nil)
+	type dialRes struct {
+		conn net.Conn
+		err  error
+	}
+	ch := make(chan dialRes, 1)
+	go func() {
+		conn, err := vsock.Dial(cid, port, nil)
+		ch <- dialRes{conn: conn, err: err}
+	}()
+	select {
+	case res := <-ch:
+		return res.conn, res.err
+	case <-ctx.Done():
+		go func() {
+			if res := <-ch; res.conn != nil {
+				_ = res.conn.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 // boundaryDialer returns a per-flow dial function for unix://, tcp://, or vsock://.
@@ -115,7 +137,7 @@ func boundaryDialer(proxy string) (func(ctx context.Context) (net.Conn, error), 
 			return nil, err
 		}
 		return func(ctx context.Context) (net.Conn, error) {
-			return dialVSOCK(addr)
+			return dialVSOCK(ctx, addr)
 		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported proxy scheme %q (want unix://, tcp://, or vsock://)", u.Scheme)

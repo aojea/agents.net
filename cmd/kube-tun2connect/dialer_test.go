@@ -2,10 +2,13 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -47,10 +50,16 @@ func TestDialVSOCKInvalidAddresses(t *testing.T) {
 	}
 
 	for _, addr := range badAddrs {
-		_, err := dialVSOCK(addr)
+		_, err := dialVSOCK(context.Background(), addr)
 		if err == nil {
 			t.Errorf("dialVSOCK(%q) expected error, got nil", addr)
 		}
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dialVSOCK(cancelled, "2:10050"); !errors.Is(err, context.Canceled) {
+		t.Errorf("dialVSOCK(cancelled) = %v, want context.Canceled", err)
 	}
 }
 
@@ -83,9 +92,24 @@ func TestIngressOnlyReachesPinnedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	if info, err := os.Stat(socket); err != nil {
+		t.Fatalf("stat ingress socket: %v", err)
+	} else if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("ingress socket mode = %04o, want 0600", perm)
+	}
 	pinnedPorts := &portSet{}
 	pinnedPorts.add(pinned)
-	go serveIngress(ln, pinnedPorts, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveIngress(ctx, ln, pinnedPorts, false)
+	}()
+	defer func() {
+		cancel()
+		_ = ln.Close()
+		<-done
+	}()
 
 	handshake := func(head string) (status int, reason, rest string) {
 		conn, err := net.Dial("unix", socket)
@@ -130,5 +154,79 @@ func TestIngressOnlyReachesPinnedPort(t *testing.T) {
 		if status, reason, rest := handshake(test.head); status != test.status || reason != test.reason || rest != "" {
 			t.Errorf("%s: got %d %q %q, want %d %q", test.name, status, reason, rest, test.status, test.reason)
 		}
+	}
+}
+
+type osErrClosedListener struct {
+	net.Listener
+}
+
+func (l osErrClosedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil && errors.Is(err, net.ErrClosed) {
+		// Mimic mdlayher/vsock returning os.ErrClosed rather than net.ErrClosed.
+		return nil, os.ErrClosed
+	}
+	return c, err
+}
+
+func TestServeIngressExitsPromptlyOnOsErrClosedAndActiveTunnel(t *testing.T) {
+	// Long-lived backend listener that holds connections open until peer closes.
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backendLn.Close()
+	go func() {
+		for {
+			c, err := backendLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(io.Discard, conn)
+			}(c)
+		}
+	}()
+	port := uint16(backendLn.Addr().(*net.TCPAddr).Port)
+	pinned := &portSet{}
+	pinned.add(port)
+
+	socket := filepath.Join(t.TempDir(), "vsock-sim.sock")
+	rawLn, err := listenIngress(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := osErrClosedListener{Listener: rawLn}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveIngress(ctx, ln, pinned, false)
+	}()
+
+	// Open an active CONNECT tunnel that stays idle.
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = fmt.Fprintf(conn, "CONNECT 127.0.0.1:%d HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", port, port)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT = (%+v, %v), want 200", resp, err)
+	}
+
+	// Cancel ctx: serveIngress must close active tunnels and exit immediately even
+	// when ln.Accept() returns os.ErrClosed instead of net.ErrClosed.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveIngress did not exit promptly after context cancellation")
 	}
 }
