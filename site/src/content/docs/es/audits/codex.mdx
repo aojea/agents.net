@@ -1,0 +1,180 @@
+---
+title: Disección de OpenAI Codex CLI
+description: "Disección paso a paso de la red en OpenAI Codex CLI en el commit fijado cfbdbdcc: bwrap, seccomp, TCP transparente en espacio de usuario, sustitución de secretos en MITM, OAuth PKCE y OIDC de GitHub."
+---
+
+import CodexTopologyDiagram from '../../../../components/diagrams/CodexTopologyDiagram.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+<div class="layer-meta">
+  <span>AUDITORÍA 1</span>
+  <span>openai/codex</span>
+  <span>commit cfbdbdcc4a63 (tras rust-v0.180.0)</span>
+  <span>2026-12-31</span>
+</div>
+
+OpenAI Codex CLI es uno de los agentes de código más interesantes para analizar porque todo su espacio de trabajo en Rust es público y su pila de red va bastante más allá de las típicas variables `HTTP_PROXY`. Recorrer el código real enseña cómo un agente de escritorio acaba implementando piezas propias de redes de contenedores, DNS sintético e inyección de credenciales en frontera.
+
+## Manifiesto de versión fijada
+
+Todos los enlaces de código de esta página apuntan a un único commit inmutable para que cada referencia de línea siga siendo válida aunque el repositorio avance:
+
+```yaml
+target: openai/codex
+latest_release_tag: "rust-v0.180.0"
+pinned_commit: "cfbdbdcc4a6308425c91e70d30fca332f1bdd530"
+commit_date: "2026-12-28"
+audit_date: "2026-12-31"
+crates_inspected:
+  - codex-rs/linux-sandbox
+  - codex-rs/sandboxing
+  - codex-rs/network-proxy
+  - codex-rs/responses-api-proxy
+  - codex-rs/login
+  - codex-rs/app-server-transport
+```
+
+## Arquitectura general
+
+En Linux, Codex separa la red entre un supervisor externo en el anfitrión (marcado como no volcable mediante `codex_process_hardening::disable_process_dumping()`) y el comando aislado dentro de `bubblewrap` (`CLONE_NEWNET`) con filtros BPF `seccomp`. El tráfico sale del sandbox por una de dos rutas gestionadas hacia `codex-network-proxy`, un proxy en Rust basado en `rama`.
+
+<CodexTopologyDiagram lang="es" />
+
+Vamos capa por capa verificando cada comportamiento directamente en el código fijado.
+
+## Paso 1: Sockets y aislamiento del SO (Capa 1)
+
+En Linux, el aislamiento del sistema de ficheros corre a cargo de `bubblewrap` (`codex-rs/linux-sandbox/src/bwrap.rs`), mientras que el filtrado de llamadas de socket está en [`codex-rs/linux-sandbox/src/seccomp.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/seccomp.rs). Antes de instalar cualquier filtro BPF, Codex activa `PR_SET_NO_NEW_PRIVS` para que ningún binario setuid pueda elevar privilegios.
+
+Codex no usa un único interruptor de red. Su constructor de seccomp define tres modos distintos:
+
+En modo `Restricted` (sin red), el filtro bloquea `recvmmsg`, `getsockopt` y `setsockopt`, y limita `socket()` y `socketpair()` únicamente a `AF_UNIX`. Un detalle técnico notable es que en `x86_64` añade reglas también para el bit de la **ABI x32** (`nr | 0x4000_0000`) junto a los números específicos de x32 para `ptrace`, `recvmmsg`, `sendmmsg`, `process_vm_readv`, `process_vm_writev`, `setsockopt` y `getsockopt`. Como x32 comparte `AUDIT_ARCH_X86_64`, olvidar esos números es un clásico bypass de seccomp en Linux.
+
+En modo `ProxyRouted` (`Explicit` o `TransparentTcp`), el filtro permite `AF_INET` y `AF_INET6` dentro del namespace de red aislado de `bwrap`, mientras bloquea sockets `AF_UNIX` sueltos salvo que la política gestionada active `dangerously_allow_all_unix_sockets`. Cuando se activa `TransparentTcp`, también permite `AF_NETLINK` restringido a `NETLINK_ROUTE` para que los clientes nativos llamen a `getifaddrs` sin poder modificar rutas.
+
+En modo `VmSocketRestricted`, incluso cuando el usuario concede acceso completo a la red sobre un sistema de ficheros restringido, Codex sigue instalando una regla seccomp que deniega `AF_VSOCK`. Como explica el comentario del código, en WSL2 los sockets de VM alcanzan servicios del anfitrión y permiten lanzar procesos de Windows a través de un alias del socket de interoperabilidad aunque `/run/WSL` esté oculto.
+
+En macOS, donde no existe `CLONE_NEWNET`, [`codex-rs/sandboxing/src/seatbelt_network_policy.sbpl`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/sandboxing/src/seatbelt_network_policy.sbpl) genera un perfil Seatbelt que permite `AF_SYSTEM` protocolo 2, consultas Mach a los servicios TLS y DNS de Apple (`com.apple.SecurityServer`, `com.apple.networkd`, `com.apple.ocspd`, `com.apple.trustd.agent`, `DNSConfiguration`, `configd`) y `sysctl-read` sobre `net.routetable`, inyectando de forma dinámica las reglas del proxy desde el entorno.
+
+## Paso 2: Dos caminos de datos de proxy en Linux (Capas 2 y 3)
+
+Lo que hace especialmente interesante a Codex en redes es que implementa tanto un puente explícito de proxy como una pila TCP transparente en espacio de usuario dentro de `linux-sandbox`.
+
+### Ruta A: Puente explícito de proxy (`proxy_routing.rs`)
+En [`codex-rs/linux-sandbox/src/proxy_routing.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/proxy_routing.rs), el supervisor externo crea un `socketpair` `AF_UNIX` por cada extremo del proxy y solo pasa el lado del sandbox a través de `exec`. Dentro del namespace de red vacío, el auxiliar levanta `lo` mediante `SIOCGIFFLAGS`, `SIOCSIFFLAGS` y `SIOCSIFADDR`, abre puertos en loopback y reenvía el tráfico por el descriptor Unix heredado.
+
+Antes de reenviar ningún byte de aplicación hacia el proxy compartido en el anfitrión, el puente inyecta una trama `attribution_token` (`write_attribution_frame`). Si ese saludo falla, corta la conexión sin reenviar tráfico sin atribución. Así un único proxy en el equipo sabe exactamente qué comando aislado abrió cada conexión.
+
+### Ruta B: TCP transparente en espacio de usuario y DNS sintético (`managed_tcp.rs` y `managed_tcp_dns.rs`)
+Las variables `HTTP_PROXY` fallan con herramientas sin modificar que las ignoran. Para soportarlas sin abrir rutas directas al equipo, [`codex-rs/linux-sandbox/src/managed_tcp.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/managed_tcp.rs) y [`codex-rs/linux-sandbox/src/managed_tcp_dns.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/managed_tcp_dns.rs) levantan una pila TCP en espacio de usuario sobre un dispositivo TUN dentro del namespace privado del comando.
+
+Su servidor DNS sintético asigna direcciones estables por comando dentro de dos bloques reservados:
+- IPv4: `198.18.0.0/15` (rango de pruebas RFC 2544)
+- IPv6: `fdc0:de00::/32` (rango ULA, con tope de `8.192` nombres de solo inserción)
+
+El parser DNS solo acepta consultas simples `A` y `AAAA`, descarta EDNS y bytes sobrantes, y rechaza compresión DNS o caracteres ajenos a nombres de host. Cuando una herramienta normal abre un socket contra una de esas IPs sintéticas a través del TUN, `managed_tcp.rs` busca el nombre original en la tabla `Names` y conecta con el proxy del anfitrión por SOCKS5 usando `Address::Domain(host, port)`. Antes de dejar arrancar el comando del usuario, el relé incluso hace una conexión TCP de comprobación contra `198.18.0.0:9` para confirmar que la pila TUN está viva y la identidad del socket es visible.
+
+<Aside type="note" title="Convergencia independiente en TUN y DNS sintético">
+Fíjate en que la ruta `TransparentTcp` de Codex converge en el mismo mecanismo central que los modelos de aislamiento de servidor como `aojea/agents.net`: un namespace de red vacío, una interfaz TUN, una pila TCP en espacio de usuario y DNS sintético en `198.18.0.0/15` para devolver los sockets por nombre a la frontera del proxy.
+</Aside>
+
+## Paso 3: Conexiones anti-SSRF, DNS del sistema y MITM HTTPS (Capa 3)
+
+En el anfitrión, `codex-network-proxy` atiende tráfico HTTP `CONNECT` y SOCKS5 sobre `rama`.
+
+En [`codex-rs/network-proxy/src/connect_policy.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/connect_policy.rs), `TargetCheckedTcpConnector` valida cada dirección IP resuelta justo en el momento de abrir el socket directo. Incluso para un dominio autorizado como `example.com`, sus pruebas unitarias comprueban que cualquier resolución a `127.0.0.1`, IPv4 mapeado en IPv6 (`::ffff:127.0.0.1`) o prefijos NAT64 (`64:ff9b::127.0.0.1`, `64:ff9b:1::192.0.2.1`) se rechaza con `PermissionDenied`. Validar al marcar cierra el hueco TOCTOU del DNS rebinding.
+
+En macOS y Windows, [`codex-rs/network-proxy/src/system_dns.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/system_dns.rs) delega la resolución al sistema operativo (`tokio::net::lookup_host`) para respetar el split DNS de macOS y evitar avisos del cortafuegos de Windows en sockets UDP. En Windows añade además un punto final (`.`) para impedir que un sufijo de búsqueda convierta un nombre corto autorizado en un dominio prohibido tras pasar la política. También rechaza de forma explícita las consultas `TXT` con `ErrorKind::Unsupported`.
+
+Cuando se activa la inspección en capa 7, [`codex-rs/network-proxy/src/mitm.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/mitm.rs) termina los túneles `CONNECT` con una `ManagedMitmCa` (`rustls`). Dentro del flujo HTTPS descifrado aplica políticas por método (por ejemplo modo solo lectura permitiendo solo `GET`, `HEAD` y `OPTIONS`), ejecuta ganchos MITM, inyecta o elimina cabeceras (`apply_request_credentials`) y puede registrar en streaming el tamaño de peticiones y respuestas.
+
+## Paso 4: Identidad, OAuth PKCE, OIDC y sustitución de secretos (Capas 4 y 5)
+
+Codex implementa tres fronteras distintas de credenciales según cómo se ejecute.
+
+### Inicio de sesión interactivo en portátil (`codex-rs/login/src/server.rs`)
+Al iniciar sesión, [`codex-rs/login/src/server.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/login/src/server.rs) arranca un servidor temporal `tiny_http` en `127.0.0.1:1455` (con respaldo en `1457`), ejecuta OAuth 2.1 Authorization Code + PKCE contra `https://auth.openai.com` y, cuando necesita una credencial tipo clave de API, realiza un **RFC 8693 Token Exchange** (`urn:ietf:params:oauth:grant-type:token-exchange`) cambiando el `id_token` OIDC por `requested_token=openai-api-key`. Los tokens se guardan en el llavero del sistema (`codex-rs/keyring-store`) o en disco según `cli_auth_credentials_store_mode`.
+
+### Proxy LLM fuera del sandbox (`codex-rs/responses-api-proxy/src/lib.rs`)
+Para entornos de CI y ejecuciones acotadas, [`codex-rs/responses-api-proxy/src/lib.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/responses-api-proxy/src/lib.rs) levanta un pequeño proxy en `127.0.0.1:<puerto-efímero>` que mantiene la credencial real de OpenAI fuera del proceso del agente. Acepta una clave de API o un **token OIDC de GitHub Actions** (`--github-oidc`, `--oidc-audience`, `--identity-provider-id`, `--service-account-id`, `--github-oidc-request-url`) únicamente por `stdin`, nunca en banderas de línea de comandos. En cada petición exige coincidencia exacta con `POST /v1/responses` sin query string (devolviendo `403` para cualquier otro método, ruta o parámetro), borra cualquier cabecera `Authorization` entrante e inyecta el token Bearer real hacia el destino.
+
+### Sustitución acotada de secretos en cuerpo y AWS SigV4 (`secret_substitution.rs`)
+Dentro de `codex-network-proxy`, [`codex-rs/network-proxy/src/secret_substitution.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/secret_substitution.rs) reemplaza marcadores opacos ("phantom tokens" de 16 a 256 bytes ASCII, hasta 32 reglas y cuerpos de 16 MiB) en cuerpos HTTPS solo tras autorizar host, método y ruta, y antes de firmar con AWS SigV4 (`aws_sigv4.rs`). Rechaza cuerpos comprimidos (`content-encoding`), trailers y cabeceras de integridad (`content-md5`, `content-digest`, `x-amz-content-sha256`), acota el trabajo máximo de búsqueda a 256 MiB y busca solo en los bytes originales para que un secreto nunca expanda recursivamente otro marcador.
+
+## Paso 5: Dónde siguen existiendo límites reales
+
+Leer el código deja claro el nivel de ingeniería de Codex, y a la vez expone cinco límites reales que siguen presentes incluso con toda esa arquitectura:
+
+1. Kernel compartido del equipo: en Linux y macOS, `bwrap` y Seatbelt comparten el kernel con el portátil. Para aislamiento por hardware hace falta ejecutar Codex dentro de una VM o microVM.
+2. Dependencia del modo activo: las garantías fuertes solo aplican con el sandbox de red gestionado activado. Arrancar con permisos amplios, `dangerously_allow_all_unix_sockets` o servidores MCP locales sin aislar vuelve a abrir los flujos 3, 4 y 5a sobre la red del equipo.
+3. Fricción de CA en MITM: activar `ManagedMitmCa` para inspección L7 y sustitución de secretos sigue chocando con la fragmentación de almacenes CA entre Node.js, `certifi` en Python, `webpki-roots` en Rust y binarios con certificate pinning.
+4. Origen saliente en el proveedor (Origen A): activar `web_search` en servidor o MCP remoto en la Responses API hace que las peticiones HTTP salgan desde infraestructura cloud de OpenAI sin pasar por `codex-network-proxy`.
+5. Superficie del arnés local: los tokens de refresco OAuth guardados en disco (si se desactiva el llavero del SO), los puertos de `codex app-server`, la telemetría (`otel`, `statsig`) y los servidores MCP locales por `stdio` (`codex-mcp`, `rmcp-client`) corren en el anfitrión fuera del sandbox `bwrap` de cada comando.
+
+## Tarjeta de seis comprobaciones (modo sandbox Linux gestionado)
+
+| Prueba | Resultado en modo gestionado | Notas sobre el commit fijado `cfbdbdcc` |
+| :--- | :--- | :--- |
+| 1. Higiene de entrada (Flujo 1) | Parcial / depende del modo | El login OAuth escucha en `127.0.0.1:1455` (respaldo `1457`); `app-server-transport` incorpora `connection_auth.rs`; conviene comprobar la dirección de escucha en modo demonio |
+| 2. Salida fail-closed | Cumple (Linux `bwrap` + `seccomp`) | `CLONE_NEWNET` vacío, cobertura seccomp x32, `AF_VSOCK` denegado; `TransparentTcp` cubre binarios TCP que ignoran proxies vía TUN |
+| 3. Contención DNS | Cumple en `TransparentTcp` / proxy | DNS sintético `198.18.0.0/15` + `fdc0:de00::/32` dentro del sandbox; `TargetCheckedTcpConnector` bloquea IPs privadas, IPv4-mapeadas y NAT64 al conectar |
+| 4. Bloqueo de loopback, LAN e IMDS | Cumple dentro de `bwrap` | Namespace `lo` propio, bloqueo de IPs no públicas al marcar y `AF_UNIX` sueltos denegados por defecto en seccomp |
+| 5. Aislamiento de credenciales | Sólido con proxy/broker | `responses-api-proxy` (clave por `stdin` u OIDC de GitHub) y `secret_substitution.rs` sacan los secretos de los comandos; revisar llavero frente a fichero en `~/.codex` |
+| 6. Auditabilidad por nombre | Cumple para flujos aislados | `attribution_token` por comando, registros `BlockedRequest` y trazas MITM de tamaño de cuerpo; no cubre descargas Origen A desde el proveedor |
+
+## Pruébalo tú mismo: verifica la red de Codex en el commit fijado
+
+Puedes comprobar estas afirmaciones directamente en Linux sin dar nada por supuesto.
+
+### Comprobación 1: Inspecciona las constantes exactas en el commit fijado
+Clona `openai/codex` en el commit `cfbdbdcc` y revisa los rangos DNS sintéticos, las reglas seccomp de x32 y la comprobación estricta de `POST /v1/responses`:
+
+```bash
+git clone --filter=blob:none --no-checkout https://github.com/openai/codex.git /tmp/codex-audit
+git -C /tmp/codex-audit checkout cfbdbdcc4a6308425c91e70d30fca332f1bdd530
+
+grep -nE "V4_BASE|V6_BASE|MAX_NAMES" /tmp/codex-audit/codex-rs/linux-sandbox/src/managed_tcp_dns.rs
+grep -nE "X32_SYSCALL_BIT|AF_VSOCK" /tmp/codex-audit/codex-rs/linux-sandbox/src/seccomp.rs
+grep -nE "POST|/v1/responses|StatusCode\(403\)" /tmp/codex-audit/codex-rs/responses-api-proxy/src/lib.rs
+```
+
+### Comprobación 2: Prueba en local el filtro de ruta de `responses-api-proxy`
+Si compilas o instalas `codex-responses-api-proxy`, puedes comprobar su contrato estricto de ruta y sustitución de cabecera contra un servidor local en `127.0.0.1:18095`:
+
+```bash
+python3 - <<'PY' &
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        auth = self.headers.get("Authorization", "<none>")
+        self.send_response(200); self.end_headers()
+        self.wfile.write(f"upstream got {self.path} auth={auth}\n".encode())
+    def log_message(self, *a): pass
+HTTPServer(("127.0.0.1", 18095), H).serve_forever()
+PY
+UP_PID=$!
+
+printf "sk-real-key-from-stdin\n" | codex-responses-api-proxy \
+  --port 18096 --upstream-url http://127.0.0.1:18095/v1/responses &
+PROXY_PID=$!
+sleep 0.3
+
+# POST exacto a /v1/responses funciona y sustituye la cabecera Authorization falsa:
+curl -sS -X POST -H "Authorization: Bearer fake" http://127.0.0.1:18096/v1/responses -d '{}'
+
+# Cualquier query string u otra ruta devuelve HTTP 403:
+curl -sS -o /dev/null -w "GET /v1/models -> %{http_code}\n" http://127.0.0.1:18096/v1/models
+curl -sS -o /dev/null -w "POST /v1/responses?x=1 -> %{http_code}\n" -X POST http://127.0.0.1:18096/v1/responses?x=1
+
+kill "$PROXY_PID" "$UP_PID"
+```
+
+### Comprobación 3: Traza los sockets reales de una ejecución de Codex
+Al ejecutar `codex` en Linux, captura cada socket hijo y puerto en escucha:
+
+```bash
+strace -f -e trace=network -s 96 -o /tmp/codex-net.trace -- codex exec --sandbox workspace-write "curl -I https://example.com"
+grep -E "socket\(|connect\(|bind\(" /tmp/codex-net.trace | head -n 40
+```
+
+Verás `EPERM` o `ENETUNREACH` en los sockets externos directos dentro del proceso hijo de `bwrap`, mientras el supervisor externo abre la conexión HTTPS hacia `api.openai.com`.

@@ -7,9 +7,9 @@ Cada plataforma de la Parte 1 representa un patrón de red distinto entre los qu
 
 | Orden | Plataforma | Patrón de red principal bajo prueba | Estado |
 | :--- | :--- | :--- | :--- |
-| 1 | OpenCode (`anomalyco/opencode`) | Demonio cliente-servidor (`opencode serve`), salida a múltiples proveedores LLM, MCP local por `stdio` frente a remoto y comportamiento de `HTTP_PROXY` | Siguiente |
-| 2 | Claude Code (por defecto frente a `anthropics/sandbox-runtime`) | CLI comercial de referencia comparado con `bubblewrap` en namespace de red vacío y puente por socket Unix con `socat` | Planificado |
-| 3 | OpenAI Codex CLI (`openai/codex`) | Sandbox del sistema operativo (`bwrap` y `seccomp`, o Seatbelt) junto a un proxy MITM integrado en Rust (`codex-network-proxy`) | Planificado |
+| 1 | [OpenAI Codex CLI](/agents.net/es/audits/codex/) (`openai/codex`) | `bwrap`/`seccomp` en Linux (incluyendo x32 y `AF_VSOCK`), `TransparentTcp` por TUN con DNS sintético `198.18.0.0/15`, proxy MITM en `rama` con sustitución de secretos y `responses-api-proxy` | Publicado |
+| 2 | OpenCode (`anomalyco/opencode`) | Demonio cliente-servidor (`opencode serve`), salida a múltiples proveedores LLM, MCP local por `stdio` frente a remoto y comportamiento de `HTTP_PROXY` | Siguiente |
+| 3 | Claude Code (por defecto frente a `anthropics/sandbox-runtime`) | CLI comercial de referencia comparado con `bubblewrap` en namespace de red vacío y puente por socket Unix con `socat` | Planificado |
 | 4 | Google Gemini CLI (`google-gemini/gemini-cli`) | Redes internas de contenedor y perfiles Seatbelt en macOS con gancho externo de proxy (`GEMINI_SANDBOX_PROXY_COMMAND`) | Planificado |
 | 5 | OpenClaw (directo frente a NVIDIA OpenShell / NemoClaw) | Agente autónomo permanente con acceso amplio a equipo, mensajería y navegador, comparado con aislamiento del kernel y políticas OPA en capa 7 | Planificado |
 | 6 | Síntesis comparativa | Tabla de seis comprobaciones en paralelo entre los cinco agentes resumiendo las carencias estructurales comunes | Planificado |

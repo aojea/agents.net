@@ -97,6 +97,11 @@ export default defineConfig({
               translations: { es: 'Hoja de ruta de auditorías' },
               slug: 'audits/roadmap',
             },
+            {
+              label: 'OpenAI Codex CLI',
+              translations: { es: 'OpenAI Codex CLI' },
+              slug: 'audits/codex',
+            },
           ],
         },
         {
