@@ -1,0 +1,170 @@
+/* Pure technical documentation theme for agents.net */
+:root {
+  --sl-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Crisp neutral dark theme defaults */
+  --sl-color-accent-low: #0f2544;
+  --sl-color-accent: #3b82f6;
+  --sl-color-accent-high: #93c5fd;
+  --sl-color-white: #f8fafc;
+  --sl-color-gray-1: #e2e8f0;
+  --sl-color-gray-2: #cbd5e1;
+  --sl-color-gray-3: #94a3b8;
+  --sl-color-gray-4: #64748b;
+  --sl-color-gray-5: #1e293b;
+  --sl-color-gray-6: #111827;
+  --sl-color-black: #0b0f17;
+
+  /* Diagram design tokens (dark mode) */
+  --diag-bg: #0f1623;
+  --diag-surface: #151f30;
+  --diag-surface-alt: #1a2538;
+  --diag-border: #2b3a55;
+  --diag-border-strong: #475569;
+  --diag-text: #f1f5f9;
+  --diag-muted: #94a3b8;
+  --diag-line: #64748b;
+  --diag-blue: #60a5fa;
+  --diag-blue-bg: #172554;
+  --diag-teal: #2dd4bf;
+  --diag-teal-bg: #112e2e;
+  --diag-indigo: #a78bfa;
+  --diag-indigo-bg: #231b42;
+  --diag-emerald: #34d399;
+  --diag-emerald-bg: #0f2e22;
+  --diag-amber: #fbbf24;
+  --diag-amber-bg: #33220a;
+  --diag-rose: #fb7185;
+  --diag-rose-bg: #38141e;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dbeafe;
+  --sl-color-accent: #1d4ed8;
+  --sl-color-accent-high: #1e3a8a;
+  --sl-color-white: #0f172a;
+  --sl-color-gray-1: #1e293b;
+  --sl-color-gray-2: #334155;
+  --sl-color-gray-3: #64748b;
+  --sl-color-gray-4: #94a3b8;
+  --sl-color-gray-5: #e2e8f0;
+  --sl-color-gray-6: #f8fafc;
+  --sl-color-black: #ffffff;
+
+  /* Diagram design tokens (light mode) */
+  --diag-bg: #f8fafc;
+  --diag-surface: #ffffff;
+  --diag-surface-alt: #f1f5f9;
+  --diag-border: #cbd5e1;
+  --diag-border-strong: #94a3b8;
+  --diag-text: #0f172a;
+  --diag-muted: #475569;
+  --diag-line: #64748b;
+  --diag-blue: #1d4ed8;
+  --diag-blue-bg: #eff6ff;
+  --diag-teal: #0f766e;
+  --diag-teal-bg: #f0fdfa;
+  --diag-indigo: #6d28d9;
+  --diag-indigo-bg: #f5f3ff;
+  --diag-emerald: #047857;
+  --diag-emerald-bg: #ecfdf5;
+  --diag-amber: #b45309;
+  --diag-amber-bg: #fffbeb;
+  --diag-rose: #be123c;
+  --diag-rose-bg: #fff1f2;
+}
+
+/* Wider comfortable reading column for technical diagrams and tables */
+:root {
+  --sl-content-width: 54rem;
+}
+
+/* Crisp heading typography */
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3 {
+  letter-spacing: -0.015em;
+  font-weight: 600;
+}
+
+.sl-markdown-content h2 {
+  margin-top: 2.25rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--sl-color-gray-5);
+}
+
+/* Clean technical tables */
+.sl-markdown-content table {
+  display: table;
+  width: 100%;
+  font-size: 0.9rem;
+  border-collapse: collapse;
+}
+
+.sl-markdown-content th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--sl-color-gray-2);
+  background: var(--sl-color-gray-6);
+}
+
+.sl-markdown-content td code,
+.sl-markdown-content li code,
+.sl-markdown-content p code {
+  font-size: 0.85em;
+  padding: 0.12rem 0.32rem;
+  border-radius: 0.25rem;
+}
+
+/* Technical diagram figure container */
+.diagram-figure {
+  margin: 1.75rem 0;
+  padding: 1rem 1rem 0.75rem;
+  background: var(--diag-bg);
+  border: 1px solid var(--diag-border);
+  border-radius: 0.5rem;
+  overflow-x: auto;
+}
+
+.diagram-figure svg {
+  display: block;
+  width: 100%;
+  min-width: 640px;
+  height: auto;
+  font-family: var(--sl-font);
+}
+
+.diagram-figure svg .mono {
+  font-family: var(--sl-font-mono);
+}
+
+.diagram-figure figcaption {
+  margin-top: 0.75rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--diag-border);
+  font-size: 0.84rem;
+  color: var(--diag-muted);
+  line-height: 1.45;
+}
+
+/* Compact layer badge strip */
+.layer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0 1.5rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.78rem;
+}
+
+.layer-meta span {
+  padding: 0.2rem 0.55rem;
+  border-radius: 0.25rem;
+  background: var(--sl-color-gray-6);
+  border: 1px solid var(--sl-color-gray-5);
+  color: var(--sl-color-gray-2);
+}

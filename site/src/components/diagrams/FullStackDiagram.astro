@@ -1,0 +1,120 @@
+---
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 880 490" role="img" aria-labelledby="full-stack-title">
+    <title id="full-stack-title">The Five-Layer Agentic Networking Stack</title>
+    <defs>
+      <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-line)" />
+      </marker>
+    </defs>
+
+    <!-- Header labels -->
+    <text x="20" y="24" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em">LAYER</text>
+    <text x="155" y="24" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em">COMPONENTS &amp; PROTOCOLS ON THE WIRE</text>
+    <text x="655" y="24" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em">PRIMARY FAILURE MODE</text>
+
+    <!-- Layer 5: Identity & Credentials -->
+    <g transform="translate(20, 38)">
+      <rect width="615" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.25" />
+      <rect x="0" y="0" width="122" height="74" rx="6" fill="var(--diag-emerald)" fill-opacity="0.16" />
+      <text x="14" y="30" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">LAYER 5</text>
+      <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">Identity &amp; Auth</text>
+      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">Who &amp; what scope</text>
+
+      <text x="138" y="27" fill="var(--diag-text)" font-size="12" font-weight="600">API Keys · OAuth 2.1 / PKCE · OIDC / SPIFFE · RFC 8693 · Biscuit</text>
+      <text x="138" y="46" fill="var(--diag-muted)" font-size="11" class="mono">Authorization: Bearer / DPoP · /.well-known/oauth-protected-resource</text>
+      <text x="138" y="63" fill="var(--diag-muted)" font-size="11">Cloud STS federation · Out-of-sandbox PEP header / token injection</text>
+
+      <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
+      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">Ambient credential leak</text>
+      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">Static keys in env or disk</text>
+      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">stolen via prompt injection;</text>
+      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">confused deputy across hops.</text>
+    </g>
+
+    <!-- Layer 4: Agent Protocols -->
+    <g transform="translate(20, 124)">
+      <rect width="615" height="74" rx="6" fill="var(--diag-indigo-bg)" stroke="var(--diag-indigo)" stroke-width="1.25" />
+      <rect x="0" y="0" width="122" height="74" rx="6" fill="var(--diag-indigo)" fill-opacity="0.16" />
+      <text x="14" y="30" fill="var(--diag-indigo)" font-size="11" font-weight="700" class="mono">LAYER 4</text>
+      <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">Agent Protocols</text>
+      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">L7 semantic calls</text>
+
+      <text x="138" y="27" fill="var(--diag-text)" font-size="12" font-weight="600">ACP · LLM APIs · MCP (stdio &amp; HTTP/SSE) · A2A · Provider Tools</text>
+      <text x="138" y="46" fill="var(--diag-muted)" font-size="11" class="mono">JSON-RPC 2.0 · /v1/messages · /v1/responses · /.well-known/agent-card</text>
+      <text x="138" y="63" fill="var(--diag-muted)" font-size="11">Provider-side web_fetch / url_context / remote MCP · UI Markdown fetch</text>
+
+      <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
+      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">Origin &amp; callback confusion</text>
+      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">Provider-side exfil behind</text>
+      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">allowed LLM TLS; ACP/MCP</text>
+      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">host callback escape.</text>
+    </g>
+
+    <!-- Layer 3: TLS & Proxies -->
+    <g transform="translate(20, 210)">
+      <rect width="615" height="74" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
+      <rect x="0" y="0" width="122" height="74" rx="6" fill="var(--diag-teal)" fill-opacity="0.16" />
+      <text x="14" y="30" fill="var(--diag-teal)" font-size="11" font-weight="700" class="mono">LAYER 3</text>
+      <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">TLS &amp; Proxies</text>
+      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">Interception &amp; trust</text>
+
+      <text x="138" y="27" fill="var(--diag-text)" font-size="12" font-weight="600">TLS 1.3 / mTLS · HTTP CONNECT · connect-udp · SOCKS5 · MITM PEP</text>
+      <text x="138" y="46" fill="var(--diag-muted)" font-size="11" class="mono">HTTPS_PROXY · NO_PROXY · RFC 9110 / 9298 / 9209 · SSL_CERT_FILE</text>
+      <text x="138" y="63" fill="var(--diag-muted)" font-size="11">SNI inspection vs. L7 termination · fragmented language CA stores</text>
+
+      <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
+      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">Advisory proxy bypass</text>
+      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">Tools ignore HTTP_PROXY,</text>
+      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">use QUIC/SSH/raw TCP, or</text>
+      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">abuse NO_PROXY loopback.</text>
+    </g>
+
+    <!-- Layer 2: Transport & DNS -->
+    <g transform="translate(20, 296)">
+      <rect width="615" height="74" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.25" />
+      <rect x="0" y="0" width="122" height="74" rx="6" fill="var(--diag-blue)" fill-opacity="0.16" />
+      <text x="14" y="30" fill="var(--diag-blue)" font-size="11" font-weight="700" class="mono">LAYER 2</text>
+      <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">DNS &amp; Transport</text>
+      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">Naming &amp; packets</text>
+
+      <text x="138" y="27" fill="var(--diag-text)" font-size="12" font-weight="600">TCP / UDP / QUIC · /etc/resolv.conf · DoH (RFC 8484) · Virtual DNS</text>
+      <text x="138" y="46" fill="var(--diag-muted)" font-size="11" class="mono">UDP/53 · 198.18.0.0/15 &amp; 100::/64 · EDE 15 (RFC 8914) · IPv4/IPv6</text>
+      <text x="138" y="63" fill="var(--diag-muted)" font-size="11">glibc NSS vs. Go / c-ares resolvers · Happy Eyeballs · CDN IP churn</text>
+
+      <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
+      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">DNS leak &amp; SSRF rebind</text>
+      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">Data exfil in DNS labels;</text>
+      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">TOCTOU rebind to RFC1918</text>
+      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">or 169.254.169.254.</text>
+    </g>
+
+    <!-- Layer 1: Kernel Sockets & OS Isolation -->
+    <g transform="translate(20, 382)">
+      <rect width="615" height="74" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
+      <rect x="0" y="0" width="122" height="74" rx="6" fill="var(--diag-border)" fill-opacity="0.35" />
+      <text x="14" y="30" fill="var(--diag-text)" font-size="11" font-weight="700" class="mono">LAYER 1</text>
+      <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">Sockets &amp; OS</text>
+      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">Kernel boundary</text>
+
+      <text x="138" y="27" fill="var(--diag-text)" font-size="12" font-weight="600">socket() / connect() · netns · seccomp · Seatbelt · tun / veth / vsock</text>
+      <text x="138" y="46" fill="var(--diag-muted)" font-size="11" class="mono">CLONE_NEWNET · AF_UNIX (SCM_RIGHTS) · AF_VSOCK · CAP_NET_RAW · tc</text>
+      <text x="138" y="63" fill="var(--diag-muted)" font-size="11">bwrap · gVisor (runsc) · Firecracker / KVM · KEP-6313 PodNetworkIsolated</text>
+
+      <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
+      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">Unconfined socket surface</text>
+      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">Raw sockets, host netstack</text>
+      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">parsing untrusted packets,</text>
+      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">loopback &amp; Docker sockets.</text>
+    </g>
+
+    <!-- Footer note -->
+    <text x="20" y="478" fill="var(--diag-muted)" font-size="11">
+      Each layer depends on the guarantees below it. Policy at Layer 4 or 5 cannot hold if Layer 1 leaves an unmediated socket path open.
+    </text>
+  </svg>
+  <figcaption>
+    <strong>Figure 1.</strong> The five-layer agentic networking stack, from OS socket primitives at the bottom to workload identity and capability tokens at the top, paired with the dominant failure mode at each boundary.
+  </figcaption>
+</figure>

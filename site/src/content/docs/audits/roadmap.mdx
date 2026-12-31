@@ -1,0 +1,15 @@
+---
+title: Platform Audit Roadmap
+description: Planned empirical network audits for Track 1 across five representative agent architectures.
+---
+
+Each platform in Track 1 was selected because it represents a **distinct networking architecture** that developers and enterprises run today. All audits will use the [Network Audit Methodology](/agents.net/stack/audit-methodology/) with pinned binary digests and repeatable captures.
+
+| Order | Platform | Primary Networking Pattern Under Test | Status |
+| :--- | :--- | :--- | :--- |
+| **1** | **OpenCode** (`anomalyco/opencode`) | Client-server daemon (`opencode serve`), multi-provider LLM egress, local `stdio` vs. remote MCP, and `HTTP_PROXY` compliance. | Next up |
+| **2** | **Claude Code** (default vs. `anthropics/sandbox-runtime`) | Baseline commercial CLI contrasted against Linux `bubblewrap` empty `netns` + `socat` Unix-socket proxy bridging. | Planned |
+| **3** | **OpenAI Codex CLI** (`openai/codex`) | OS sandbox (`bwrap` + `seccomp` / Seatbelt) paired with an embedded Rust MITM network proxy (`codex-network-proxy`). | Planned |
+| **4** | **Google Gemini CLI** (`google-gemini/gemini-cli`) | Container internal networks and macOS Seatbelt profiles paired with a pluggable external proxy hook (`GEMINI_SANDBOX_PROXY_COMMAND`). | Planned |
+| **5** | **OpenClaw** (raw vs. **NVIDIA OpenShell / NemoClaw**) | Always-on autonomous agent with broad messaging/browser/tool reach, contrasted against kernel + L7 OPA egress enforcement. | Planned |
+| **6** | **Cross-Platform Synthesis** | Side-by-side 6-check CISO scorecard across all five agents and the structural gaps that motivate server isolation and zero-trust meshes. | Planned |

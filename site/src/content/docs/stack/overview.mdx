@@ -1,0 +1,62 @@
+---
+title: Full Stack and Six Flows
+description: A generalized networking model for AI agents across five technical layers and six distinct wire flows.
+---
+
+import FullStackDiagram from '../../../components/diagrams/FullStackDiagram.astro';
+import SixFlowsDiagram from '../../../components/diagrams/SixFlowsDiagram.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+Before dissecting any specific agent platform, you need a shared map of what actually runs on a host and which processes open sockets.
+
+A common mental model is simple and wrong: *"a user runs an agent, and the agent sends HTTPS requests to an LLM API."* In reality, the model never touches your machine directly. A local or remote **agent harness** executes a loop on your behalf, spawns child processes, opens listeners, calls external tools, and delegates some network fetches back to the model provider's own cloud.
+
+## The five layers of agent networking
+
+Every connection an agent makes crosses five technical layers. A security policy at an upper layer cannot hold if a lower layer leaves an unmediated bypass path open.
+
+<FullStackDiagram />
+
+1. **[Layer 1 — Sockets and OS Isolation](/agents.net/stack/sockets-and-isolation/):** Determines whether an untrusted process can call `socket()` and `connect()` to reach the host network, loopback sockets, or the host kernel TCP/IP stack at all.
+2. **[Layer 2 — DNS and Transport](/agents.net/stack/dns-tls-and-proxies/):** Controls how hostnames turn into IP addresses, whether DNS itself leaks data, and how TCP, UDP, and QUIC packets leave the sandbox.
+3. **[Layer 3 — TLS and Proxies](/agents.net/stack/dns-tls-and-proxies/):** Mediates encrypted traffic through explicit proxies (`HTTP_PROXY`), `CONNECT` tunnels, or TLS-terminating Policy Enforcement Points (PEPs).
+4. **[Layer 4 — Agent Protocols and Execution Origins](/agents.net/stack/agent-protocols/):** Carries semantic traffic across ACP, LLM inference APIs, provider-side outbound tools, local/remote MCP servers, A2A peers, and background side-channels.
+5. **[Layer 5 — Identity, Tokens, and Credentials](/agents.net/stack/identity-and-credentials/):** Governs how users, workloads, and sub-agents prove identity and attach credentials without exposing long-lived secrets to untrusted code.
+
+## Harness vs. model vs. tools
+
+To reason about traffic accurately, separate four distinct actors that often get conflated:
+
+- **UI / Client:** A terminal interface (TUI), IDE window, web browser, or chat bridge (Slack, Telegram, Discord). In single-binary CLIs this shares a process with the harness; in client-server tools (`opencode serve`, IDE extensions, OpenClaw gateways) it communicates over IPC, loopback HTTP, WebSocket, or ACP.
+- **Agent Harness (Orchestrator):** The control loop that assembles prompts, holds API keys or OAuth sessions, streams tokens from the LLM provider, parses structured tool calls, and dispatches them.
+- **LLM Provider (Inference Backend):** The remote API endpoint (or local model server) that produces text and tool-call JSON. Critically, modern providers also execute **server-side tools** (`web_fetch`, `url_context`, remote MCP connectors) from their own cloud egress IPs.
+- **Tool and Extension Processes:** Child processes spawned by the harness — shell commands (`bash`, `git`, `curl`, `npm`, `pip`), headless browsers (Playwright/Chromium), and local `stdio` MCP servers (`npx`, `uvx`, compiled binaries). Each child brings its own libc, DNS resolver, TLS root store, and proxy behavior.
+
+## The six network flows
+
+Across laptops, CI runners, and production servers, agent traffic breaks down into **six distinct network flows**.
+
+<SixFlowsDiagram />
+
+| Flow | Direction & Process | Typical Protocols | Primary Security Risk |
+| :--- | :--- | :--- | :--- |
+| **Flow 1** | Client ↔ Harness | In-process, `stdio` JSON-RPC (ACP), loopback/remote HTTP & WS | Unauthenticated daemon listeners, `0.0.0.0` exposure, DNS rebinding, ACP callback escape into unsandboxed IDE |
+| **Flow 2** | Harness → LLM Provider | HTTPS, SSE, WebSocket | Prompt/code exfiltration, static API key theft, **provider-side outbound requests** hidden inside allowed LLM TLS |
+| **Flow 3** | Child Tools → Internet | DNS (UDP/53), TCP, UDP/QUIC, SSH (`git`), HTTP/S | Proxy bypass, raw IP egress, DNS tunneling, supply-chain downloads, unintended source IP attribution |
+| **Flow 4** | Harness / Tools → Local & LAN | Loopback TCP, `AF_UNIX`, RFC1918, `169.254.169.254` | Reaching local daemons (Ollama, Docker socket, `opencode serve`), internal corporate services, cloud IMDS SSRF |
+| **Flow 5a** | Local MCP (`stdio`) → External | Arbitrary TCP/UDP/HTTPS from child process | Third-party MCP binaries run on host network outside harness HTTP stack, inheriting ambient env vars |
+| **Flow 5b** | Harness → Remote MCP / A2A | Streamable HTTP, SSE, HTTPS + OAuth/Bearer/Biscuit | Token replay, broad OAuth scopes, confused-deputy delegation across multi-agent hops |
+| **Flow 6** | Harness → Side-Channels | HTTPS, loopback OAuth callback (`127.0.0.1:<port>`) | Unannounced telemetry, auto-updaters, package registries, OAuth callback hijacking |
+
+<Aside type="caution" title="Why partial controls fail">
+Most enterprise deployments try to govern agents by pointing Flow 2 at an internal LLM gateway or setting `HTTPS_PROXY` in the shell. That leaves Flows 1, 3, 4, 5a, and 6 partially or completely unmediated — and still allows data to exit through provider-side tools hidden inside Flow 2.
+</Aside>
+
+## Reading this reference
+
+Work through the stack from the kernel upward:
+
+1. Start with **[Sockets and OS Isolation](/agents.net/stack/sockets-and-isolation/)** to see what the operating system actually permits or blocks.
+2. Continue to **[DNS, TLS, and Proxies](/agents.net/stack/dns-tls-and-proxies/)** to understand why explicit proxies leak and how mandatory name-based interception works.
+3. Read **[Agent Protocols and Execution Origins](/agents.net/stack/agent-protocols/)** to map ACP, MCP, A2A, and provider-side outbound requests.
+4. Finish with **[Identity, Tokens, and OIDC](/agents.net/stack/identity-and-credentials/)** to trace every credential type on the wire.

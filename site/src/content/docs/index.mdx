@@ -1,0 +1,57 @@
+---
+title: Agent Networking Reference
+description: A technical reference for AI agent networking — from kernel sockets and DNS to ACP, MCP, A2A, provider-side tools, OAuth, OIDC, and capability credentials.
+template: splash
+hero:
+  title: How AI Agents Use the Network
+  tagline: A packet-level technical reference covering the full agentic networking stack, empirical audits of real agents, and non-bypassable isolation models.
+  actions:
+    - text: Read the Networking Stack
+      link: /agents.net/stack/overview/
+      icon: right-arrow
+    - text: View Audit Methodology
+      link: /agents.net/stack/audit-methodology/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Why this reference exists
+
+Most engineering guides treat an AI agent as a single HTTP client calling a model API. In practice, an agent running on a laptop or server is a multi-process distributed system. It spawns shells, browsers, and local MCP servers, listens on loopback ports, calls remote tools, carries static keys and OAuth tokens, and can trigger outbound requests directly from a model provider's cloud infrastructure.
+
+When security teams, platform engineers, or CISOs try to answer a simple question — **who connects to what, with which credentials, and how do we audit it?** — the answers are scattered across kernel documentation, RFCs, provider APIs, and proprietary client behavior.
+
+This site documents the entire stack from the bottom up, backed by repeatable packet and syscall measurements.
+
+## Three tracks
+
+<CardGrid>
+  <Card title="1. The Stack and Platform Audits" icon="document">
+    A complete technical reference of every layer from Linux/macOS sockets to OIDC and capability tokens, followed by repeatable black-box network audits of popular agents (OpenCode, Claude Code, Codex CLI, Gemini CLI, OpenClaw).
+  </Card>
+  <Card title="2. Server and Kubernetes Isolation" icon="setting">
+    Why standard CNI, Pod IPs, and sidecars fail for dense, untrusted agents — and how IP-less pods (`KEP-6313`), unprivileged userspace netstacks, and mTLS `CONNECT` boundaries (`aojea/agents.net`) close the gaps.
+  </Card>
+  <Card title="3. Laptop and Cross-Network Identity" icon="approve-check">
+    How local gateways, OIDC enrollment, and offline-attenuated capability tokens (`Biscuit` / `Agent Mesh`) govern agents across developer laptops, private clusters, and NAT without ambient secrets.
+  </Card>
+  <Card title="Reproducible Evidence" icon="open-book">
+    Every empirical claim in the audit track pairs a pinned binary version and SHA256 digest with a repeatable Linux network-namespace probe harness (`strace`, `tcpdump`, mock DNS, and mock proxy).
+  </Card>
+</CardGrid>
+
+## Start with the stack
+
+| Layer | Reference page | Scope |
+| :--- | :--- | :--- |
+| **Overview** | [Full Stack and Six Flows](/agents.net/stack/overview/) | Harness vs. model, five layers, six network flows |
+| **Layer 1** | [Sockets and OS Isolation](/agents.net/stack/sockets-and-isolation/) | `socket()`, `netns`, `bwrap`, `seccomp`, Seatbelt, gVisor, `AF_VSOCK` |
+| **Layers 2–3** | [DNS, TLS, and Proxies](/agents.net/stack/dns-tls-and-proxies/) | Resolvers, DoH, Virtual DNS, `HTTP_PROXY` leaks, `CONNECT`, TLS MITM |
+| **Layer 4** | [Agent Protocols and Origins](/agents.net/stack/agent-protocols/) | ACP, LLM APIs, provider-side tools, local/remote MCP, A2A, telemetry |
+| **Layer 5** | [Identity, Tokens, and OIDC](/agents.net/stack/identity-and-credentials/) | API keys, OAuth 2.1, PKCE, OIDC, SPIFFE, RFC 8693, Biscuit, boundary injection |
+| **Verification** | [Network Audit Methodology](/agents.net/stack/audit-methodology/) | Pinned black-box Linux test rig and 6-check CISO scorecard |
+
+---
+
+> **Transparency note:** This site is maintained in [`aojea/agents.net`](https://github.com/aojea/agents.net). Track 1 (the stack reference and platform audits) is kept strictly factual and reproducible so any engineer can run the same network probes independently and draw their own conclusions.

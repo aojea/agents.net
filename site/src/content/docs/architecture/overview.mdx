@@ -1,0 +1,39 @@
+---
+title: Server and Cross-Network Models
+description: How the empirical gaps from the agent networking stack map to server-side Kubernetes isolation (Track 2) and cross-network identity gateways (Track 3).
+---
+
+The [five-layer networking stack](/agents.net/stack/overview/) exposes a sharp split between two deployment environments: **multi-tenant Linux servers / Kubernetes clusters** and **developer laptops / cross-network teams**. No single layer solves both cleanly.
+
+## Track 2 — Server and Kubernetes isolation (`aojea/agents.net`)
+
+When organizations move agents off developer laptops into shared servers or Kubernetes clusters, standard CNI Pod networking exposes four structural limits: shared host-kernel packet parsing of untrusted guest frames, IP-based `NetworkPolicy` decay behind CDNs, Pod IP exhaustion at high idle density, and sidecar proxies sharing the Pod trust boundary.
+
+The Kubernetes SIG Network model implemented in [`aojea/agents.net`](https://github.com/aojea/agents.net) addresses **Layers 1 through 3** directly:
+
+- **Layer 1 (Isolation):** Runs Pods with no CNI attachment and no Pod IP using **KEP-6313** (`spec.podNetwork: Isolated`), plumbing `tun0` (for `runc`), isolated `veth`/`AF_PACKET` (for `gVisor`), or `AF_VSOCK`/TAP (for KVM microVMs) through DRA + NRI.
+- **Privilege Separation:** Hands raw guest packet descriptors over `AF_UNIX` (`SCM_RIGHTS`) to `kube-netstack`, an unprivileged userspace TCP/IP stack (UID `65534`, zero capabilities, `AF_UNIX`-only `seccomp`, zero keys). The host kernel network stack never parses untrusted guest packets.
+- **Layers 2–3 (Naming and Wire Contract):** Terminates DNS via Virtual DNS (`198.18.0.0/15`, `100::/64`) or policy-checked DoH (RFC 8484 + EDE 15) and forwards every allowed stream over **mTLS HTTP/2 `CONNECT`**, **RFC 9298 `connect-udp`**, and **RFC 9209 `Proxy-Status`** to any external PEP (Envoy, GAIA, `kube-pep`).
+- **Auditability:** Because no direct route exists and literal IPs are refused, every outbound connection produces a structured, name-based audit record attributed to a node-attested workload identity.
+
+For the complete Kubernetes architecture specification, see [`docs/architecture.md`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) in the repository.
+
+## Track 3 — Laptops, identity, and cross-network delegation (`google/agentmesh`)
+
+Developers on macOS, Linux, and Windows laptops cannot run a Linux Kubernetes DRA/NRI node driver — yet they still face ambient API keys, unmanaged MCP servers, and cross-NAT access to internal models and A2A peers.
+
+The cross-network gateway and mesh model (explored in [`google/agentmesh`](https://github.com/google/agentmesh)) targets **Layers 4 and 5** across laptops, containers, and clusters:
+
+- **Local Gateway Boundary:** Runs a local multi-protocol gateway (`agentmesh-node`) in front of coding agents with explicit trust zones (`public`, `mesh`, `offline`), centralizing Flow 2 and Flow 5b visibility without scattering static keys across local tools.
+- **Identity and Offline Attenuation:** Enrolls nodes via OIDC + proof of key possession into short-lived **Biscuit** capability tokens bound to peer ID, user/group facts, and service-name grants (`mcp://`, `a2a://`, `inference://`, `egress://`). Holders append per-task attenuation blocks offline before delegating across sub-agent hops.
+- **Border Translation:** Keeps Biscuits inside the mesh and translates at both borders using standard OAuth/OIDC JWTs and cloud STS exchange.
+
+## How both layers compose
+
+| Responsibility | Transport Isolation Layer (`agents.net`) | L7 Policy, Identity & Mesh Layer (PEP / `agentmesh`) |
+| :--- | :--- | :--- |
+| **Stops raw sockets, DNS leaks, IMDS/RFC1918** | Primary responsibility (Layer 1–2) | Relies on isolation boundary below |
+| **Forces all traffic by hostname to PEP** | Primary responsibility (Layer 2–3) | Receives authenticated `CONNECT` / L7 streams |
+| **Inspects HTTP paths, MCP tool names, A2A tasks** | Out of scope (opaque transport contract) | Primary responsibility (Layer 4) |
+| **Holds real secrets & injects / exchanges STS creds** | Keeps zero secrets in Pod | Primary responsibility (Layer 5) |
+| **Attenuates permissions across multi-agent hops** | Provides node-attested Pod identity | Primary responsibility (Biscuit / RFC 8693) |

@@ -1,0 +1,102 @@
+---
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 880 370" role="img" aria-labelledby="three-origins-title">
+    <title id="three-origins-title">Three Outbound Network Origins for One User Prompt</title>
+    <defs>
+      <marker id="to-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-blue)" />
+      </marker>
+      <marker id="to-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-indigo)" />
+      </marker>
+      <marker id="to-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-amber)" />
+      </marker>
+    </defs>
+
+    <!-- Prompt pill at top -->
+    <rect x="20" y="16" width="840" height="44" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.2" />
+    <text x="36" y="34" fill="var(--diag-muted)" font-size="10" font-weight="700" class="mono">SAME USER PROMPT</text>
+    <text x="36" y="50" fill="var(--diag-text)" font-size="12.5" font-weight="600">"Check https://target.example/status and summarize what it returns."</text>
+    <text x="844" y="42" text-anchor="end" fill="var(--diag-muted)" font-size="11">3 different egress IPs &amp; firewalls depending on tool path</text>
+
+    <!-- Origin A: Provider Cloud -->
+    <g transform="translate(20, 82)">
+      <rect width="268" height="270" rx="6" fill="var(--diag-surface)" stroke="var(--diag-indigo)" stroke-width="1.3" />
+      <rect width="268" height="42" rx="6" fill="var(--diag-indigo-bg)" />
+      <text x="14" y="19" fill="var(--diag-indigo)" font-size="10" font-weight="700" class="mono">ORIGIN A · PROVIDER CLOUD</text>
+      <text x="14" y="34" fill="var(--diag-text)" font-size="12" font-weight="700">Server-Side Tool Execution</text>
+
+      <rect x="14" y="56" width="240" height="46" rx="4" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" />
+      <text x="24" y="75" fill="var(--diag-text)" font-size="11" font-weight="600">Local Harness</text>
+      <text x="24" y="92" fill="var(--diag-muted)" font-size="10" class="mono">HTTPS → api.provider.com</text>
+
+      <line x1="134" y1="102" x2="134" y2="128" stroke="var(--diag-indigo)" stroke-width="1.7" marker-end="url(#to-indigo)" />
+
+      <rect x="14" y="134" width="240" height="58" rx="4" fill="var(--diag-indigo-bg)" stroke="var(--diag-indigo)" stroke-width="1" />
+      <text x="24" y="153" fill="var(--diag-indigo)" font-size="10.5" font-weight="700" class="mono">Anthropic / OpenAI / Google</text>
+      <text x="24" y="170" fill="var(--diag-muted)" font-size="10">web_fetch · url_context ·</text>
+      <text x="24" y="184" fill="var(--diag-muted)" font-size="10">provider-side remote MCP</text>
+
+      <line x1="134" y1="192" x2="134" y2="216" stroke="var(--diag-indigo)" stroke-width="1.7" marker-end="url(#to-indigo)" />
+
+      <rect x="14" y="222" width="240" height="36" rx="4" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
+      <text x="24" y="238" fill="var(--diag-text)" font-size="10.5" font-weight="600">Target sees: Provider Cloud IP</text>
+      <text x="24" y="252" fill="var(--diag-rose)" font-size="9.5">Invisible to your local L4 firewall</text>
+    </g>
+
+    <!-- Origin B: Harness / UI Process -->
+    <g transform="translate(306, 82)">
+      <rect width="268" height="270" rx="6" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.3" />
+      <rect width="268" height="42" rx="6" fill="var(--diag-blue-bg)" />
+      <text x="14" y="19" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">ORIGIN B · HARNESS / UI</text>
+      <text x="14" y="34" fill="var(--diag-text)" font-size="12" font-weight="700">In-Process HTTP Client</text>
+
+      <rect x="14" y="56" width="240" height="46" rx="4" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" />
+      <text x="24" y="75" fill="var(--diag-text)" font-size="11" font-weight="600">LLM returns tool_use</text>
+      <text x="24" y="92" fill="var(--diag-muted)" font-size="10" class="mono">WebFetch / remote MCP / img</text>
+
+      <line x1="134" y1="102" x2="134" y2="128" stroke="var(--diag-blue)" stroke-width="1.7" marker-end="url(#to-blue)" />
+
+      <rect x="14" y="134" width="240" height="58" rx="4" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1" />
+      <text x="24" y="153" fill="var(--diag-blue)" font-size="10.5" font-weight="700" class="mono">Harness or UI Renderer</text>
+      <text x="24" y="170" fill="var(--diag-muted)" font-size="10">Uses harness HTTP stack,</text>
+      <text x="24" y="184" fill="var(--diag-muted)" font-size="10">proxy config &amp; session cookies</text>
+
+      <line x1="134" y1="192" x2="134" y2="216" stroke="var(--diag-blue)" stroke-width="1.7" marker-end="url(#to-blue)" />
+
+      <rect x="14" y="222" width="240" height="36" rx="4" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
+      <text x="24" y="238" fill="var(--diag-text)" font-size="10.5" font-weight="600">Target sees: Host / Corp Proxy IP</text>
+      <text x="24" y="252" fill="var(--diag-muted)" font-size="9.5">Bypasses child-process sandboxes</text>
+    </g>
+
+    <!-- Origin C: Child Tool / Local MCP -->
+    <g transform="translate(592, 82)">
+      <rect width="268" height="270" rx="6" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-width="1.3" />
+      <rect width="268" height="42" rx="6" fill="var(--diag-amber-bg)" />
+      <text x="14" y="19" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">ORIGIN C · CHILD SUBPROCESS</text>
+      <text x="14" y="34" fill="var(--diag-text)" font-size="12" font-weight="700">Shell / Browser / Local MCP</text>
+
+      <rect x="14" y="56" width="240" height="46" rx="4" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" />
+      <text x="24" y="75" fill="var(--diag-text)" font-size="11" font-weight="600">Harness spawns subprocess</text>
+      <text x="24" y="92" fill="var(--diag-muted)" font-size="10" class="mono">bash curl · npx mcp · browser</text>
+
+      <line x1="134" y1="102" x2="134" y2="128" stroke="var(--diag-amber)" stroke-width="1.7" marker-end="url(#to-amber)" />
+
+      <rect x="14" y="134" width="240" height="58" rx="4" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1" />
+      <text x="24" y="153" fill="var(--diag-amber)" font-size="10.5" font-weight="700" class="mono">Arbitrary Binary &amp; Stack</text>
+      <text x="24" y="170" fill="var(--diag-muted)" font-size="10">Own DNS, TLS store &amp; sockets;</text>
+      <text x="24" y="184" fill="var(--diag-muted)" font-size="10">may ignore HTTP_PROXY</text>
+
+      <line x1="134" y1="192" x2="134" y2="216" stroke="var(--diag-amber)" stroke-width="1.7" marker-end="url(#to-amber)" />
+
+      <rect x="14" y="222" width="240" height="36" rx="4" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
+      <text x="24" y="238" fill="var(--diag-text)" font-size="10.5" font-weight="600">Target sees: Raw Host / LAN IP</text>
+      <text x="24" y="252" fill="var(--diag-amber)" font-size="9.5">Can also hit localhost &amp; IMDS</text>
+    </g>
+  </svg>
+  <figcaption>
+    <strong>Figure 5.</strong> Three completely different network origins triggered by the same prompt. Securing only one origin leaves the other two open for unexpected egress, IP attribution leaks, or data exfiltration.
+  </figcaption>
+</figure>
