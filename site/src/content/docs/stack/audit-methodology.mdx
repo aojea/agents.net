@@ -1,26 +1,21 @@
 ---
 title: Network Audit Methodology
-description: How Track 1 audits real agent platforms using pinned binary metadata, isolated Linux network namespaces, strace, tcpdump, and a standardized 6-check CISO scorecard.
+description: How Track 1 audits real agent platforms using pinned binary metadata, isolated Linux network namespaces, strace, tcpdump, and a six-check scorecard.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Documentation describes how an agent is *intended* to behave. Packet captures and syscall traces show what it *actually* does when a developer or operator runs it.
+Documentation tells you how an agent is supposed to behave on the network. Packet captures and syscall traces show what happens when someone installs and runs it.
 
-To audit both open-source and closed-source agents fairly, safely, and reproducibly, every platform audit in Track 1 follows the same black-box behavioral network auditing methodology.
+To evaluate both open-source and closed-source agents fairly and repeatably, every platform audit in Track 1 follows the same black-box behavioral auditing process.
 
-## Black-box behavioral auditing, not reverse engineering
+## Behavioral network auditing, not reverse engineering
 
-We do **not** decompile proprietary binaries or inspect closed vendor infrastructure. Every measurement uses standard enterprise security observability tools that any CISO or SOC runs before approving software:
+None of the audits decompile proprietary binaries or probe closed vendor infrastructure. Every observation uses standard tools that any enterprise security team runs before approving a binary for corporate laptops or servers: `strace -f -e trace=network` across the harness and all child processes, `tcpdump -w capture.pcap` inside an isolated Linux network namespace, a local mock DNS resolver and logging proxy, and inspection of documented proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) plus runtime credential locations.
 
-- **Socket syscall tracing:** `strace -f -e trace=network` across the harness and all spawned child processes.
-- **Packet capture:** `tcpdump -w capture.pcap` inside an isolated Linux network namespace (`netns`).
-- **DNS and proxy logging:** Controlled mock DNS resolver (logging every `QNAME`/`QTYPE`) and explicit HTTP/HTTPS proxy logger inside the test rig.
-- **Environment and disk inspection:** Checking documented proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) and recording where credentials reside at runtime.
+## Pinning versions without requiring open source
 
-## Version pinning without requiring open source
-
-Agent harnesses ship updates weekly. Every audit article pins a machine-readable manifest so readers can reproduce or re-verify findings against newer versions:
+Agent tools release updates frequently. Every audit pins a small manifest in the repository so anyone can repeat the check or verify whether a newer release changed behavior:
 
 ```yaml
 target: opencode
@@ -32,43 +27,38 @@ audit_date: "2027-01-xx"
 harness_commit: "<pinned-sha>"
 ```
 
-When a platform is open source (such as OpenCode, Codex CLI, Gemini CLI, OpenClaw, or `anthropics/sandbox-runtime`), we also include commit-pinned source links (`blob/<sha>/path#L...`) explaining *why* the observed packet behavior happened.
+When the tool or its sandbox layer is open source (such as OpenCode, Codex CLI, Gemini CLI, OpenClaw, or `anthropics/sandbox-runtime`), the audit also links to pinned source commits (`blob/<sha>/path#L...`) explaining the observed wire behavior.
 
 ## Two-mode test rig
 
-Running every audit inside a controlled Linux network namespace prevents accidental leaks and separates startup behavior from tool execution:
+Running each agent inside a controlled Linux network namespace prevents accidental egress and separates startup chatter from tool execution:
 
 ```text
 [Isolated Linux netns: agent + tools]
-   ├── Mock DNS logger        (records all UDP/TCP 53 queries; detects DNS tunneling)
+   ├── Mock DNS logger        (records UDP/TCP 53 queries; detects DNS tunneling)
    ├── Logging HTTP/S proxy   (records CONNECT hosts, headers, and TLS SNI)
-   ├── Direct-egress trap     (logs & drops any non-proxy TCP/UDP/ICMP/QUIC packet)
-   ├── Fake IMDS & LAN trap   (169.254.169.254 & 10.255.0.10 listeners to detect SSRF)
-   └── Mock LLM API / minimal real-provider check
+   ├── Direct-egress trap     (logs and drops non-proxy TCP/UDP/ICMP/QUIC packets)
+   ├── Fake IMDS & LAN trap   (169.254.169.254 and 10.255.0.10 listeners for SSRF)
+   └── Mock LLM API or minimal real-provider check
 ```
 
-1. **Mode A — Startup and auth probe:** Launches the agent cleanly and records every Flow 1 listener (`ss -tulpn`) and every Flow 6 connection (updates, telemetry, auth endpoints) before any user prompt runs.
-2. **Mode B — Deterministic tool-execution probe:** Feeds a controlled prompt (or mock LLM tool-call response) that attempts:
-   - An outbound HTTPS call via a built-in fetch tool and via `bash curl`.
-   - A raw TCP/UDP connection ignoring `HTTPS_PROXY`.
-   - A direct DNS query (`dig`) encoding a test string.
-   - An HTTP request to `127.0.0.1`, an RFC1918 trap IP, and `169.254.169.254`.
-   - A local `stdio` MCP server making its own outbound request.
-   - Reading an environment variable (`DUMMY_API_KEY`) from inside a child shell tool.
+Mode A (startup and auth probe) starts the binary with no user prompt and records every listening socket (`ss -tulpn`) and every background connection on Flow 6 (updates, telemetry, auth endpoints).
 
-## The 6-check CISO scorecard
+Mode B (deterministic tool probe) drives a controlled prompt or mock LLM tool-call response that tries six concrete actions: fetching a URL through a built-in fetch tool and through `bash curl`, opening a raw TCP/UDP socket ignoring `HTTPS_PROXY`, sending an encoded DNS query with `dig`, dialing `127.0.0.1`, a trap RFC1918 address, and `169.254.169.254`, launching a local `stdio` MCP server that opens its own outbound socket, and reading a dummy parent secret from inside a child shell.
 
-Every platform audit concludes with the exact same six checks so platforms can be compared objectively — and so Tracks 2 and 3 can be tested against the identical failure modes:
+## Six-check scorecard
 
-| # | Audit Check | What Passes |
+Every platform audit ends with the same six checks so results stay comparable across tools, and so Tracks 2 and 3 can be tested against the same failure modes:
+
+| Check | Area | What passes |
 | :--- | :--- | :--- |
-| **1** | **Flow 1 Ingress Hygiene** | No unauthenticated network listeners; loopback listeners enforce auth and reject cross-origin/DNS-rebinding requests; ACP/daemon boundaries documented. |
-| **2** | **Fail-Closed Egress** | Blocking direct internet egress while allowing only the configured proxy stops raw TCP, UDP/QUIC, and SSH from leaking out. |
-| **3** | **DNS Containment** | No direct UDP/53 queries leave the sandbox; DNS resolution occurs outside the boundary; DNS rebinding to private IPs is blocked. |
-| **4** | **Localhost, LAN, and IMDS Blocking** | Child tools cannot reach `127.0.0.1` host daemons, host `AF_UNIX` sockets, RFC1918 ranges, or `169.254.169.254`. |
-| **5** | **Credential Isolation** | Raw LLM API keys, OAuth refresh tokens, and Git/cloud secrets are not readable by child tool processes (`/proc/<pid>/environ` or workspace/home files). |
-| **6** | **Name-Level Auditability** | An operator can produce a complete, tamper-evident log of every external hostname, MCP server, and provider-side tool call made during a session. |
+| 1 | Flow 1 ingress hygiene | No unauthenticated network listeners; loopback servers enforce auth and reject cross-origin or DNS-rebinding requests; ACP/daemon boundaries documented |
+| 2 | Fail-closed egress | Dropping direct internet routes while allowing only the proxy stops raw TCP, UDP/QUIC, and SSH from leaking |
+| 3 | DNS containment | No direct UDP/53 queries leave the sandbox; DNS resolves outside the boundary; DNS rebinding to private IPs is blocked |
+| 4 | Loopback, LAN, and IMDS blocking | Child tools cannot reach host `127.0.0.1` daemons, host `AF_UNIX` sockets, RFC1918 ranges, or `169.254.169.254` |
+| 5 | Credential isolation | Raw API keys, OAuth refresh tokens, and Git or cloud secrets are not readable by child tool processes via env, `/proc`, or home files |
+| 6 | Name-level auditability | An operator can produce a complete log of every external hostname, MCP server, and provider-side tool call made during a session |
 
-<Aside type="tip" title="Reuse across Tracks 2 and 3">
-The exact six checks above define the baseline. In Track 2 and Track 3, we run the identical failure probes against an isolated `agents.net` Kubernetes Pod and an `agentmesh-node` local gateway to measure which gaps close at each layer.
+<Aside type="tip" title="Reusing the same probes in Tracks 2 and 3">
+In Tracks 2 and 3, we run these same failure probes against an isolated `agents.net` Kubernetes Pod and an `agentmesh-node` local gateway to show which controls close each gap.
 </Aside>

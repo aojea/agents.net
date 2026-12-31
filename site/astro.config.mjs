@@ -9,7 +9,7 @@ export default defineConfig({
       title: 'agents.net',
       tagline: 'Technical reference for AI agent networking, isolation, and identity',
       description:
-        'A technical reference dissecting the full networking stack of AI agents — from kernel sockets and DNS to ACP, MCP, A2A, provider-side tools, OAuth, OIDC, and capability credentials.',
+        'A hands-on technical guide to the AI agent networking stack, from kernel sockets and DNS to ACP, MCP, A2A, provider-side tools, OAuth, OIDC, and capability credentials.',
       social: [
         {
           icon: 'github',
