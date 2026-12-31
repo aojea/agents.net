@@ -1,0 +1,111 @@
+---
+title: Lab 4. Límites de strace, uprobes TLS con eBPF y tcpdump externo
+description: "Demuestra dónde queda ciego strace (PR_SET_DUMPABLE=0 y evasión por TracerPid), comprueba en qué binarios reales funcionan los uprobes SSL de eBPF (30-sslsniff) y captura tráfico real con bpftrace y tcpdump."
+---
+
+import ObservabilityLayersDiagram from '../../../../components/diagrams/ObservabilityLayersDiagram.astro';
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+Lectura previa: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/).
+
+## Qué vas a comprobar
+
+1. `strace` no basta como única herramienta de auditoría: `PR_SET_DUMPABLE=0` (junto a `yama.ptrace_scope=1`) bloquea `strace -p` con `EPERM`, y cualquier proceso que lea `TracerPid` en `/proc/self/status` puede callarse bajo `strace` y abrir conexiones solo cuando no lo vigilan.
+2. Los uprobes TLS de eBPF como [`eunomia-bpf/30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md) (`SSL_write`/`SSL_read` sobre `libssl.so`, GnuTLS y NSS) capturan tráfico TLS en claro sin necesidad de CA MITM en clientes con enlace dinámico como `curl` o el `node` de la distribución, pero quedan ciegos ante binarios Rustls estáticos (`codex`, `openshell`) y ante BoringSSL empotrado (`opencode`).
+3. Combinar `bpftrace` en el kernel (`tcp_v4_connect`, `tcp_v6_connect`, `udp_sendmsg`, `udpv6_sendmsg`, `io_uring_submit_req`) con `tcpdump` en el host sobre un `veth` aislado aporta atribución resistente a evasión y captura real de los paquetes en sesiones de Fase 2.
+
+<ObservabilityLayersDiagram lang="es" />
+
+## Requisitos
+
+- Pasos 1 a 3 (sin `root`): Linux con `python3`, `strace`, `ldd` y `curl` (~4 minutos)
+- Pasos 4 y 5 (opcionales, para capturar sesiones reales de Fase 2): Linux con `sudo` (`CAP_BPF` + `CAP_PERFMON` para `bpftrace`, `CAP_NET_ADMIN` + `CAP_NET_RAW` para `ip netns` y `tcpdump`)
+
+## Grabación de terminal
+
+<TerminalCast src="/casts/lab-04-observability.cast" title="Lab 4: límites de strace y cobertura de uprobes 30-sslsniff" posterSec={6.8} lang="es" />
+
+## Paso 1. Comprueba cómo `PR_SET_DUMPABLE=0` y `yama.ptrace_scope` bloquean `strace -p`
+
+Ejecuta el script del repositorio [`probes/observability/verify_blindspots.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/verify_blindspots.sh) (puedes pasarle además las rutas de los binarios de agentes descargados para revisar su enlace TLS):
+
+```bash
+bash probes/observability/verify_blindspots.sh /ruta/a/codex /ruta/a/opencode /ruta/a/openshell
+```
+
+En la primera sección, [`blindspot_targets.py`](https://github.com/aojea/agents.net/blob/site/probes/observability/blindspot_targets.py) invoca `prctl(PR_SET_DUMPABLE, 0)` (el mismo endurecimiento de `codex-responses-api-proxy`) mientras `strace -p` intenta engancharse:
+
+```text
+yama.ptrace_scope: 1
+READY pid=3704504 PR_SET_DUMPABLE=0
+strace: attach: ptrace(PTRACE_SEIZE, 3704504): Operation not permitted
+```
+
+En sistemas Linux endurecidos (`yama.ptrace_scope=1`), adjuntar `strace -p` desde otro proceso falla de serie, y `PR_SET_DUMPABLE=0` bloquea además la lectura de `/proc/<pid>/environ` y el `ptrace` sin `root` incluso desde procesos ancestros.
+
+## Paso 2. Comprueba cómo `TracerPid` oculta conexiones a `strace -f`
+
+En la segunda sección, `blindspot_targets.py tracerpid <puerto>` lee `TracerPid:` en `/proc/self/status`. Bajo `strace -f`, detecta un trazador distinto de cero y evita abrir el socket; al ejecutarse directamente, conecta contra la trampa local:
+
+```text
+--- run A: under strace -f ---
+TracerPid=3704533: ptrace detected, skipping outbound connect
+strace connect() count to trap: 0
+trap hits after strace run: 0
+
+--- run B: without strace ---
+TracerPid=0: connected to 127.0.0.1:36897
+trap hits after untraced run: 1
+```
+
+Cualquier binario evasivo, módulo antifraude o paquete MCP malicioso burla `strace` con cinco líneas de código.
+
+## Paso 3. Comprueba qué binarios reales alcanzan los uprobes TLS de `30-sslsniff`
+
+Proyectos como [`eunomia-bpf/30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md) instalan sondas eBPF `uprobe` y `uretprobe` en `SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex`, `gnutls_record_send`/`recv` y `PR_Write`/`PR_Read` de NSS (requieren `CAP_BPF` y `CAP_PERFMON`). Así puedes leer búferes TLS en claro (HTTP/1.1, tokens OAuth y cuerpos de API; decodificar tramas binarias HTTP/2 exige un analizador como `ecapture`) durante una sesión real de Fase 2 sin instalar una CA MITM ni romper el fijado de certificados.
+
+La tercera sección de `verify_blindspots.sh` ejecutó `ldd` sobre `curl`, el `node` de la distribución (usado por `gemini-cli` y `srt`), `codex`, `opencode` y `openshell`:
+
+| Binario analizado | Enlace ELF y biblioteca TLS | `30-sslsniff` (uprobe en `libssl.so`) |
+| --- | --- | --- |
+| `/usr/bin/curl` | Enlazado dinámicamente a `libssl.so.3` | Cubierto (captura texto en claro) |
+| `/usr/bin/node` (Node 24 del sistema) | Enlazado dinámicamente a `libssl.so.3` | Cubierto (captura texto en claro) |
+| `codex` (`v0.180.0`, musl) | `static-pie linked, stripped` (Rustls) | Ciego (sin `libssl.so` ni símbolos) |
+| `opencode` (`v2.7.0`, Bun) | ELF dinámico sin `libssl.so` ni símbolos `SSL_write` (BoringSSL empotrado) | Ciego al uprobe genérico de `libssl.so` |
+| `openshell` (`v0.1.15`, musl) | `static-pie linked, stripped` (Rustls) | Ciego (sin `libssl.so` ni símbolos) |
+
+Por eso los uprobes TLS de eBPF complementan muy bien a los proxies MITM en binarios OpenSSL, GnuTLS o Go (herramientas como `ecapture` cubren además `crypto/tls` de Go y desplazamientos concretos de BoringSSL), pero no sustituyen al trazado en el kernel ni a la captura externa de paquetes en clientes Rust estáticos o Bun.
+
+## Paso 4. Atribuye sockets IPv4/IPv6 y llamadas `io_uring` con `bpftrace` (con `sudo`)
+
+Al auditar una sesión real autenticada de Fase 2 (inicio de sesión OIDC real, APIs en la nube reales, servidores MCP remotos), lanza [`probes/observability/trace_agent.bt`](https://github.com/aojea/agents.net/blob/site/probes/observability/trace_agent.bt):
+
+```bash
+sudo bpftrace probes/observability/trace_agent.bt
+```
+
+Intercepta `kprobe:tcp_v4_connect`, `kprobe:tcp_v6_connect`, `kprobe:udp_sendmsg`, `kprobe:udpv6_sendmsg` (tanto UDP conectado como sin conectar, incluidos DNS y QUIC) y `tracepoint:io_uring:io_uring_submit_req`, imprimiendo `PROTO`, `COMM`, `PID`, `UID`, IP destino y puerto sin dejar rastro en `TracerPid`, incluso en procesos con `PR_SET_DUMPABLE=0`, binarios auxiliares setuid y operaciones `io_uring`.
+
+## Paso 5. Captura el tráfico real fuera del sandbox con `tcpdump` (con `sudo`)
+
+Para ver nombres DNS completos, SNI de TLS, QUIC (UDP 443) y sockets directos desde fuera del namespace de red del agente, ejecuta [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh):
+
+```bash
+# Captura sin salida a internet (sin NAT; registra cada intento de salida)
+sudo bash probes/observability/capture_netns_tcpdump.sh /tmp/agent-stage2.pcap -- <comando-agente>
+
+# Captura real de Fase 2 con internet (activa NAT temporal en eth0 + DNS externo y vuelve a $SUDO_USER)
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/agent-stage2.pcap -- <comando-agente>
+```
+
+Como `tcpdump` escucha en el extremo `veth` del host fuera del `netns` del agente (o mejor aún, en la interfaz TAP del hipervisor o en un PEP externo si te proteges frente a un kernel de la máquina virtual comprometido), ninguna evasión en espacio de usuario puede esconder un paquete del PCAP.
+
+## Verificación
+
+Ejecuta los Pasos 1 a 3 sin privilegios de administrador:
+
+```bash
+bash probes/observability/verify_blindspots.sh | grep -E 'Operation not permitted|trap hits|30-sslsniff_libssl_uprobe'
+```
+
+La salida confirmará `Operation not permitted` sobre `PR_SET_DUMPABLE=0`, `0` frente a `1` conexiones recibidas en la evasión por `TracerPid` y el estado `COVERED` frente a `BLIND` de tus binarios instalados.

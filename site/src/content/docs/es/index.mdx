@@ -1,10 +1,10 @@
 ---
 title: Redes para agentes paso a paso
-description: "Cómo usan los agentes de IA los sockets de Linux, el DNS, los proxies y las credenciales, comprobado con trazas de strace, laboratorios reproducibles y auditorías reales."
+description: "Cómo usan los agentes de IA los sockets de Linux, el DNS, los proxies y las credenciales, comprobado con trazas de strace, laboratorios reproducibles, auditorías reales y casos de estudio."
 template: splash
 hero:
   title: Cómo usan la red los agentes de IA
-  tagline: Trazas reales de strace, laboratorios en Linux y auditorías empíricas de cinco plataformas.
+  tagline: Trazas reales de strace, laboratorios en Linux, auditorías empíricas de cinco plataformas y análisis de incidentes reales.
   actions:
     - text: Empezar por los seis flujos
       link: /agents.net/es/stack/overview/
@@ -37,13 +37,11 @@ gemini --skip-trust -p "say ok" (v0.74.1)
 
 Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis caminos distintos, lanza subprocesos que heredan claves y acceso al `loopback` local, y puede pedir al proveedor del modelo que descargue URLs desde IPs en la nube que jamás aparecerán en tu cortafuegos.
 
-Cada afirmación de esta guía se apoya en comandos que puedes ejecutar en tu propio Linux, grabaciones reales de terminal y scripts de prueba publicados en el repositorio.
-
 ## Por dónde empezar según tu perfil
 
-- Dirección de seguridad o CISO (5 min): revisa la [comparativa de plataformas y la política para portátiles](/agents.net/es/audits/comparison/) y sigue con la [hoja de ruta para servidores y mallas](/agents.net/es/architecture/overview/).
-- Ingeniería de plataforma (15 min): lee [los seis flujos de tráfico](/agents.net/es/stack/overview/) y prueba el [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) para comprobar el aislamiento de kernel en tu máquina.
-- Auditoría de seguridad o redes (10 min): descarga los scripts descritos en [cómo auditar cualquier agente](/agents.net/es/audits/methodology/) y consulta los informes de la Parte 3.
+- Dirección de seguridad o CISO (5 min): revisa la [comparativa de plataformas y la política para portátiles](/agents.net/es/audits/comparison/), los [casos de estudio reales](/agents.net/es/case-studies/dgt-artex/) y la [hoja de ruta para servidores y mallas](/agents.net/es/architecture/overview/).
+- Ingeniería de plataforma (15 min): lee [los seis flujos de tráfico](/agents.net/es/stack/overview/) y completa del [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) al [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/) en tu propio equipo Linux.
+- Auditoría de seguridad o redes (10 min): descarga los scripts de Fase 1 y Fase 2 (`30-sslsniff`, `bpftrace`, `tcpdump`) en [cómo auditar cualquier agente](/agents.net/es/audits/methodology/) y consulta los informes de la Parte 3.
 
 ## Índice completo
 
@@ -64,20 +62,28 @@ Cada afirmación de esta guía se apoya en comandos que puedes ejecutar en tu pr
 | [Lab 1. Namespaces vacíos y puentes](/agents.net/es/labs/01-namespaces-and-sockets/) | Corta todo el tráfico IP con `unshare -Urn` y abre un único paso controlado por `AF_UNIX` | Linux, `unshare`, `socat`, `strace` (~3 min) |
 | [Lab 2. Evasión de proxies y fugas DNS](/agents.net/es/labs/02-proxies-dns-and-leaks/) | Reproduce el comportamiento de `HTTP_PROXY` en `curl`, esquiva un proxy con una sola opción y cierra UDP 53 | Linux, `curl`, `python3` (~4 min) |
 | [Lab 3. Fronteras de credenciales](/agents.net/es/labs/03-credential-boundaries/) | Lee un secreto del proceso padre en `/proc/ppid/environ` y muévelo a un proxy externo | Linux, `curl`, `python3` (~4 min) |
+| [Lab 4. Límites de `strace`, eBPF y `tcpdump`](/agents.net/es/labs/04-real-traffic-and-observability/) | Demuestra `PR_SET_DUMPABLE=0` y evasión por `TracerPid`, audita cobertura de `30-sslsniff` y captura tráfico de Fase 2 con `bpftrace` y `tcpdump` | Linux, `strace`, `ldd`, `python3` (+ `sudo` opcional para eBPF/`tcpdump`) |
 
 ### Parte 3. Auditorías reales
 
 | Auditoría | Versión probada | Hallazgo principal |
 | --- | --- | --- |
-| [Comparativa de plataformas](/agents.net/es/audits/comparison/) | 5 plataformas (dic 2026) | Matriz comparativa y reglas prácticas para portátiles corporativos |
+| [Comparativa de plataformas](/agents.net/es/audits/comparison/) | 5 plataformas (dic. 2026) | Matriz comparativa y reglas prácticas para portátiles corporativos |
 | [OpenAI Codex CLI](/agents.net/es/audits/codex/) | `rust-v0.180.0` | Activar `network_access=true` devuelve el subproceso al `netns` del host; `--ephemeral` sigue llamando a `ab.chatgpt.com` y `github.com` |
 | [Claude Code y srt](/agents.net/es/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | `netns` vacío y bloqueo `seccomp` en `AF_UNIX`/`AF_VSOCK`, aunque el hijo hereda variables de entorno y `0.0.83` no fijaba IPs tras DNS |
 | [OpenCode](/agents.net/es/audits/opencode/) | `v2.7.0` | `serve` ya genera una contraseña aleatoria de 43 caracteres, pero `run` llama a `models.opencode.ai` y sondea `11434`, `1234` y `8000` |
 | [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | Incluso contra un servidor local llama a `play.googleapis.com`; los perfiles Seatbelt de macOS fijan salida al `:8877` y dejan abierto `:9229` |
 | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes con controles en JS dentro de pasarelas de SO; `openshell policy lint` se ejecuta sin red pero acepta URLs completas en `host:` |
-| [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) | Scripts reutilizables | Comprobaciones con `strace`, `ss`, API falsa y `/proc` empleadas en toda la serie |
+| [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) | Metodología Fase 1 + Fase 2 | Base local con API falsa más captura real autenticada (`30-sslsniff`, `bpftrace`, `tcpdump` externo) |
 
-### Parte 4. Cómo resolverlo
+### Parte 4. Casos de estudio
+
+| Caso de estudio | Incidente / artefacto | Lección principal de red |
+| --- | --- | --- |
+| [La DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/) | Operación Gridlock (dic. 2026) y `RuoJi6/ARTEX` (`v0.3.44`) | Enrutar el Flujo 1 por un LLM remoto o local no oculta las herramientas del Flujo 2 (`nmap`, `curl`, `webfetch`) que salen desde la IP del host |
+| [Claude Desktop y Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/) | `umber-finch.bin` (15-27 dic. 2026) | Los módulos del Flujo 6 diferidos y activados en remoto pasan desapercibidos en pruebas cortas de Fase 1 y exigen controles continuos en frontera |
+
+### Parte 5. Cómo resolverlo
 
 | Capítulo | Enfoque |
 | --- | --- |

@@ -1,0 +1,63 @@
+---
+title: Claude Desktop Umber Finch
+description: "Why Anthropic's December 2026 remotely-keyed fingerprinting module (umber-finch.bin) proves that short mock startup audits cannot catch delayed Flow 6 traffic."
+---
+
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+Between December 15 and December 27, 2026, Anthropic shipped an undisclosed fraud-prevention module codenamed Umber Finch inside Claude Desktop builds for Windows, macOS, and Linux. Independent researchers discovered the encrypted payload (`umber-finch.bin`) over Christmas weekend, triggering public backlash (with many commentators calling it spyware or a "rootkit") before Anthropic disabled the remote trigger, removed the module, and promised to delete collected data.
+
+Umber Finch was not a kernel rootkit: it ran with normal user-space privileges inside the Electron desktop app, without touching the OS kernel. For agent-networking audits, its activation mechanism still breaks a common testing assumption.
+
+## Why mock-only startup audits missed it
+
+In our Stage 1 CLI audits (`codex`, `opencode`, `gemini-cli`), pointing the harness at a local `127.0.0.1` mock server caught startup Flow 6 destinations immediately (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com`).
+
+Umber Finch behaved differently in three ways documented by researchers and acknowledged in Anthropic's response:
+
+1. Dormant encrypted payload on disk: `umber-finch.bin` shipped encrypted inside the app bundle and stayed inactive at launch.
+2. Remote server unlock roughly 30 seconds after login: Anthropic's backend pushed a decryption key via a Flow 6 feature flag only to a subset of real authenticated consumer accounts (under 10% of Free, Pro, Max, and Ultra users; Anthropic stated Enterprise, Team, and API accounts were excluded).
+3. Broad local host and network collection: once unlocked, the module ran over 150 local system queries (machine GUIDs, TPM endorsement keys, BitLocker and Secure Boot state, antivirus status, open ports, local IP/routing tables, proxy, DNS, and VPN configuration, plus a 5-second input activity counter) and uploaded the fingerprint back over Flow 6.
+
+Run a 5-second Stage 1 mock test against an app designed like that and you will observe zero suspicious queries and zero telemetry uploads. The payload only wakes up after a real authenticated login receives a server-side unlock signal and waits past the initial startup window.
+
+## Reproduce the Stage 1 blind spot and the boundary fix
+
+We built a benign local simulator ([`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py)) driven by [`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh). In Stage 1 (mock server returning `unlock: false`), the client stays silent. In Stage 2 (authenticated server returning `unlock: true` with a delay), the client collects benign local metadata (`os`, `machine`, proxy env variable names) and posts it to a Flow 6 collector unless a default-deny egress allowlist proxy blocks it.
+
+<TerminalCast src="/casts/case-studies-validation.cast" title="Case Studies: ARTEX Flow 1/2 split and Umber Finch delayed Flow 6" posterSec={4.8} />
+
+Run it locally:
+
+```bash
+bash probes/case-studies/verify_case_studies.sh
+```
+
+Observed output:
+
+```text
+=== Case Study 2: Remotely-keyed delayed Flow 6 (Umber Finch pattern) ===
+--- Stage 1: Local mock (no unlock key) ---
+flow1_status=200 unlock=False
+flow6_action=dormant (no unlock key returned)
+collector_hits_after_stage1: 0
+
+--- Stage 2: Authenticated server sends unlock flag (no egress PEP) ---
+flow1_status=200 unlock=True
+flow6_action=sent status=200
+collector_hits_after_stage2_open: 1
+
+--- Stage 2: Authenticated server sends unlock flag (behind default-deny allowlist PEP) ---
+flow1_status=200 unlock=True
+flow6_action=blocked status=403
+collector_hits_after_stage2_pep: 1
+PEP decision log:
+{"action": "ALLOW", "method": "POST", "url": "http://127.0.0.1:43751/v1/login"}
+{"action": "DENY", "method": "POST", "url": "http://127.0.0.1:41945/telemetry"}
+```
+
+## What this changes for your audit and security posture
+
+1. Keep Stage 1 mocks for fast regression testing of local harness plumbing, then run Stage 2 captures over real authenticated sessions lasting several minutes (see [How to audit any agent](/agents.net/audits/methodology/) and [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)).
+2. Assume any closed-source desktop harness can activate dormant Flow 6 collectors remotely via feature flags. One-time install-day reviews go stale the moment a server flips a flag.
+3. Enforce continuous default-deny egress policy outside the agent process (so unknown telemetry endpoints fail closed with `403` even if unlocked remotely) and separate high-trust host credentials, TPM access, and local network tables from the agent runtime.

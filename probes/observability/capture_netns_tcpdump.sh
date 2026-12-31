@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Capture wire-level packets from an isolated agent network namespace using host-side tcpdump.
+# Requires root (CAP_NET_ADMIN + CAP_NET_RAW) to create the veth pair and run tcpdump.
+#
+# Notes for Stage 2 real internet sessions:
+#   - By default, this script isolates the namespace with no outbound NAT (proving every
+#     egress attempt on the veth). To reach real internet endpoints (OAuth/cloud APIs),
+#     enable host IPv4 forwarding + NAT masquerading on your outbound NIC and provide a
+#     non-loopback DNS server via /etc/netns/<ns>/resolv.conf (on systemd-resolved hosts,
+#     127.0.0.53 is unreachable inside the isolated netns).
+#   - Pass --nat <outbound-if> (e.g. --nat eth0) to enable temporary NAT + DNS 1.1.1.1.
+#   - When invoked via sudo, drops back to $SUDO_USER before executing the agent command.
+#
+# Usage:
+#   sudo bash probes/observability/capture_netns_tcpdump.sh [--nat eth0] /tmp/agent.pcap -- <agent-command...>
+set -euo pipefail
+
+NAT_IF=""
+if [[ "${1:-}" == "--nat" ]]; then
+  NAT_IF="${2:-}"
+  shift 2
+fi
+
+if [[ $# -lt 3 || "$2" != "--" ]]; then
+  echo "usage: sudo $0 [--nat <outbound-if>] <output.pcap> -- <command...>" >&2
+  exit 1
+fi
+
+PCAP="$1"
+shift 2
+NS="ag$$"
+VETH_HOST="ah-$$"
+VETH_NS="an-$$"
+TCPDUMP_PID=""
+ORIG_FWD=""
+NAT_ADDED=0
+
+cleanup() {
+  [[ -n "${TCPDUMP_PID}" ]] && kill "${TCPDUMP_PID}" 2>/dev/null || true
+  if [[ "${NAT_ADDED}" -eq 1 && -n "${NAT_IF}" ]]; then
+    iptables -t nat -D POSTROUTING -s 10.200.200.0/24 -o "${NAT_IF}" -j MASQUERADE 2>/dev/null || true
+    [[ -n "${ORIG_FWD}" ]] && sysctl -qw "net.ipv4.ip_forward=${ORIG_FWD}" 2>/dev/null || true
+  fi
+  rm -rf "/etc/netns/${NS}" 2>/dev/null || true
+  ip netns del "${NS}" 2>/dev/null || true
+  ip link del "${VETH_HOST}" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+ip netns add "${NS}"
+ip link add "${VETH_HOST}" type veth peer name "${VETH_NS}"
+ip link set "${VETH_NS}" netns "${NS}"
+ip addr add 10.200.200.1/24 dev "${VETH_HOST}"
+ip link set "${VETH_HOST}" up
+ip netns exec "${NS}" ip link set lo up
+ip netns exec "${NS}" ip addr add 10.200.200.2/24 dev "${VETH_NS}"
+ip netns exec "${NS}" ip link set "${VETH_NS}" up
+ip netns exec "${NS}" ip route add default via 10.200.200.1
+
+if [[ -n "${NAT_IF}" ]]; then
+  ORIG_FWD="$(sysctl -n net.ipv4.ip_forward)"
+  sysctl -qw net.ipv4.ip_forward=1
+  iptables -t nat -A POSTROUTING -s 10.200.200.0/24 -o "${NAT_IF}" -j MASQUERADE
+  NAT_ADDED=1
+  mkdir -p "/etc/netns/${NS}"
+  printf 'nameserver 1.1.1.1\n' > "/etc/netns/${NS}/resolv.conf"
+fi
+
+# Capture on the host-side peer: invisible to TracerPid, catches io_uring, PR_SET_DUMPABLE=0, and raw sockets.
+tcpdump -i "${VETH_HOST}" -s 0 -w "${PCAP}" 2>/dev/null &
+TCPDUMP_PID=$!
+sleep 0.4
+
+echo "Running inside netns ${NS} while capturing host veth ${VETH_HOST} -> ${PCAP}"
+if [[ -n "${SUDO_USER:-}" ]]; then
+  ip netns exec "${NS}" sudo -u "${SUDO_USER}" -E -- "$@" || true
+else
+  ip netns exec "${NS}" "$@" || true
+fi
+sleep 0.4
+kill "${TCPDUMP_PID}" 2>/dev/null || true
+wait "${TCPDUMP_PID}" 2>/dev/null || true
+TCPDUMP_PID=""
+
+echo "=== Summary of captured packets (DNS, TCP SYN, UDP) ==="
+tcpdump -nn -r "${PCAP}" 'port 53 or tcp[tcpflags] & tcp-syn != 0 or udp' 2>/dev/null | head -n 40 || true

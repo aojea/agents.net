@@ -1,0 +1,74 @@
+#!/usr/bin/env bpftrace
+/*
+ * Kernel-level agent network attribution without ptrace (invisible to TracerPid,
+ * works across PR_SET_DUMPABLE=0, setuid helpers, and io_uring submissions).
+ * Covers IPv4 and IPv6 TCP connects, connected and unconnected UDP sendmsg
+ * (including DNS lookups and QUIC), and io_uring submission opcodes.
+ *
+ * Requires CAP_BPF + CAP_PERFMON (or root).
+ * Usage:
+ *   sudo bpftrace probes/observability/trace_agent.bt
+ */
+
+#include <linux/in.h>
+#include <linux/in6.h>
+#include <linux/socket.h>
+#include <net/sock.h>
+
+BEGIN
+{
+  printf("Tracing IPv4/IPv6 TCP connect, UDP sendmsg (connected + unconnected), and io_uring... Ctrl-C to end.\n");
+  printf("%-8s %-16s %-6s %-10s %-39s %s\n", "PROTO", "COMM", "PID", "UID", "DEST", "PORT/OP");
+}
+
+kprobe:tcp_v4_connect
+{
+  $sa = (struct sockaddr_in *)arg1;
+  if ($sa != 0 && arg2 >= 16 && $sa->sin_family == AF_INET) {
+    printf("%-8s %-16s %-6d %-10d %-39s %d\n",
+      "TCP4", comm, pid, uid, ntop(AF_INET, $sa->sin_addr.s_addr), bswap((uint16)$sa->sin_port));
+  }
+}
+
+kprobe:tcp_v6_connect
+{
+  $sa6 = (struct sockaddr_in6 *)arg1;
+  if ($sa6 != 0 && arg2 >= 28 && $sa6->sin6_family == AF_INET6) {
+    printf("%-8s %-16s %-6d %-10d %-39s %d\n",
+      "TCP6", comm, pid, uid, ntop(AF_INET6, $sa6->sin6_addr.in6_u.u6_addr8), bswap((uint16)$sa6->sin6_port));
+  }
+}
+
+kprobe:udp_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  $msg = (struct msghdr *)arg1;
+  $sa = (struct sockaddr_in *)$msg->msg_name;
+  if ($sa != 0 && $msg->msg_namelen >= 16 && $sa->sin_family == AF_INET) {
+    printf("%-8s %-16s %-6d %-10d %-39s %d\n",
+      "UDP4", comm, pid, uid, ntop(AF_INET, $sa->sin_addr.s_addr), bswap((uint16)$sa->sin_port));
+  } else if ($sk->__sk_common.skc_daddr != 0) {
+    printf("%-8s %-16s %-6d %-10d %-39s %d\n",
+      "UDP4", comm, pid, uid, ntop(AF_INET, $sk->__sk_common.skc_daddr), bswap((uint16)$sk->__sk_common.skc_dport));
+  }
+}
+
+kprobe:udpv6_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  $msg = (struct msghdr *)arg1;
+  $sa6 = (struct sockaddr_in6 *)$msg->msg_name;
+  if ($sa6 != 0 && $msg->msg_namelen >= 28 && $sa6->sin6_family == AF_INET6) {
+    printf("%-8s %-16s %-6d %-10d %-39s %d\n",
+      "UDP6", comm, pid, uid, ntop(AF_INET6, $sa6->sin6_addr.in6_u.u6_addr8), bswap((uint16)$sa6->sin6_port));
+  } else if ($sk->__sk_common.skc_dport != 0) {
+    printf("%-8s %-16s %-6d %-10d %-39s %d\n",
+      "UDP6", comm, pid, uid, ntop(AF_INET6, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), bswap((uint16)$sk->__sk_common.skc_dport));
+  }
+}
+
+tracepoint:io_uring:io_uring_submit_req
+{
+  printf("%-8s %-16s %-6d %-10d %-39s opcode=%d\n",
+    "IOURING", comm, pid, uid, "-", args->opcode);
+}

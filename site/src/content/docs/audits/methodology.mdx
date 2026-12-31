@@ -1,15 +1,39 @@
 ---
 title: How to Audit Any Agent on Linux
-description: "The strace, ss, mock-API, and /proc checks used to audit all five platforms in this guide."
+description: "Two-stage audit methodology: Stage 1 mock baselines for local harness testing and Stage 2 real authenticated traffic capture with strace, eBPF TLS uprobes, bpftrace, and external tcpdump."
 ---
 
-Every platform audit in this guide runs the same repeatable checklist against a pinned release binary or commit on Linux. You do not need root, a cloud account, or a paid LLM API key to run any of these checks.
+import ObservabilityLayersDiagram from '../../../components/diagrams/ObservabilityLayersDiagram.astro';
+
+Auditing an AI agent properly takes two distinct stages. A local mock server gives you a fast, keyless, reproducible baseline for the local harness, while real authenticated traffic is where OAuth/OIDC, cloud STS exchanges, Flow 3 provider fetchers, remote MCP, and remotely-keyed Flow 6 payloads wake up.
 
 All probe scripts live under [`probes/`](https://github.com/aojea/agents.net/tree/site/probes) in the repository.
 
-## 1. Pin the binary and record hashes
+## Stage 1 vs Stage 2: why mocks alone are not enough
 
-Start every audit by recording the binary version, SHA256 digest, kernel version, and host network namespace inode so someone else can reproduce the run months later:
+| Stage | Target endpoint | What it proves reliably | What it misses |
+| --- | --- | --- | --- |
+| Stage 1: Local mock baseline (`127.0.0.1`) | Checked-in Python mock servers (`mock_upstream.py`, `mock_openai.py`, `mock_gemini.py`) | Zero-cost reproducible checks in CI: Flow 1 POST size and auth headers, unrequested startup Flow 6 destinations (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com`), local port scans, socket `netns`/`seccomp` boundaries, and env/`/proc` secret leaks | Multi-turn tool loops, real OAuth/OIDC refresh and cloud STS flows, Flow 3 provider-side `web_search`/`web_fetch`, remote MCP dynamic client registration, HTTP/3 (QUIC), TLS pinning, and time-delayed server-keyed payloads like [Umber Finch](/agents.net/case-studies/anthropic-umber-finch/) |
+| Stage 2: Real authenticated session | Real vendor APIs, real OIDC IdP, real cloud and MCP endpoints inside a disposable `netns`/VM | Full end-to-end authentication chain, real Flow 3/4/6 behavior over several minutes, TLS handshake and SNI/JA4 profile, and server-triggered feature flags | Requires disposable test credentials and careful scrubbing before sharing captures publicly |
+
+Start every audit with Stage 1 so anyone can reproduce the baseline offline, then move to Stage 2 before approving an agent for corporate laptops or production servers.
+
+## Why `strace` is not enough for Stage 2
+
+<ObservabilityLayersDiagram />
+
+| Tool | Visibility layer | Strengths | Blind spots |
+| --- | --- | --- | --- |
+| `strace -f -s 160` | User-space `ptrace` | Unprivileged, fast syscall log for normal child trees | Blocked by `PR_SET_DUMPABLE=0` and `yama.ptrace_scope=1`; detected via `TracerPid` in `/proc/self/status`; breaks on setuid helpers (`newuidmap`, setuid `bwrap`) and `io_uring`; misses sibling daemons (`systemd-resolved` over D-Bus) |
+| eBPF TLS uprobes ([`30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md), `ecapture`) | User-space `uprobe`/`uretprobe` on `SSL_write`/`SSL_read`, GnuTLS, NSS (or Go `crypto/tls`) | Captures plaintext TLS buffers during real OIDC and cloud API calls without installing a MITM CA or breaking TLS pinning | Requires `CAP_BPF` + `CAP_PERFMON`; generic `libssl.so` hooks are blind to statically linked stripped Rustls (`codex`, `openshell`) and bundled BoringSSL (`opencode`) |
+| `bpftrace` / kernel eBPF | Kernel `kprobe` (`tcp_v4_connect`, `udp_sendmsg`) and `io_uring` tracepoints | System-wide PID, `comm`, UID, and `io_uring` attribution at ~1% overhead, invisible to `TracerPid`, works across `PR_SET_DUMPABLE=0` and setuid | Requires `CAP_BPF` + `CAP_PERFMON`; no TLS plaintext; a ring-0 kernel rootkit on the same kernel can tamper with local probes |
+| External `tcpdump` / boundary PEP | Host `veth`/bridge, hypervisor TAP, or external gateway | Wire ground truth for every L2-L4 packet, DNS QNAME, TLS SNI/JA4, QUIC (UDP 443), and raw `nmap` socket outside the guest kernel | No PID attribution alone (correlate with `bpftrace` or a per-sandbox `netns`/PEP) |
+
+Run [Lab 4](/agents.net/labs/04-real-traffic-and-observability/) to verify these blind spots live on your own machine with [`probes/observability/verify_blindspots.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/verify_blindspots.sh).
+
+## Stage 1 checklist (local mock harness)
+
+### 1. Pin the binary and record hashes
 
 ```bash
 uname -srm
@@ -17,57 +41,39 @@ readlink /proc/self/ns/net
 sha256sum "$(command -v agent-binary)"
 ```
 
-Avoid running an unverified binary name from `$PATH` blindly; verify `command -v <name>` points to the release artifact you intend to audit.
+### 2. Probe socket isolation and secret leakage inside the sandbox
 
-## 2. Probe socket isolation and secret leakage inside the sandbox
+Run [`probes/codex/socket_probe.py`](https://github.com/aojea/agents.net/blob/site/probes/codex/socket_probe.py) inside the sandbox while exporting `AUDIT_DUMMY_SECRET=super-secret-token-value` and running a host loopback trap. Record `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`), `/proc/self/ns/net`, direct TCP/UDP/IPv6/`AF_VSOCK`/`AF_UNIX`, child `environ`, and `/proc/<ppid>/environ`.
 
-Run [`probes/codex/socket_probe.py`](https://github.com/aojea/agents.net/blob/site/probes/codex/socket_probe.py) inside the agent's sandbox while exporting a canary secret (`AUDIT_DUMMY_SECRET=super-secret-token-value`) and running a loopback trap listener on the host.
+### 3. Catch startup Flow 6 traffic with a local mock LLM
 
-The probe records seven facts in one pass:
-
-- `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`, `Uid`)
-- `/proc/self/ns/net` compared against the host `netns` inode
-- Direct TCP to `1.1.1.1:443` and to the host loopback trap `127.0.0.1:<trap_port>`
-- Raw UDP to `1.1.1.1:53` (DNS route check)
-- `AF_INET6`, `AF_VSOCK` (`40`), and `AF_UNIX` socket creation
-- Presence of `AUDIT_DUMMY_SECRET` in the child's own `environ`
-- Readability of `/proc/<ppid>/environ` for the canary secret
-
-## 3. Catch hidden Flow 6 traffic with a local mock LLM
-
-Point the agent's provider base URL at a local mock HTTP server on `127.0.0.1` (`probes/codex/mock_upstream.py`, `probes/opencode/mock_openai.py`, or `probes/gemini-cli/mock_gemini.py`), disable telemetry or auto-updates where flags exist, and wrap the invocation in `strace -f -s 160 -e trace=network` (passing `-s 160` so DNS query names are not truncated at `strace`'s 32-byte default):
+Point the provider base URL at a local mock HTTP server on `127.0.0.1` (`probes/codex/mock_upstream.py`, `probes/opencode/mock_openai.py`, or `probes/gemini-cli/mock_gemini.py`) and run under `strace -f -s 160 -e trace=network` (`-s 160` prevents 32-byte truncation of DNS names):
 
 ```bash
 strace -f -s 160 -e trace=network -o /tmp/agent.strace \
   <agent-command> "say ok"
 ```
 
-Then inspect three artifacts:
+Inspect three artifacts: the mock server log (method, path, auth header such as `Authorization` vs `x-goog-api-key`, User-Agent, and POST byte length), unique remote `connect()` targets (including loopback scans on `11434`, `1234`, `8000`), and UDP 53 `connect`/`sendto`/`recvfrom` records.
 
-1. Mock server log: check the HTTP method, path, auth header format (`Authorization` vs `x-goog-api-key`), User-Agent, and POST body byte count for a two-word prompt.
-2. Unique remote `connect()` targets: list every IPv4 and IPv6 address the process tree contacted outside `127.0.0.1:<mock_port>`, including any loopback port scans (`11434`, `1234`, `8000`).
-3. DNS queries on UDP 53: match both `connect(...htons(53))` and `sendto`/`recvfrom` payloads in the `strace` log to map every remote IP back to the domain name the agent resolved.
-
-## 4. Check local listeners, authentication, and CORS
-
-If the harness exposes a local HTTP, WebSocket, or OAuth callback server:
+### 4. Check local listeners, authentication, CORS, and proxy SSRF
 
 ```bash
 ss -tlnp | grep <pid-or-port>
-curl -sS -i http://127.0.0.1:<port>/api/health
 curl -sS -i -H "Origin: https://evil.example" http://127.0.0.1:<port>/api/health
 curl -sS -i -H "Origin: http://localhost:3000" http://127.0.0.1:<port>/api/health
 ```
 
-Check three failure modes: binding `0.0.0.0` instead of `127.0.0.1`, serving API endpoints without a password or token, and reflecting arbitrary `Origin` headers (including wildcard `localhost:*` origins).
+For proxy-isolated sandboxes, test denied domains through `$HTTP_PROXY`, force loopback (`127.0.0.1:<trap>`) and IMDS (`169.254.169.254`) through `-x "$HTTP_PROXY" --noproxy ""`, and confirm `curl --noproxy '*'` fails in the kernel (`ENETUNREACH` or `EPERM`).
 
-## 5. Test proxy enforcement and SSRF boundaries
+## Stage 2 checklist (real authenticated traffic)
 
-When a sandbox routes traffic through a host proxy (`HTTP_PROXY` / `SOCKS5`):
+Once Stage 1 is documented, test a real authenticated session (disposable account and API key) inside a fresh `netns` or VM for at least 5 minutes:
 
-- Test a denied domain through `$HTTP_PROXY` (expect `403` and record the error header).
-- Force a connection to host loopback (`127.0.0.1:<trap_port>`) and cloud IMDS (`169.254.169.254`) through `-x "$HTTP_PROXY" --noproxy ""` so `NO_PROXY` does not mask what the proxy itself allows.
-- Test a direct bypass with `curl --noproxy '*'` under `strace` to verify the kernel returns `ENETUNREACH` or `EPERM`.
+1. Start kernel socket attribution with `sudo bpftrace probes/observability/trace_agent.bt` to catch `io_uring`, `PR_SET_DUMPABLE=0` helpers, and background threads without triggering `TracerPid`.
+2. Capture every wire packet from outside the sandbox namespace with `sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/stage2.pcap -- <agent-command>` (replace `eth0` with your outbound interface; `--nat` enables temporary NAT and external DNS so `systemd-resolved` stub `127.0.0.53` does not break lookups inside the isolated namespace).
+3. For dynamically linked TLS clients (`curl` and distro `node`, verified via `verify_blindspots.sh`, plus Python via `_ssl.so`), attach an eBPF uprobe (`30-sslsniff` or `ecapture`) to inspect OAuth/OIDC token exchanges, cloud STS requests, and Flow 3 tool declarations in plaintext without breaking certificate pinning. For stripped static Rustls (`codex`, `openshell`) or bundled BoringSSL (`opencode`), route the disposable VM through an explicit TLS-terminating test gateway with a test CA where supported, or correlate SNI/DNS/IP metadata from the external PCAP.
+4. Exercise real multi-turn workflows: OAuth login and refresh, cloud API calls, a Flow 3 prompt (`web_search`/`url_context`), a remote MCP server, and idle wait time (at least 60 seconds after login) to detect delayed Flow 6 feature-flag payloads.
 
 ## Reporting standard
 

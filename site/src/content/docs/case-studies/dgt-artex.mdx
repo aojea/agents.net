@@ -1,0 +1,57 @@
+---
+title: DGT Spain and ARTEX
+description: "Why operators leak their real IP when running multi-agent harnesses like ARTEX, separating Operation Gridlock public facts from verified network paths."
+---
+
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+In December 2026, Spain's Guardia Civil announced Operation Gridlock: the arrest in Barcelona of a 21-year-old suspect accused of disrupting Spain's traffic authority (DGT) online portal and `miDGT` services using an automated offensive AI framework widely linked in reporting to ARTEX. According to Spanish police statements and press coverage, the suspect operated from his home Wi-Fi connection without hiding his network trail, which allowed investigators to trace the intrusion back to his residence.
+
+Public police statements did not publish the forensic packet capture of the intrusion. What we can verify directly from pinned ARTEX source code (`RuoJi6/ARTEX`, continuation of `Autumn-27/ARTEX`, commit `8f7e6fa9`, `v0.3.44`) is why multi-agent harnesses routinely leak the operator's host IP even when users think an LLM or a single proxy hides their workstation.
+
+## What ARTEX runs on the network
+
+Inspecting `RuoJi6/ARTEX` at commit `8f7e6fa9` shows four separate network actors inside one deployment (`docker-compose.yml`, `llmhttp/client.go`, `agent/webfetch.go`, `mcphttp/client.go`, and `traffic/proxy_router.go`):
+
+| Component in ARTEX (`v0.3.44`) | Flow | Default network behavior in source |
+| --- | --- | --- |
+| `llmhttp/client.go` (`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`) | Flow 1 (Model API) | Calls remote OpenAI/Anthropic/Gemini/DeepSeek endpoints or a local Ollama/vLLM URL through `ARTEX_LLM_PROXY` only |
+| Sandbox Worker containers (`artex-sandbox`, `Dockerfile.sandbox`) | Flow 2 (Local tools) | Runs `nmap`, `curl`, Playwright, and scripts; `ARTEX_SANDBOX_ALLOW_NET_RAW` defaults to `true` (granting file-cap `CAP_NET_RAW` to `nmap`/`nping`/`ping`) |
+| `traffic/proxy_router.go` (`resolveUpstreamForSource`) | Flow 2 (Egress router) | Returns `nil` when no upstream proxy is set (`// nil means direct connection`), sending worker traffic straight out the host WAN |
+| `agent/webfetch.go` and `mcphttp/client.go` | Flow 2 / Flow 4 | Runs inside the main Go `artex` control-plane process with separate `WebFetchProxy` and MCP HTTP/SSE clients; `ARTEX_PROXY_BLOCK_PRIVATE` defaults to `false` |
+
+ARTEX's own `docker-compose.yml` illustrates the gap between Flow 1 and Flow 2: it had to add a separate container (`artex-gateway` with `CAP_NET_ADMIN` and transparent L4 redirection) to stop sandbox containers from leaking directly through Docker NAT.
+
+## Four ways an ARTEX-style harness leaks the operator's IP
+
+Whether the operator runs a remote cloud LLM or a local model, four concrete network paths expose the residential or corporate IP directly to the target:
+
+1. Confusing Flow 1 (the LLM call) with Flow 2 (worker tool execution). Calling a cloud LLM over HTTPS (or setting `ARTEX_LLM_PROXY`) only routes the JSON prompt and tool-call plan. The `nmap`, `curl`, or browser requests against the target leave from the operator's own worker host IP whenever `traffic/proxy_router.go` has no upstream proxy (`nil`).
+2. Assuming a local model hides your network. Pointing `ARTEX_LLM_BASE_URL` at a local Ollama or vLLM server on `127.0.0.1:11434` keeps Flow 1 off cloud providers, yet changes nothing about Flow 2. Every probe still exits through the local router's WAN interface.
+3. Bypassing HTTP proxies with raw sockets (`CAP_NET_RAW`) and `webfetch`. ARTEX enables `ARTEX_SANDBOX_ALLOW_NET_RAW=true` by default so `nmap` can run SYN and ICMP scans. Raw packets, UDP scans, and tools that ignore `HTTP_PROXY` bypass user-space HTTP proxies unless a kernel `netns` or transparent L4 gateway (`artex-gateway`) drops direct NAT.
+4. DNS and IPv6 split leaks. Even when an operator routes IPv4 HTTP traffic through a proxy or VPN, unisolated UDP 53 queries to the ISP router or dual-stack IPv6 sockets leak the real residential prefix.
+
+## Validate the Flow 1 vs Flow 2 split yourself
+
+We checked in a reproducible non-root harness ([`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh)) that mirrors ARTEX's split: Flow 1 (`LLM_API`) goes through a dedicated `LLM_PROXY`, while a Flow 2 worker tool runs on the host with no upstream proxy (`resolveUpstreamForSource == nil`), and then compares that against an isolated `unshare -Urn` worker.
+
+<TerminalCast src="/casts/case-studies-validation.cast" title="Case Studies: ARTEX Flow 1/2 split and Umber Finch delayed Flow 6" posterSec={2.4} />
+
+Run it on Linux:
+
+```bash
+bash probes/case-studies/verify_case_studies.sh
+```
+
+Observed output:
+
+```text
+=== Case Study 1: Flow 1 LLM proxy vs Flow 2 direct worker egress ===
+Flow 1 hits through LLM proxy: 1
+Flow 2 direct hits on target (bypassed LLM proxy): 1
+Isolated empty netns worker -> target: BLOCKED (host IP leak closed)
+```
+
+## Defensive takeaway for security teams
+
+The same split that exposed an attacker running ARTEX on home Wi-Fi breaks corporate agent deployments in reverse: routing `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` through a corporate LLM gateway does nothing to govern where Flow 2 tools, `webfetch`, or `stdio` MCP servers connect. Every worker process needs an empty network namespace (no direct NAT route) wired through one mandatory egress gateway (`aojea/agents.net`, OpenShell, or `artex-gateway`-style transparent L4 confinement).

@@ -102,6 +102,11 @@ export default defineConfig({
               translations: { es: 'Lab 3: Fronteras de credenciales' },
               slug: 'labs/03-credential-boundaries',
             },
+            {
+              label: 'Lab 4: strace Blind Spots, eBPF, and tcpdump',
+              translations: { es: 'Lab 4: Límites de strace, eBPF y tcpdump' },
+              slug: 'labs/04-real-traffic-and-observability',
+            },
           ],
         },
         {
@@ -142,6 +147,22 @@ export default defineConfig({
               label: 'How to Audit Any Agent',
               translations: { es: 'Cómo auditar cualquier agente' },
               slug: 'audits/methodology',
+            },
+          ],
+        },
+        {
+          label: 'Case Studies',
+          translations: { es: 'Casos de estudio' },
+          items: [
+            {
+              label: 'DGT Spain and ARTEX',
+              translations: { es: 'La DGT y ARTEX' },
+              slug: 'case-studies/dgt-artex',
+            },
+            {
+              label: 'Claude Desktop Umber Finch',
+              translations: { es: 'Claude Desktop y Umber Finch' },
+              slug: 'case-studies/anthropic-umber-finch',
             },
           ],
         },

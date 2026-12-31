@@ -1,0 +1,57 @@
+---
+title: La DGT y ARTEX
+description: "Por qué los operadores filtran su IP real al ejecutar herramientas multiagente como ARTEX, separando los hechos públicos de la Operación Gridlock de las rutas de red verificadas."
+---
+
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+En diciembre de 2026, la Guardia Civil anunció la Operación Gridlock: la detención en Barcelona de un joven de 21 años acusado de paralizar el portal web de la Dirección General de Tráfico (DGT) y la aplicación `miDGT` mediante una herramienta ofensiva de IA automatizada vinculada en prensa y análisis de seguridad a ARTEX. Según los comunicados policiales y la prensa española, el sospechoso operó desde el Wi-Fi de su propio domicilio sin ocultar su rastro de red, lo que permitió localizarlo con rapidez.
+
+Las notas oficiales no publicaron la captura forense de paquetes de la intrusión. Lo que sí podemos verificar directamente sobre el código fuente fijado de ARTEX (`RuoJi6/ARTEX`, continuación de `Autumn-27/ARTEX`, commit `8f7e6fa9`, `v0.3.44`) es por qué un ejecutor multiagente filtra la IP real del equipo incluso cuando el operador cree que pasar por un LLM o configurar un proxy lo oculta.
+
+## Qué abre realmente ARTEX en la red
+
+Inspeccionar `RuoJi6/ARTEX` en el commit `8f7e6fa9` muestra cuatro actores de red independientes dentro del mismo despliegue (`docker-compose.yml`, `llmhttp/client.go`, `agent/webfetch.go`, `mcphttp/client.go` y `traffic/proxy_router.go`):
+
+| Componente en ARTEX (`v0.3.44`) | Flujo | Comportamiento por defecto en el código |
+| --- | --- | --- |
+| `llmhttp/client.go` (`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`) | Flujo 1 (API del modelo) | Llama a OpenAI, Anthropic, Gemini o DeepSeek, o a un Ollama/vLLM local, usando únicamente `ARTEX_LLM_PROXY` |
+| Contenedores worker (`artex-sandbox`, `Dockerfile.sandbox`) | Flujo 2 (Herramientas locales) | Ejecuta `nmap`, `curl`, Playwright y scripts; `ARTEX_SANDBOX_ALLOW_NET_RAW` viene a `true` por defecto (otorgando la capacidad `CAP_NET_RAW` a `nmap`, `nping` y `ping`) |
+| `traffic/proxy_router.go` (`resolveUpstreamForSource`) | Flujo 2 (Enrutador de salida) | Devuelve `nil` cuando no se configura un proxy de salida (`// nil means direct connection`), sacando el tráfico de los workers directamente por la conexión del host |
+| `agent/webfetch.go` y `mcphttp/client.go` | Flujo 2 / Flujo 4 | Se ejecutan dentro del proceso Go principal de `artex` con clientes propios (`WebFetchProxy` y MCP HTTP/SSE); `ARTEX_PROXY_BLOCK_PRIVATE` viene a `false` por defecto |
+
+El propio `docker-compose.yml` de ARTEX refleja esa brecha entre el Flujo 1 y el Flujo 2: el proyecto tuvo que añadir un contenedor separado (`artex-gateway` con `CAP_NET_ADMIN` y redirección L4 transparente) para impedir que los contenedores sandbox salieran directamente por el NAT de Docker.
+
+## Cuatro vías por las que un ejecutor tipo ARTEX filtra la IP del operador
+
+Tanto si el operador usa un modelo remoto en la nube como un modelo local, cuatro rutas concretas exponen su IP doméstica o corporativa ante el objetivo:
+
+1. Confundir el Flujo 1 (la llamada al modelo) con el Flujo 2 (la ejecución de herramientas). Llamar a un LLM remoto por HTTPS o configurar `ARTEX_LLM_PROXY` solo enruta el prompt JSON y el plan de ataque. Las peticiones reales de `nmap`, `curl` o del navegador contra el objetivo salen desde la IP del equipo donde se ejecutan los workers siempre que `traffic/proxy_router.go` no tenga proxy de salida (`nil`).
+2. Creer que un modelo local oculta tu red. Apuntar `ARTEX_LLM_BASE_URL` a un Ollama o vLLM en `127.0.0.1:11434` evita enviar datos a proveedores en la nube en el Flujo 1, pero no cambia nada en el Flujo 2: cada sondeo sigue saliendo por el router de casa.
+3. Esquivar los proxies HTTP con sockets en crudo (`CAP_NET_RAW`) y `webfetch`. ARTEX habilita `ARTEX_SANDBOX_ALLOW_NET_RAW=true` por defecto para los escaneos SYN e ICMP de `nmap`. Los paquetes en crudo, los escaneos UDP y cualquier herramienta que ignore `HTTP_PROXY` pasan de largo ante un proxy HTTP en espacio de usuario salvo que un `netns` aislado o una pasarela L4 transparente (`artex-gateway`) corte el NAT directo.
+4. Fugas por DNS y tráfico IPv6 fuera del túnel. Aunque el tráfico HTTP por IPv4 pase por un proxy o una VPN, las consultas UDP 53 al servidor DNS del operador de fibra o las conexiones IPv6 en doble pila filtran el prefijo residencial real.
+
+## Comprueba tú mismo la separación entre Flujo 1 y Flujo 2
+
+El repositorio incluye un script reproducible sin `root` ([`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh)) que reproduce la arquitectura de ARTEX: el Flujo 1 (`LLM_API`) pasa por `LLM_PROXY`, mientras una herramienta del Flujo 2 se ejecuta en el host sin proxy de salida (`resolveUpstreamForSource == nil`), y compara ese resultado con un worker aislado en `unshare -Urn`.
+
+<TerminalCast src="/casts/case-studies-validation.cast" title="Casos de estudio: separación Flujo 1/2 en ARTEX y Flujo 6 diferido tipo Umber Finch" posterSec={2.4} lang="es" />
+
+Ejecútalo en Linux:
+
+```bash
+bash probes/case-studies/verify_case_studies.sh
+```
+
+Salida observada:
+
+```text
+=== Case Study 1: Flow 1 LLM proxy vs Flow 2 direct worker egress ===
+Flow 1 hits through LLM proxy: 1
+Flow 2 direct hits on target (bypassed LLM proxy): 1
+Isolated empty netns worker -> target: BLOCKED (host IP leak closed)
+```
+
+## Lección defensiva para equipos de seguridad
+
+La misma separación que delató a un atacante operando ARTEX desde el Wi-Fi de casa rompe despliegues corporativos en sentido contrario: canalizar `OPENAI_API_KEY` o `ANTHROPIC_API_KEY` por una pasarela LLM no controla en absoluto adónde conectan las herramientas del Flujo 2, `webfetch` ni los servidores MCP por `stdio`. Cada worker necesita un namespace de red vacío (sin ruta NAT directa) conectado a una única pasarela obligatoria (`aojea/agents.net`, OpenShell o confinamiento L4 transparente como `artex-gateway`).

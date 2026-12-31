@@ -1,0 +1,111 @@
+---
+title: Lab 4. strace Blind Spots, eBPF TLS Uprobes, and External tcpdump
+description: "Prove where strace goes blind (PR_SET_DUMPABLE=0, TracerPid evasion), check which real agent binaries eBPF SSL uprobes (30-sslsniff) can hook, and capture real wire traffic with bpftrace and tcpdump."
+---
+
+import ObservabilityLayersDiagram from '../../../components/diagrams/ObservabilityLayersDiagram.astro';
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+Background reading: [How to audit any agent](/agents.net/audits/methodology/).
+
+## What you will prove
+
+1. `strace` is not a complete security auditing tool: `PR_SET_DUMPABLE=0` (and `yama.ptrace_scope=1`) blocks `strace -p` attach with `EPERM`, and any process that reads `TracerPid` from `/proc/self/status` can stay silent under `strace` while opening connections when untraced.
+2. eBPF user-space TLS uprobes such as [`eunomia-bpf/30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md) (`SSL_write`/`SSL_read` on `libssl.so`, GnuTLS, and NSS) capture plaintext TLS without a MITM CA on dynamically linked clients like `curl` and distro `node`, yet go blind on statically linked Rustls binaries (`codex`, `openshell`) and bundled BoringSSL binaries (`opencode`).
+3. Kernel-level `bpftrace` (`tcp_v4_connect`, `udp_sendmsg`, `io_uring_submit_req`) plus host-side `tcpdump` on an isolated `veth` give tamper-resistant attribution and full wire ground truth for Stage 2 real authenticated sessions.
+
+<ObservabilityLayersDiagram />
+
+## Requirements
+
+- Steps 1 to 3 (no root required): Linux with `python3`, `strace`, `ldd`, and `curl` (~4 minutes)
+- Steps 4 and 5 (optional, for real authenticated Stage 2 capture): Linux with `sudo` (`CAP_BPF` + `CAP_PERFMON` for `bpftrace`, `CAP_NET_ADMIN` + `CAP_NET_RAW` for `ip netns` and `tcpdump`)
+
+## Terminal replay
+
+<TerminalCast src="/casts/lab-04-observability.cast" title="Lab 4: strace blind spots and 30-sslsniff uprobe linkage check" posterSec={6.8} />
+
+## Step 1. Prove `PR_SET_DUMPABLE=0` and `yama.ptrace_scope` block `strace -p`
+
+Run the checked-in probe script [`probes/observability/verify_blindspots.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/verify_blindspots.sh) (pass paths to any downloaded agent binaries to inspect their TLS linkage too):
+
+```bash
+bash probes/observability/verify_blindspots.sh /path/to/codex /path/to/opencode /path/to/openshell
+```
+
+In Section 1, [`blindspot_targets.py`](https://github.com/aojea/agents.net/blob/site/probes/observability/blindspot_targets.py) calls `prctl(PR_SET_DUMPABLE, 0)` (the same hardening used by `codex-responses-api-proxy`) and waits while `strace -p` tries to attach:
+
+```text
+yama.ptrace_scope: 1
+READY pid=3704504 PR_SET_DUMPABLE=0
+strace: attach: ptrace(PTRACE_SEIZE, 3704504): Operation not permitted
+```
+
+On hardened Linux hosts (`yama.ptrace_scope=1`), sibling `strace -p` fails on every process, and `PR_SET_DUMPABLE=0` also blocks `/proc/<pid>/environ` and non-root ptrace even from an ancestor.
+
+## Step 2. Prove `TracerPid` lets a process hide traffic from `strace -f`
+
+In Section 2, `blindspot_targets.py tracerpid <port>` checks `TracerPid:` in `/proc/self/status`. Under `strace -f`, it sees a non-zero tracer PID and skips its TCP connection; run directly, it hits the local loopback trap:
+
+```text
+--- run A: under strace -f ---
+TracerPid=3704533: ptrace detected, skipping outbound connect
+strace connect() count to trap: 0
+trap hits after strace run: 0
+
+--- run B: without strace ---
+TracerPid=0: connected to 127.0.0.1:36897
+trap hits after untraced run: 1
+```
+
+Any evasive binary, anti-cheat module, or malicious MCP package can defeat `strace` in five lines of code.
+
+## Step 3. Check which real agent binaries `30-sslsniff` TLS uprobes can hook
+
+Projects like [`eunomia-bpf/30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md) attach eBPF `uprobe` and `uretprobe` hooks to `SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex`, `gnutls_record_send`/`recv`, and NSS `PR_Write`/`PR_Read` (requiring `CAP_BPF` and `CAP_PERFMON`). That lets you read plaintext TLS buffers (HTTP/1.1, OAuth tokens, and API payloads; decoding binary HTTP/2 frames requires an HTTP/2 parser such as `ecapture`) during a Stage 2 real session without injecting a MITM CA certificate or breaking TLS pinning.
+
+Section 3 of `verify_blindspots.sh` ran `ldd` across `curl`, distro `node` (used by `gemini-cli` and `srt`), `codex`, `opencode`, and `openshell`:
+
+| Binary tested | ELF / TLS library linkage | `30-sslsniff` (`libssl.so` uprobe) |
+| --- | --- | --- |
+| `/usr/bin/curl` | Dynamically linked to `libssl.so.3` | Covered (plaintext captured) |
+| `/usr/bin/node` (distro Node 24) | Dynamically linked to `libssl.so.3` | Covered (plaintext captured) |
+| `codex` (`v0.180.0`, musl) | `static-pie linked, stripped` (Rustls) | Blind (no `libssl.so`, no symbols) |
+| `opencode` (`v2.7.0`, Bun) | Dynamic ELF, zero `libssl.so` / `SSL_write` symbols (bundled BoringSSL) | Blind to generic `libssl.so` hook |
+| `openshell` (`v0.1.15`, musl) | `static-pie linked, stripped` (Rustls) | Blind (no `libssl.so`, no symbols) |
+
+This table explains why eBPF TLS uprobes are a strong complement to MITM proxies on OpenSSL/GnuTLS/Go binaries (tools like `ecapture` also support Go `crypto/tls` and specific BoringSSL offsets), yet cannot replace kernel socket tracing and external packet capture across stripped Rust and Bun agents.
+
+## Step 4. Attribute IPv4/IPv6 sockets and `io_uring` calls with `bpftrace` (root)
+
+When auditing a real authenticated Stage 2 session (real OIDC login, real cloud provider APIs, real MCP servers), run [`probes/observability/trace_agent.bt`](https://github.com/aojea/agents.net/blob/site/probes/observability/trace_agent.bt):
+
+```bash
+sudo bpftrace probes/observability/trace_agent.bt
+```
+
+It hooks `kprobe:tcp_v4_connect`, `kprobe:tcp_v6_connect`, `kprobe:udp_sendmsg`, `kprobe:udpv6_sendmsg` (covering both connected and unconnected UDP such as DNS and QUIC), and `tracepoint:io_uring:io_uring_submit_req`, printing `PROTO`, `COMM`, `PID`, `UID`, destination IP, and port with zero `TracerPid` footprint, across `PR_SET_DUMPABLE=0` processes, setuid helpers, and `io_uring` sockets.
+
+## Step 5. Capture wire ground truth outside the sandbox with `tcpdump` (root)
+
+To inspect full DNS QNAMEs, TLS SNI, QUIC (UDP 443), and raw sockets from outside the agent's network namespace, run [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh):
+
+```bash
+# Offline capture (no outbound NAT; logs every attempted egress packet)
+sudo bash probes/observability/capture_netns_tcpdump.sh /tmp/agent-stage2.pcap -- <agent-command>
+
+# Stage 2 live internet capture (adds temporary NAT on eth0 + external DNS and drops back to $SUDO_USER)
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/agent-stage2.pcap -- <agent-command>
+```
+
+Because `tcpdump` listens on the host-side `veth` peer outside the agent's `netns` (or better yet, on a hypervisor TAP or external PEP when defending against a compromised guest kernel), no user-space evasion inside the agent can hide a packet from the PCAP.
+
+## Verify
+
+Run Steps 1 to 3 cleanly with zero root privileges:
+
+```bash
+bash probes/observability/verify_blindspots.sh | grep -E 'Operation not permitted|trap hits|30-sslsniff_libssl_uprobe'
+```
+
+Expected output confirms `Operation not permitted` on `PR_SET_DUMPABLE=0`, `0` vs `1` trap hits for `TracerPid` evasion, and `COVERED` vs `BLIND` linkage across your installed binaries.

@@ -1,15 +1,39 @@
 ---
 title: Cómo auditar cualquier agente en Linux
-description: "Las comprobaciones reproducibles con strace, ss, API falsa y /proc utilizadas en las cinco auditorías de esta guía."
+description: "Metodología en dos fases: Fase 1 con servidor local para probar el ejecutor sin claves y Fase 2 con tráfico real autenticado usando strace, uprobes TLS de eBPF, bpftrace y tcpdump externo."
 ---
 
-Todas las auditorías de esta guía aplican la misma batería de comprobaciones sobre un binario de versión fijada o un commit concreto en Linux. No necesitas `root`, una cuenta en la nube ni gastar saldo en APIs de pago para repetir ninguna prueba.
+import ObservabilityLayersDiagram from '../../../../components/diagrams/ObservabilityLayersDiagram.astro';
+
+Auditar de verdad un agente de IA requiere dos fases bien diferenciadas. Un servidor local de pruebas ofrece una base rápida, gratuita y reproducible para examinar el cliente en local, mientras que el tráfico real autenticado es donde cobran vida OAuth y OIDC, los canjes STS en la nube, las herramientas web del proveedor (Flujo 3), MCP remoto y los módulos del Flujo 6 activados desde servidor.
 
 Todos los scripts viven en la carpeta [`probes/`](https://github.com/aojea/agents.net/tree/site/probes) del repositorio.
 
-## 1. Fija el binario y anota sus huellas
+## Fase 1 frente a Fase 2: por qué un servidor de pruebas local no basta
 
-Empieza siempre registrando la versión, el resumen SHA256, el kernel y el inodo del namespace de red del host para que cualquiera pueda replicar el resultado meses después:
+| Fase | Destino | Qué demuestra con fiabilidad | Qué se le escapa |
+| --- | --- | --- | --- |
+| Fase 1: Base con servidor local (`127.0.0.1`) | Servidores Python del repositorio (`mock_upstream.py`, `mock_openai.py`, `mock_gemini.py`) | Pruebas reproducibles sin coste en CI: tamaño del primer POST y cabeceras de autenticación, tráfico de arranque no solicitado del Flujo 6 (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com`), sondeos locales, límites `netns`/`seccomp` y fugas en `env`/`/proc` | Sesiones multiturno con herramientas, refresco real de OAuth/OIDC y STS en la nube, `web_search`/`web_fetch` del Flujo 3 en la nube, registro dinámico MCP, HTTP/3 (QUIC), fijado de certificados TLS y módulos diferidos activados en remoto como [Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/) |
+| Fase 2: Sesión real autenticada | APIs reales del proveedor, IdP OIDC real y endpoints en la nube y MCP dentro de un `netns` o VM desechable | Cadena completa de autenticación, comportamiento real de los Flujos 3, 4 y 6 durante varios minutos, huella TLS/SNI/JA4 y opciones remotas (feature flags) enviadas desde el servidor | Exige credenciales de prueba desechables y limpieza cuidadosa antes de publicar capturas |
+
+Empieza siempre por la Fase 1 para tener una base reproducible sin red ni claves, y pasa después a la Fase 2 antes de autorizar un agente en portátiles corporativos o servidores de producción.
+
+## Por qué `strace` no basta en la Fase 2
+
+<ObservabilityLayersDiagram lang="es" />
+
+| Herramienta | Capa de observación | Puntos fuertes | Puntos ciegos |
+| --- | --- | --- | --- |
+| `strace -f -s 160` | `ptrace` en espacio de usuario | Sin `root`, registro rápido de llamadas al sistema en árboles normales de procesos | Bloqueado por `PR_SET_DUMPABLE=0` y `yama.ptrace_scope=1`; detectable leyendo `TracerPid` en `/proc/self/status`; falla con binarios setuid (`newuidmap`, `bwrap` setuid) y con `io_uring`; no ve demonios paralelos (`systemd-resolved` por D-Bus) |
+| Uprobes TLS de eBPF ([`30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md), `ecapture`) | `uprobe`/`uretprobe` en `SSL_write`/`SSL_read`, GnuTLS, NSS (o `crypto/tls` de Go) | Captura búferes TLS en texto claro durante llamadas reales OIDC y APIs en la nube sin instalar una CA MITM ni romper el fijado de certificados | Exige `CAP_BPF` + `CAP_PERFMON`; las sondas genéricas en `libssl.so` quedan ciegas ante Rustls estático sin símbolos (`codex`, `openshell`) y BoringSSL empotrado (`opencode`) |
+| `bpftrace` / eBPF en kernel | `kprobe` (`tcp_v4_connect`, `tcp_v6_connect`, `udp_sendmsg`, `udpv6_sendmsg`) y tracepoints de `io_uring` | Atribución global de PID, `comm`, UID e `io_uring` con ~1 % de sobrecarga, invisible a `TracerPid`, funciona con `PR_SET_DUMPABLE=0` y setuid | Exige `CAP_BPF` + `CAP_PERFMON`; no descifra TLS; un rootkit ring-0 en el mismo kernel podría manipular las sondas locales |
+| `tcpdump` externo o PEP de frontera | Interfaz `veth`/puente del host, TAP del hipervisor o pasarela externa | Captura real del tráfico de red: todos los paquetes L2-L4, nombres DNS, SNI/JA4 de TLS, QUIC (UDP 443) y sockets en crudo de `nmap` capturados fuera del kernel del sandbox | No atribuye PID por sí solo (conviene cruzarlo con `bpftrace` o con un `netns`/PEP dedicado por sandbox) |
+
+Ejecuta el [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/) para validar estos puntos ciegos directamente en tu equipo con [`probes/observability/verify_blindspots.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/verify_blindspots.sh).
+
+## Lista de comprobación de Fase 1 (servidor local)
+
+### 1. Fija el binario y anota sus huellas
 
 ```bash
 uname -srm
@@ -17,58 +41,40 @@ readlink /proc/self/ns/net
 sha256sum "$(command -v binario-agente)"
 ```
 
-No ejecutes a ciegas un nombre suelto de `$PATH`; comprueba con `command -v <nombre>` que apuntas al artefacto que quieres auditar.
+### 2. Sondea el aislamiento de sockets y las fugas de entorno dentro del sandbox
 
-## 2. Sondea el aislamiento de sockets y las fugas de entorno dentro del sandbox
+Lanza [`probes/codex/socket_probe.py`](https://github.com/aojea/agents.net/blob/site/probes/codex/socket_probe.py) dentro del sandbox exportando `AUDIT_DUMMY_SECRET=super-secret-token-value` con una trampa escuchando en `127.0.0.1`. Registra `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`), `/proc/self/ns/net`, TCP/UDP/IPv6/`AF_VSOCK`/`AF_UNIX`, `environ` del hijo y `/proc/<ppid>/environ`.
 
-Lanza [`probes/codex/socket_probe.py`](https://github.com/aojea/agents.net/blob/site/probes/codex/socket_probe.py) dentro del sandbox del agente exportando un secreto señuelo (`AUDIT_DUMMY_SECRET=super-secret-token-value`) y con un servidor trampa escuchando en el `loopback` del host.
+### 3. Detecta el Flujo 6 de arranque con una API falsa en local
 
-La sonda recoge siete comprobaciones en una sola ejecución:
-
-- `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`, `Uid`)
-- `/proc/self/ns/net` comparado frente al inodo `netns` del host
-- TCP directo contra `1.1.1.1:443` y contra la trampa local `127.0.0.1:<puerto>`
-- UDP directo contra `1.1.1.1:53` (comprobación de ruta DNS)
-- Creación de sockets `AF_INET6`, `AF_VSOCK` (`40`) y `AF_UNIX`
-- Presencia de `AUDIT_DUMMY_SECRET` en el propio `environ` del hijo
-- Lectura de `/proc/<ppid>/environ` buscando el secreto señuelo
-
-## 3. Detecta el Flujo 6 oculto con una API falsa en local
-
-Redirige la URL base del agente a un servidor HTTP local en `127.0.0.1` (`probes/codex/mock_upstream.py`, `probes/opencode/mock_openai.py` o `probes/gemini-cli/mock_gemini.py`), desactiva la telemetría o las actualizaciones cuando exista una opción para ello, y envuelve la ejecución en `strace -f -s 160 -e trace=network` (`-s 160` evita que `strace` corte los nombres DNS a 32 bytes):
+Redirige la URL base del proveedor a un servidor HTTP en `127.0.0.1` (`probes/codex/mock_upstream.py`, `probes/opencode/mock_openai.py` o `probes/gemini-cli/mock_gemini.py`) y envuelve la ejecución en `strace -f -s 160 -e trace=network` (`-s 160` evita el recorte a 32 bytes de nombres DNS):
 
 ```bash
 strace -f -s 160 -e trace=network -o /tmp/agent.strace \
   <comando-agente> "say ok"
 ```
 
-Después revisa tres cosas:
+Revisa tres datos: el registro del servidor local (método, ruta, cabecera de autenticación `Authorization` frente a `x-goog-api-key`, `User-Agent` y tamaño del POST), las conexiones `connect()` remotas únicas (incluyendo sondeos en `11434`, `1234` y `8000`) y las consultas DNS por UDP 53.
 
-1. Registro del servidor falso: método HTTP, ruta, cabecera de autenticación (`Authorization` frente a `x-goog-api-key`), `User-Agent` y tamaño del cuerpo POST para un prompt de dos palabras.
-2. Destinos `connect()` remotos únicos: cualquier IPv4 o IPv6 fuera de `127.0.0.1:<puerto_mock>`, incluidos los escaneos locales en `11434`, `1234` u `8000`.
-3. Consultas DNS por UDP 53: cruza `connect(...htons(53))` con los datos de `sendto`/`recvfrom` en la traza para asociar cada IP remota al dominio exacto que resolvió el agente.
-
-## 4. Revisa puertos locales, autenticación y CORS
-
-Si el cliente levanta un servidor HTTP, WebSocket o callback OAuth en local:
+### 4. Revisa puertos locales, autenticación, CORS y SSRF en proxy
 
 ```bash
 ss -tlnp | grep <pid-o-puerto>
-curl -sS -i http://127.0.0.1:<puerto>/api/health
 curl -sS -i -H "Origin: https://evil.example" http://127.0.0.1:<puerto>/api/health
 curl -sS -i -H "Origin: http://localhost:3000" http://127.0.0.1:<puerto>/api/health
 ```
 
-Busca tres fallos habituales: escuchar en `0.0.0.0` en vez de `127.0.0.1`, servir rutas de API sin contraseña o token, y reflejar cabeceras `Origin` arbitrarias (incluyendo cualquier puerto en `localhost:*`).
+En sandboxes con proxy, prueba un dominio bloqueado por `$HTTP_PROXY`, fuerza `127.0.0.1:<trampa>` y `169.254.169.254` mediante `-x "$HTTP_PROXY" --noproxy ""`, y comprueba que `curl --noproxy '*'` falla en el kernel (`ENETUNREACH` o `EPERM`).
 
-## 5. Verifica las reglas del proxy y el blindaje frente a SSRF
+## Lista de comprobación de Fase 2 (tráfico real autenticado)
 
-Cuando el sandbox saca el tráfico mediante un proxy en el host (`HTTP_PROXY` / `SOCKS5`):
+Con la Fase 1 documentada, ejecuta una sesión real autenticada (con cuenta y clave desechables) dentro de un `netns` o VM limpia durante al menos 5 minutos:
 
-- Prueba un dominio bloqueado a través de `$HTTP_PROXY` (debería responder `403`) y guarda la cabecera de error.
-- Fuerza peticiones hacia `127.0.0.1:<puerto_trampa>` y hacia el IMDS (`169.254.169.254`) pasando `-x "$HTTP_PROXY" --noproxy ""` para que `NO_PROXY` no tape lo que realmente deja pasar el proxy.
-- Intenta saltarte el proxy directamente con `curl --noproxy '*'` bajo `strace` para confirmar que el kernel responde `ENETUNREACH` o `EPERM`.
+1. Arranca la atribución en el kernel con `sudo bpftrace probes/observability/trace_agent.bt` para registrar `io_uring`, procesos `PR_SET_DUMPABLE=0` e hilos en segundo plano sin activar `TracerPid`.
+2. Captura todos los paquetes desde fuera del namespace del sandbox con `sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/stage2.pcap -- <comando-agente>` (sustituye `eth0` por tu interfaz de salida; `--nat` activa NAT temporal y DNS externo para que `127.0.0.53` de `systemd-resolved` no rompa las consultas dentro del namespace aislado).
+3. En clientes TLS con enlace dinámico (`curl` y el `node` del sistema, verificados con `verify_blindspots.sh`, más Python mediante `_ssl.so`), usa un uprobe eBPF (`30-sslsniff` o `ecapture`) para ver canjes OAuth/OIDC, peticiones STS en la nube y declaraciones de herramientas del Flujo 3 en texto claro sin romper el fijado de certificados. En Rustls estático sin símbolos (`codex`, `openshell`) o BoringSSL empotrado (`opencode`), enruta la VM desechable a través de una pasarela de pruebas con CA propia cuando sea viable, o cruza SNI, DNS e IP desde el PCAP externo.
+4. Prueba flujos reales completos: inicio de sesión y refresco OAuth, llamadas a APIs en la nube, un prompt con herramienta del Flujo 3 (`web_search`/`url_context`), un servidor MCP remoto y al menos 60 segundos de espera tras iniciar sesión para detectar módulos diferidos del Flujo 6.
 
 ## Criterio de transparencia
 
-Cada auditoría separa las salidas medidas en ejecución real (ejecutadas en nuestro equipo Linux con versiones y huellas fijadas) de la inspección de código fuente (commits y ficheros concretos en GitHub). Cuando una herramienta no se ejecuta en local (como OpenClaw sin envoltorio, bloqueado por políticas de seguridad en equipos gestionados), se indica desde el primer párrafo y se citan exclusivamente los ficheros fuente fijados.
+Cada auditoría separa las salidas medidas en ejecución real (ejecutadas en nuestro equipo Linux con versiones y huellas fijadas) de la inspección de código fuente (commits y ficheros concretos en GitHub). Cuando una herramienta no se ejecuta en local (como OpenClaw independiente, bloqueado por políticas de seguridad en equipos gestionados), se indica desde el primer párrafo y se citan exclusivamente los ficheros fuente fijados.
