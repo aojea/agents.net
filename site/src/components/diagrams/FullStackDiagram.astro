@@ -1,4 +1,9 @@
 ---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 490" role="img" aria-labelledby="full-stack-title">
@@ -115,6 +120,10 @@
     </text>
   </svg>
   <figcaption>
-    <strong>Figure 1.</strong> Five common layers in an agentic networking stack, from OS socket primitives at the bottom to workload identity and credentials at the top, paired with the main failure mode at each boundary.
+    {isEs ? (
+      <><strong>Figura 1.</strong> Cinco capas habituales en la pila de red de un agente, desde los sockets del sistema operativo abajo hasta la identidad y las credenciales arriba, junto al modo de fallo principal en cada frontera.</>
+    ) : (
+      <><strong>Figure 1.</strong> Five common layers in an agentic networking stack, from OS socket primitives at the bottom to workload identity and credentials at the top, paired with the main failure mode at each boundary.</>
+    )}
   </figcaption>
 </figure>

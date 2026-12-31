@@ -1,4 +1,9 @@
 ---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 390" role="img" aria-labelledby="isolation-spectrum-title">
@@ -155,6 +160,10 @@
     </g>
   </svg>
   <figcaption>
-    <strong>Figure 3.</strong> Five of the most common socket isolation models used by agent harnesses and runtimes (not exhaustive; other approaches include slirp4netns, passt, vhost-user, and eBPF hooks).
+    {isEs ? (
+      <><strong>Figura 3.</strong> Cinco de los modelos de aislamiento de sockets más habituales en agentes y entornos de ejecución (lista no exhaustiva; también existen slirp4netns, passt, vhost-user y ganchos eBPF).</>
+    ) : (
+      <><strong>Figure 3.</strong> Five of the most common socket isolation models used by agent harnesses and runtimes (not exhaustive; other approaches include slirp4netns, passt, vhost-user, and eBPF hooks).</>
+    )}
   </figcaption>
 </figure>

@@ -10,6 +10,17 @@ export default defineConfig({
       tagline: 'Technical reference for AI agent networking, isolation, and identity',
       description:
         'A hands-on technical guide to the AI agent networking stack, from kernel sockets and DNS to ACP, MCP, A2A, provider-side tools, OAuth, OIDC, and capability credentials.',
+      defaultLocale: 'root',
+      locales: {
+        root: {
+          label: 'English',
+          lang: 'en',
+        },
+        es: {
+          label: 'Español',
+          lang: 'es-ES',
+        },
+      },
       social: [
         {
           icon: 'github',
@@ -32,29 +43,71 @@ export default defineConfig({
       sidebar: [
         {
           label: 'Start Here',
-          items: [{ label: 'About This Reference', slug: 'index' }],
+          translations: { es: 'Empieza aquí' },
+          items: [
+            {
+              label: 'About This Guide',
+              translations: { es: 'Sobre esta guía' },
+              slug: 'index',
+            },
+          ],
         },
         {
           label: 'The Agent Networking Stack',
+          translations: { es: 'La pila de red de agentes' },
           items: [
-            { label: 'Full Stack and Six Flows', slug: 'stack/overview' },
-            { label: 'Sockets and OS Isolation', slug: 'stack/sockets-and-isolation' },
-            { label: 'DNS, TLS, and Proxies', slug: 'stack/dns-tls-and-proxies' },
-            { label: 'Agent Protocols and Origins', slug: 'stack/agent-protocols' },
-            { label: 'Identity, Tokens, and OIDC', slug: 'stack/identity-and-credentials' },
-            { label: 'Network Audit Methodology', slug: 'stack/audit-methodology' },
+            {
+              label: 'Full Stack and Six Flows',
+              translations: { es: 'Pila completa y seis flujos' },
+              slug: 'stack/overview',
+            },
+            {
+              label: 'Sockets and OS Isolation',
+              translations: { es: 'Sockets y aislamiento del SO' },
+              slug: 'stack/sockets-and-isolation',
+            },
+            {
+              label: 'DNS, TLS, and Proxies',
+              translations: { es: 'DNS, TLS y proxies' },
+              slug: 'stack/dns-tls-and-proxies',
+            },
+            {
+              label: 'Agent Protocols and Origins',
+              translations: { es: 'Protocolos y orígenes de tráfico' },
+              slug: 'stack/agent-protocols',
+            },
+            {
+              label: 'Identity, Tokens, and OIDC',
+              translations: { es: 'Identidad, tokens y OIDC' },
+              slug: 'stack/identity-and-credentials',
+            },
+            {
+              label: 'Network Audit Methodology',
+              translations: { es: 'Metodología de auditoría de red' },
+              slug: 'stack/audit-methodology',
+            },
           ],
         },
         {
           label: 'Platform Audits',
+          translations: { es: 'Auditorías de plataformas' },
           items: [
-            { label: 'Audit Roadmap', slug: 'audits/roadmap' },
+            {
+              label: 'Audit Roadmap',
+              translations: { es: 'Hoja de ruta de auditorías' },
+              slug: 'audits/roadmap',
+            },
           ],
         },
         {
           label: 'Reference Architectures',
+          translations: { es: 'Arquitecturas de referencia' },
           items: [
-            { label: 'Server and Cross-Network Models', slug: 'architecture/overview' },
+            {
+              label: 'Server and Cross-Network Models',
+              translations: { es: 'Modelos de servidor y entre redes' },
+              slug: 'architecture/overview',
+            },
           ],
         },
       ],

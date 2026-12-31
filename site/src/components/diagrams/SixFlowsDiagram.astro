@@ -1,4 +1,9 @@
 ---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 430" role="img" aria-labelledby="six-flows-title">
@@ -121,6 +126,10 @@
     <path d="M 518 264 L 570 264 L 570 344 L 592 344" fill="none" stroke="var(--diag-amber)" stroke-width="1.9" marker-end="url(#arr-amber)" />
   </svg>
   <figcaption>
-    <strong>Figure 2.</strong> Six common network flows in an agent session. Even when Flow 2 (LLM inference) passes through a controlled proxy, Flows 3, 4, 5a, and 6 originate from separate sockets, child processes, or protocol libraries.
+    {isEs ? (
+      <><strong>Figura 2.</strong> Seis flujos de red habituales en una sesión de agente. Incluso cuando el Flujo 2 (inferencia LLM) pasa por un proxy controlado, los flujos 3, 4, 5a y 6 salen desde sockets, procesos hijos o librerías distintas.</>
+    ) : (
+      <><strong>Figure 2.</strong> Six common network flows in an agent session. Even when Flow 2 (LLM inference) passes through a controlled proxy, Flows 3, 4, 5a, and 6 originate from separate sockets, child processes, or protocol libraries.</>
+    )}
   </figcaption>
 </figure>

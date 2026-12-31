@@ -1,4 +1,9 @@
 ---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 390" role="img" aria-labelledby="proxy-leaks-title">
@@ -93,6 +98,10 @@
     <text x="482" y="352" fill="var(--diag-muted)" font-size="10.5">one structured audit record per connection (Proxy-Status).</text>
   </svg>
   <figcaption>
-    <strong>Figure 4.</strong> Why <code>HTTP_PROXY</code> is an advisory convenience rather than a security boundary (left), contrasted with non-bypassable boundary interception where no direct route exists (right).
+    {isEs ? (
+      <><strong>Figura 4.</strong> Por qué <code>HTTP_PROXY</code> es solo una recomendación y no una frontera de seguridad (izquierda), frente a la interceptación obligatoria sin ruta directa (derecha).</>
+    ) : (
+      <><strong>Figure 4.</strong> Why <code>HTTP_PROXY</code> is an advisory convenience rather than a security boundary (left), contrasted with non-bypassable boundary interception where no direct route exists (right).</>
+    )}
   </figcaption>
 </figure>

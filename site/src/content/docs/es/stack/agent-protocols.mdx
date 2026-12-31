@@ -1,0 +1,119 @@
+---
+title: Protocolos y orígenes de tráfico
+description: "Capa 4 de la red en agentes: ACP, demonios locales, APIs LLM, peticiones salientes desde el proveedor, MCP, A2A, canales secundarios y comprobaciones prácticas."
+---
+
+import ThreeOriginsDiagram from '../../../../components/diagrams/ThreeOriginsDiagram.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+<div class="layer-meta">
+  <span>CAPA 4</span>
+  <span>PROTOCOLOS DE APLICACIÓN</span>
+  <span>ACP · API LLM · Herramientas del proveedor · MCP · A2A · Telemetría</span>
+</div>
+
+Incluso cuando todas las conexiones van por HTTPS sobre TCP 443, los protocolos de aplicación dentro de la sesión deciden qué máquina inicia cada petición y en qué frontera de confianza se ejecuta cada efecto secundario.
+
+Los agentes modernos combinan varios protocolos a la vez, además de RPCs propietarios, flujos gRPC e IPC interno de los IDEs. Cuatro familias abiertas o bien documentadas explican casi todo el tráfico que verás hoy en una captura de paquetes.
+
+| Protocolo | Flujo | Transporte habitual | Qué viaja por la red |
+| :--- | :--- | :--- | :--- |
+| ACP (Agent Client Protocol) | Cliente o IDE hacia y desde el arnés | JSON-RPC 2.0 por `stdio` en local, o HTTP y WebSocket en remoto | Prompts, salida en streaming, peticiones de ficheros y terminal, diálogos de permiso (`session/request_permission`) |
+| APIs de inferencia LLM | Arnés hacia el proveedor del modelo | HTTPS (`/v1/messages`, `/v1/responses`, `:streamGenerateContent`), SSE, WebSocket | Prompts de sistema, contexto del repositorio, esquemas y resultados de herramientas, y peticiones de herramientas del proveedor |
+| MCP (Model Context Protocol) | Arnés hacia servidores de herramientas | JSON-RPC 2.0 por `stdio` en procesos hijos, o Streamable HTTP y SSE en remoto | Descubrimiento (`tools/list`), invocación (`tools/call`), recursos, tokens OAuth o Bearer |
+| A2A (Agent-to-Agent) | Agente hacia otro agente | HTTPS con `/.well-known/agent-card.json` y JSON-RPC/HTTP | Delegación de tareas, artefactos y estado en streaming entre redes |
+
+## Entrada de control, demonios locales y ACP
+
+Los CLIs de un solo proceso solo abren conexiones salientes (salvo el puerto temporal de OAuth). Sin embargo, cada vez más herramientas separan la interfaz del arnés y exponen un plano de control entrante en el Flujo 1.
+
+Herramientas como OpenCode (`opencode serve`), OpenClaw (su demonio pasarela) y los servidores de lenguaje de los IDEs levantan un demonio HTTP o WebSocket al que se conectan una TUI, una pestaña del navegador o un bot de chat. Ese puerto abre problemas clásicos de servidor en un portátil. Si escucha en `127.0.0.1` sin autenticación, cualquier otro proceso local o herramienta en sandbox que comparta loopback puede controlar el agente. Si no valida las cabeceras `Origin` y `Host`, una página web maliciosa abierta en el navegador puede atacarlo mediante peticiones entre orígenes o DNS rebinding. Y si alguien lo arranca en `0.0.0.0` sin contraseña fuerte (como `OPENCODE_SERVER_PASSWORD`), cualquiera en la misma Wi-Fi o VLAN obtiene ejecución de comandos.
+
+ACP (Agent Client Protocol) resuelve otro problema: desacoplar editores (como Zed, JetBrains o Neovim) de los arneses de agentes usando JSON-RPC 2.0 bidireccional, igual que LSP separó los servidores de lenguaje de los editores. En redes, ACP introduce una inversión importante de frontera. En ACP, el cliente (el IDE) controla el sistema de ficheros y la terminal local, mientras que el arnés ejecuta el bucle con el modelo y envía callbacks JSON-RPC de vuelta al cliente cuando quiere editar un fichero o lanzar un comando. Si una empresa mete el arnés dentro de un contenedor remoto aislado y conecta el IDE del desarrollador por ACP remoto, cualquier callback de terminal que ejecute el IDE sigue corriendo en la red sin aislar del portátil. Aislar solo el arnés no aísla los callbacks de ACP.
+
+## APIs de LLM y peticiones salientes desde el proveedor
+
+Cada turno de inferencia envía prompts, ficheros y salidas de herramientas desde el arnés al proveedor por HTTPS, casi siempre con respuesta en streaming por Server-Sent Events o WebSockets.
+
+Un detalle que sorprende a muchos ingenieros de red es que los principales proveedores ya ejecutan herramientas HTTP salientes desde su propia infraestructura en la nube durante un turno de inferencia.
+
+Conviene separar hechos de exageraciones. No puedes ordenar a los servidores de Anthropic, OpenAI o Google que abran sockets TCP o UDP en bruto, escaneen tu red privada RFC1918 ni salten sus filtros anti-SSRF contra IPs privadas. Lo que sí es real y está documentado en sus APIs públicas es que, cuando activas herramientas del lado del servidor en la petición, la infraestructura del proveedor hace peticiones HTTP/HTTPS a URLs públicas:
+
+- La Messages API de Anthropic incluye `web_search`, `web_fetch` en servidor y el conector MCP (`mcp_servers`), donde los servidores de Anthropic se conectan directamente a una URL MCP remota para listar e invocar herramientas.
+- La Responses API de OpenAI incluye `web_search` en servidor y MCP remoto (`type: "mcp"`, `server_url`), donde la infraestructura de OpenAI mantiene el bucle Streamable HTTP o SSE directamente contra el servidor MCP remoto.
+- La Gemini API de Google incluye grounding con `google_search` y `url_context`, donde el backend de Google descarga la URL pública solicitada desde infraestructura de Google y la inyecta en el contexto.
+
+### Tres orígenes salientes para la misma petición
+
+Como los arneses mezclan herramientas del proveedor, clientes HTTP internos y procesos hijos de shell, una misma petición del usuario puede salir desde tres direcciones IP y cortafuegos distintos.
+
+<ThreeOriginsDiagram lang="es" />
+
+Si la petición pasa por una herramienta en el servidor del proveedor (Origen A), tu cortafuegos local solo ve tráfico TLS normal hacia `api.anthropic.com`, `api.openai.com` o `generativelanguage.googleapis.com`. La petición HTTP a `target.example` sale desde la IP en la nube del proveedor. Eso implica que un sandbox aislado que solo permite HTTPS hacia el proveedor LLM puede filtrar datos a una URL externa (`https://attacker.example/collect?d=...`) si `web_fetch`, `url_context` o `mcp_servers` remotos siguen habilitados en la llamada.
+
+Si la petición se ejecuta dentro del arnés o la interfaz (Origen B) mediante un `WebFetch` integrado, un cliente MCP remoto del arnés o una etiqueta de imagen Markdown (`![img](https://...)`) renderizada por un chat o IDE, el tráfico usa la pila de red del arnés o del navegador. A menudo esto esquiva los sandboxes pensados solo para comandos hijos (como `bubblewrap` alrededor de `bash`) y puede arrastrar proxies corporativos o cookies de sesión.
+
+Si la petición corre dentro de un proceso hijo o un servidor MCP local por `stdio` (Origen C), como `bash curl`, Playwright o `npx`, usa la pila de red, el DNS y la IP que vea ese proceso hijo.
+
+<Aside type="caution" title="Por qué la atribución de IP suele pillar por sorpresa">
+Si no compruebas los tres orígenes, no puedes asegurar qué IP llegará a un servicio externo, y bloquear la salida a internet en el anfitrión no impide que salgan datos a URLs públicas a través del Origen A.
+</Aside>
+
+## MCP local frente a MCP remoto y A2A
+
+MCP ofrece dos transportes con un perfil de red muy distinto.
+
+Una entrada MCP local por `stdio` parece un simple complemento en un fichero JSON:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..." }
+    }
+  }
+}
+```
+
+En red ocurren dos cosas nada más arrancar esa entrada. Primero, `npx -y` o `uvx` se conecta a `registry.npmjs.org` o `pypi.org` para descargar código al vuelo salvo que esté fijado y cacheado de antemano. Segundo, el proceso hijo abre sus propios sockets TCP/HTTPS directamente hacia GitHub, Slack, bases de datos o cualquier destino desde la red del equipo, pasando de largo de cualquier pasarela LLM colocada en el Flujo 2.
+
+MCP remoto (Streamable HTTP y SSE) y A2A (`/.well-known/agent-card.json` más JSON-RPC/HTTP) convierten esas llamadas en tráfico HTTPS estándar este-oeste. Eso evita ejecutar binarios `npx` de terceros en cada portátil, pero traslada la complejidad a la Capa 5: alcance de tokens OAuth, delegación en varios saltos y cómo alcanzar servidores internos privados desde portátiles detrás de NAT.
+
+## Canales secundarios silenciosos
+
+Antes de escribir un solo prompt, muchos arneses abren conexiones en segundo plano en el Flujo 6: un puerto temporal en `127.0.0.1:<puerto>` para el retorno de OAuth, comprobaciones de actualización contra GitHub Releases o npm, y envíos de telemetría o feature flags hacia OpenTelemetry, Sentry, Statsig o dominios del fabricante. Al meter un agente detrás de un cortafuegos por lista blanca, estos flujos no documentados suelen ser el motivo por el que el arranque se queda colgado.
+
+## Laboratorio 6: Comprueba qué expone un demonio local en loopback
+
+Cada vez que instales un agente con servidor en segundo plano (como `opencode serve`, una pasarela OpenClaw o un backend de IDE), haz dos comprobaciones antes de fiarte de él en tu portátil.
+
+Primero, revisa en qué interfaz escucha y confirma si usa solo loopback (`127.0.0.1` / `[::1]`) o todas las interfaces (`0.0.0.0` / `::`):
+
+```bash
+ss -tulpn | grep -E 'opencode|openclaw|node|python'
+```
+
+Después, comprueba si exige autenticación y si rechaza peticiones entre orígenes enviando una cabecera `Origin` falsa con `curl` (sustituye `PUERTO` por el puerto en escucha):
+
+```bash
+curl -i -sS \
+  -H "Origin: https://evil.example" \
+  -H "Host: localhost:PUERTO" \
+  "http://127.0.0.1:PUERTO/" | head -n 20
+```
+
+Mira el código de estado y las cabeceras de respuesta. Si devuelve `200 OK` sin credenciales, o `Access-Control-Allow-Origin: *` / `Access-Control-Allow-Origin: https://evil.example`, cualquier pestaña abierta en el navegador del equipo puede leer respuestas o interactuar con el demonio.
+
+## Laboratorio 7: Compara la IP local frente a la del proveedor
+
+Si quieres comprobar con tus propios ojos una petición saliente desde el proveedor, apunta dos pruebas contra un endpoint HTTPS que tú controles (por ejemplo un webhook temporal o un pequeño VPS donde puedas leer el registro de accesos de Nginx).
+
+Primero, haz la petición desde tu terminal y anota la IP de origen registrada:
+
+```bash
+curl -sS "https://tu-endpoint-de-prueba.example/probe?origin=local-shell"
+```
+
+A continuación, lanza una llamada a una API con herramienta de descarga en servidor habilitada (por ejemplo `web_fetch_20250910` en Anthropic o `url_context` en Gemini) pidiendo resumir `https://tu-endpoint-de-prueba.example/probe?origin=provider-cloud`. Revisa el log del servidor: el segundo `GET` llegará desde el rango IP en la nube del proveedor, mientras que `tcpdump` en tu portátil mostrará cero paquetes hacia `tu-endpoint-de-prueba.example`.

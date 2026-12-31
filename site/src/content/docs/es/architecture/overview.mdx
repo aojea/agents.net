@@ -1,0 +1,36 @@
+---
+title: Modelos de servidor y entre redes
+description: Cómo encajan los huecos vistos en la pila de red con el aislamiento en Kubernetes (Línea 2) y las pasarelas de identidad entre redes (Línea 3).
+---
+
+Recorrer la [pila de red de agentes](/agents.net/es/stack/overview/) deja clara una división práctica entre dos entornos: servidores Linux multiusuario (en especial clústeres de Kubernetes) y portátiles de desarrollo conectándose entre redes. Ningún control aislado resuelve bien los dos a la vez.
+
+## Línea 2: Aislamiento en servidores y Kubernetes (`aojea/agents.net`)
+
+Al pasar agentes desde portátiles a servidores compartidos o Kubernetes, la red CNI tradicional choca con cuatro límites recurrentes: paquetes no confiables del invitado entrando en la pila TCP/IP del kernel del nodo, políticas `NetworkPolicy` por IP que caducan tras CDNs, agotamiento de IPs de Pod con alta densidad de agentes en reposo, y proxies sidecar compartiendo el ciclo de vida y la frontera de confianza del Pod.
+
+El modelo de Kubernetes SIG Network implementado en [`aojea/agents.net`](https://github.com/aojea/agents.net) ataca las Capas 1 a 3:
+
+En Capa 1, los Pods arrancan sin CNI ni IP de Pod mediante KEP-6313 (`spec.podNetwork: Isolated`), conectando `tun0` (para `runc`), un `veth`/`AF_PACKET` aislado (para gVisor `runsc`) o `AF_VSOCK`/TAP (para microVMs KVM) a través de DRA y NRI.
+
+Para separar privilegios, los descriptores de paquetes del invitado pasan por `AF_UNIX` (`SCM_RIGHTS`) a `kube-netstack`, una pila TCP/IP en espacio de usuario sin privilegios (UID `65534`, cero capacidades Linux, `seccomp` limitado a `AF_UNIX`, sin tokens del clúster ni claves mTLS). Las tramas del invitado nunca entran en la pila de red del kernel del nodo.
+
+En Capas 2 y 3, el DNS virtual (`198.18.0.0/15`, `100::/64`) o DoH con política (RFC 8484 con Extended DNS Error 15) mantiene los nombres para que toda conexión autorizada viaje por mTLS HTTP/2 `CONNECT`, RFC 9298 `connect-udp` y RFC 9209 `Proxy-Status` hacia cualquier PEP externo (Envoy, GAIA o `kube-pep`). Como no existe ruta directa y se rechazan las IPs literales, cada conexión deja un registro de auditoría por nombre ligado a una identidad de carga atestiguada por el nodo.
+
+El diseño completo de Kubernetes está en [`docs/architecture.md`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) dentro de este repositorio.
+
+## Línea 3: Portátiles, identidad y delegación entre redes (`google/agentmesh`)
+
+Los portátiles con macOS, Linux o Windows no ejecutan un controlador DRA/NRI de Kubernetes, pero siguen sufriendo claves de API dispersas, servidores MCP locales sin gobierno y llamadas tras NAT hacia modelos internos o agentes A2A.
+
+El modelo de pasarela y malla de [`google/agentmesh`](https://github.com/google/agentmesh) cubre las Capas 4 y 5 entre portátiles, contenedores y clústeres. Una pasarela multiprotocolo local (`agentmesh-node`) se coloca delante de los agentes de código con zonas de confianza explícitas (`public`, `mesh`, `offline`) para centralizar los flujos 2 y 5b sin repartir claves estáticas por el equipo. Los nodos se registran con OIDC y prueba de posesión de clave para obtener tokens de capacidad Biscuit de vida corta ligados al identificador del par, hechos de usuario/grupo y nombres de servicio (`mcp://`, `a2a://`, `inference://`, `egress://`), y cada titular puede añadir offline bloques de atenuación por tarea antes de delegar en un subagente. En los bordes externos, el plano de control y los nodos de salida traducen entre Biscuit y JWT OAuth/OIDC estándar o credenciales STS cloud.
+
+## Cómo se combinan ambas capas
+
+| Responsabilidad | Aislamiento de transporte (`agents.net`) | Política L7, identidad y malla (PEP / `agentmesh`) |
+| :--- | :--- | :--- |
+| Cortar sockets directos, fugas DNS, IMDS y RFC1918 | Papel principal (Capas 1 y 2) | Se apoya en la frontera inferior |
+| Forzar todo el tráfico por nombre hacia el PEP | Papel principal (Capas 2 y 3) | Recibe los túneles `CONNECT` o flujos L7 autenticados |
+| Inspeccionar rutas HTTP, herramientas MCP y tareas A2A | Fuera de alcance (contrato de transporte opaco) | Papel principal (Capa 4) |
+| Custodiar secretos reales e inyectar o canjear STS | Mantiene cero secretos en el Pod | Papel principal (Capa 5) |
+| Recortar permisos entre saltos multiagente | Aporta identidad del Pod atestiguada por el nodo | Papel principal (Biscuit / RFC 8693) |

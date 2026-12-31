@@ -1,4 +1,9 @@
 ---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 370" role="img" aria-labelledby="three-origins-title">
@@ -97,6 +102,10 @@
     </g>
   </svg>
   <figcaption>
-    <strong>Figure 5.</strong> Three completely different network origins triggered by the same prompt. Securing only one origin leaves the other two open for unexpected egress, IP attribution leaks, or data exfiltration.
+    {isEs ? (
+      <><strong>Figura 5.</strong> Tres orígenes de red distintos disparados por la misma petición del usuario. Controlar solo uno deja los otros dos abiertos para salidas inesperadas, confusión de IP de origen o filtración de datos.</>
+    ) : (
+      <><strong>Figure 5.</strong> Three completely different network origins triggered by the same prompt. Securing only one origin leaves the other two open for unexpected egress, IP attribution leaks, or data exfiltration.</>
+    )}
   </figcaption>
 </figure>

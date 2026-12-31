@@ -1,0 +1,93 @@
+---
+title: Pila completa y seis flujos
+description: Mapa práctico de cómo interactúan en red el arnés del agente, las herramientas, los protocolos y las credenciales, con una primera traza de llamadas al sistema.
+---
+
+import FullStackDiagram from '../../../../components/diagrams/FullStackDiagram.astro';
+import SixFlowsDiagram from '../../../../components/diagrams/SixFlowsDiagram.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+Antes de abrir en canal ningún agente de código o plataforma concreta, conviene tener un mapa claro de qué procesos corren en el equipo durante una sesión.
+
+Un modelo de pesos ejecutándose en un clúster de GPUs nunca abre un socket en tu portátil. Lo que corre en tu máquina (o dentro de tu contenedor) es un arnés de agente (agent harness). Ese arnés mantiene el bucle entre tu petición, la API del modelo y las herramientas que el modelo pide ejecutar. En cuanto empieza a lanzar shells, navegadores y servidores MCP locales, una sola sesión se convierte en varios procesos con pilas de red y niveles de confianza distintos.
+
+## Cinco capas habituales que conviene vigilar
+
+Una forma práctica de ordenar la pila de red es en cinco capas, desde los sockets del sistema operativo abajo hasta la identidad y las credenciales arriba. Las implementaciones reales mezclan estas piezas de muchas maneras y a veces juntan varias en un mismo binario, así que tómalo como un mapa para depurar, no como una clasificación cerrada.
+
+<FullStackDiagram lang="es" />
+
+En la base está la frontera de sockets del kernel ([Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/)), que decide si un proceso no confiable puede llamar a `socket()` y `connect()` para llegar a la red del anfitrión o a servicios en loopback. Encima están la resolución DNS, el transporte y los proxies ([DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/)), donde los nombres pasan a direcciones IP y el tráfico cifrado cruza fronteras. Después vienen los protocolos de aplicación ([Protocolos y orígenes de tráfico](/agents.net/es/stack/agent-protocols/)) como ACP, las APIs HTTP de LLM, MCP y A2A. Arriba del todo se sitúa el plano de credenciales ([Identidad, tokens y OIDC](/agents.net/es/stack/identity-and-credentials/)), que define cómo usuarios, cargas y subagentes demuestran su identidad sin entregar claves de larga duración a código no confiable.
+
+Cada capa depende de las que tiene debajo. Una lista blanca HTTP en capa 4 sirve de poco si un proceso hijo puede abrir un socket TCP directo o lanzar una consulta DNS por UDP/53 en capa 1.
+
+## Cuatro piezas que suelen mezclarse
+
+Buena parte de la confusión sobre "quién se conectó a dónde" viene de meter cuatro actores distintos dentro de la palabra "agente":
+
+La interfaz o cliente es la terminal (TUI), la ventana del IDE, el navegador o un bot de chat (Slack, Discord, Telegram) que recibe tus instrucciones. En CLIs de un solo binario comparte proceso con el arnés; en herramientas cliente-servidor como `opencode serve`, extensiones de IDE o pasarelas de OpenClaw, habla con el arnés por IPC, HTTP en loopback, WebSocket o ACP.
+
+El arnés del agente es el proceso orquestador. Guarda el estado de la conversación, monta el prompt, lee o almacena claves de API y tokens OAuth, recibe las respuestas en streaming del modelo y decide cuándo invocar una herramienta.
+
+El proveedor de LLM es el servicio de inferencia (API remota o servidor de modelos local). Devuelve texto y llamadas a herramientas, y en las APIs modernas también puede ejecutar ciertas herramientas en el lado del servidor (como `web_fetch`, `url_context` o conectores MCP remotos) desde las IPs de salida de la nube del proveedor.
+
+Los procesos de herramientas y extensiones son hijos que lanza el arnés: `bash`, `git`, `curl`, `npm`, `pip`, navegadores sin interfaz y servidores MCP locales por `stdio` (`npx`, `uvx` o binarios compilados). Cada hijo trae su propia librería de C o runtime, su propio resolvedor DNS, su almacén de certificados TLS y su forma de leer proxies.
+
+## Seis flujos de red habituales
+
+Al trazar una sesión real, el tráfico suele repartirse en seis caminos recurrentes. Según la herramienta, alguno puede no existir (un CLI puro no expone demonio de red en el Flujo 1; un modelo local cambia el Flujo 2), y algunas plataformas añaden sincronización propia o enlaces P2P.
+
+<SixFlowsDiagram lang="es" />
+
+| Flujo | Proceso y dirección | Protocolos habituales | Qué conviene comprobar |
+| :--- | :--- | :--- | :--- |
+| Flujo 1 | Cliente hacia y desde el arnés | En proceso, JSON-RPC por `stdio` (ACP), HTTP y WebSocket en loopback o remoto | Puertos sin autenticación, enlaces accidentales a `0.0.0.0`, DNS rebinding, callbacks ACP en un IDE sin aislar |
+| Flujo 2 | Arnés hacia el proveedor LLM | HTTPS, SSE, WebSocket | Salida de código y prompts, claves estáticas en disco o entorno, herramientas del proveedor ocultas dentro del TLS permitido |
+| Flujo 3 | Herramientas hijas hacia internet | DNS (UDP/53), TCP, UDP/QUIC, SSH (`git`), HTTP/S | Evasión de proxy, conexiones a IP literal, túneles DNS, descargas de paquetes, IP de origen inesperada |
+| Flujo 4 | Arnés o herramientas hacia red local y LAN | TCP en loopback, `AF_UNIX`, RFC1918, `169.254.169.254` | Demonios locales (Ollama, socket de Docker, `opencode serve`), servicios internos corporativos, SSRF a metadatos cloud |
+| Flujo 5a | Servidor MCP local (`stdio`) hacia fuera | TCP/UDP/HTTPS arbitrario desde el binario hijo | Corre fuera del cliente HTTP del arnés y suele heredar variables de entorno ambientales |
+| Flujo 5b | Arnés hacia MCP remotos y pares A2A | Streamable HTTP, SSE, HTTPS con OAuth, Bearer o tokens de capacidad | Permisos OAuth demasiado amplios, robo de tokens Bearer, escalada en cadena entre subagentes |
+| Flujo 6 | Arnés hacia servicios en segundo plano | HTTPS, callbacks OAuth en loopback (`127.0.0.1:<puerto>`) | Autoactualizadores, telemetría, feature flags, puertos temporales de OAuth |
+
+<Aside type="caution" title="Por qué controlar solo el Flujo 2 no basta">
+Apuntar la URL del modelo hacia una pasarela corporativa solo cubre el Flujo 2. Los flujos 1, 3, 4, 5a y 6 siguen abriendo sockets por su cuenta, y las herramientas del lado del proveedor dentro del Flujo 2 pueden disparar peticiones HTTP desde la nube del proveedor.
+</Aside>
+
+## Laboratorio 0: Comprueba por qué trazar solo el proceso padre oculta la mitad del tráfico
+
+Antes de pasar al aislamiento del kernel, haz una prueba de 10 segundos en Linux para ver la diferencia entre trazar un único PID y seguir procesos hijos con `strace -f`.
+
+Levanta un servidor temporal en loopback para que nada salga de tu equipo:
+
+```bash
+python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 &
+SRV_PID=$!
+```
+
+Ejecuta un pequeño script en Python que imita un arnés mínimo: el padre hace una petición y luego lanza un proceso hijo (`curl`) que hace otra. Primero trázalo sin `-f`:
+
+```bash
+strace -e trace=connect python3 -c '
+import subprocess, urllib.request
+urllib.request.urlopen("http://127.0.0.1:18080/from-harness").read()
+subprocess.run(["curl", "-sS", "http://127.0.0.1:18080/from-child-tool"], check=True)
+' >/dev/null
+```
+
+Fíjate en la salida: solo aparece el `connect()` del proceso padre en Python. El socket de `curl` no sale por ningún lado. Ahora añade `-f` para seguir procesos hijos:
+
+```bash
+strace -f -e trace=connect python3 -c '
+import subprocess, urllib.request
+urllib.request.urlopen("http://127.0.0.1:18080/from-harness").read()
+subprocess.run(["curl", "-sS", "http://127.0.0.1:18080/from-child-tool"], check=True)
+' >/dev/null
+```
+
+Ahora verás dos PIDs distintos llamando a `connect()` sobre `127.0.0.1:18080`. Al terminar, para el servidor de pruebas:
+
+```bash
+kill "$SRV_PID"
+```
+
+Recuerda siempre `-f` en el resto de la guía. Al auditar un agente real, casi todos los sockets inesperados nacen en procesos hijos.

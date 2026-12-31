@@ -1,0 +1,57 @@
+---
+title: Redes para Agentes a la Manera Difícil
+description: Guía técnica práctica sobre cómo usan la red los agentes de IA, desde sockets y DNS hasta ACP, MCP, A2A, herramientas en el proveedor, OAuth y OIDC.
+template: splash
+hero:
+  title: Cómo usan la red los agentes de IA
+  tagline: Guía técnica práctica sobre redes, aislamiento e identidad en agentes. Ejecuta los comandos, inspecciona los paquetes y comprueba cada afirmación por tu cuenta.
+  actions:
+    - text: Empieza por la pila de red
+      link: /agents.net/es/stack/overview/
+      icon: right-arrow
+    - text: Metodología de auditoría
+      link: /agents.net/es/stack/audit-methodology/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Por qué existe esta guía
+
+Cuando se habla de un agente de IA en un portátil o en un servidor, suele imaginarse un único programa haciendo peticiones HTTPS a la API de un modelo. En cuanto conectas `strace` o `tcpdump` a una sesión real, aparece otra realidad. El agente lanza comandos de shell, navegadores sin interfaz y servidores MCP locales. Puede abrir puertos en loopback, llamar a herramientas remotas, leer tokens del disco o de variables de entorno, y pedir a los servidores del proveedor del modelo que descarguen URLs públicas en su nombre.
+
+Los equipos de seguridad e infraestructura chocan una y otra vez con la misma pregunta básica: cuando ejecuto un agente, ¿qué se conecta con qué, con qué credenciales y cómo puedo comprobarlo?
+
+Esta guía recorre la pila de red de abajo arriba, inspirada en el enfoque práctico de *Kubernetes The Hard Way* de Kelsey Hightower. En lugar de pedirte que aceptes diagramas de arquitectura por fe, cada capítulo incluye comandos cortos que puedes ejecutar en un equipo Linux (y en varios casos también en macOS) para ver sockets, fugas de proxy, comportamiento DNS y fronteras de credenciales directamente.
+
+## Tres líneas de trabajo
+
+<CardGrid>
+  <Card title="1. Pila de red y auditorías" icon="document">
+    Recorre las capas habituales de red de un agente con pruebas reproducibles y revisa capturas reales de paquetes y llamadas al sistema de herramientas actuales (OpenCode, Claude Code, Codex CLI, Gemini CLI, OpenClaw).
+  </Card>
+  <Card title="2. Aislamiento en servidores y Kubernetes" icon="setting">
+    Analiza dónde se quedan cortos el CNI tradicional y los sidecars para cargas densas no confiables, y cómo funcionan los pods sin red (KEP-6313), las pilas en espacio de usuario y las fronteras mTLS CONNECT (aojea/agents.net).
+  </Card>
+  <Card title="3. Portátiles e identidad entre redes" icon="approve-check">
+    Examina cómo las pasarelas locales, el registro por OIDC y los tokens de capacidad atenuables (como Biscuit en Agent Mesh) resuelven el trabajo de agentes entre portátiles, contenedores y clústeres tras NAT.
+  </Card>
+  <Card title="Comprueba cada afirmación" icon="open-book">
+    Sin dogmas cerrados ni diagramas sin verificar. Cada capítulo trae comandos ejecutables, y cada auditoría fija la versión del binario, su hash SHA256 y el banco de pruebas para que puedas repetirla.
+  </Card>
+</CardGrid>
+
+## Capítulos de la Parte 1
+
+| Sección | Página | Qué vas a comprobar |
+| :--- | :--- | :--- |
+| Resumen | [Pila completa y seis flujos](/agents.net/es/stack/overview/) | Trazar sockets del proceso padre y sus hijos con `strace -f` |
+| Capa 1 | [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/) | Cortar sockets directos con `unshare -Urn` y pasar un proxy por `AF_UNIX` y `socat` |
+| Capas 2 y 3 | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) | Saltarse `http_proxy` con sockets directos y DNS, y provocar fallos de almacén de CA |
+| Capa 4 | [Protocolos y orígenes de tráfico](/agents.net/es/stack/agent-protocols/) | Probar CORS y autenticación en demonios locales y comparar IPs locales frente al proveedor |
+| Capa 5 | [Identidad, tokens y OIDC](/agents.net/es/stack/identity-and-credentials/) | Leer secretos del padre desde `/proc/$PPID/environ` y montar un proxy inyector en 25 líneas |
+| Verificación | [Metodología de auditoría de red](/agents.net/es/stack/audit-methodology/) | Banco de pruebas en Linux y tarjeta de seis controles para CISOs |
+
+---
+
+> Nota de transparencia: este sitio vive en [`aojea/agents.net`](https://github.com/aojea/agents.net). La Parte 1 se centra en comportamiento observable en red y comandos abiertos y repetibles para que puedas reproducir cada prueba en tu propio equipo y sacar tus propias conclusiones.
