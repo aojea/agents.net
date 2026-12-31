@@ -1,0 +1,152 @@
+---
+title: Lab 2. Evasión de proxies, HTTPoxy y fugas por DNS
+description: "Reproduce por qué curl ignora HTTP_PROXY en mayúsculas, esquiva un proxy con una sola opción y demuestra que un netns vacío corta las rutas UDP 53."
+---
+
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+Lectura previa: [DNS, TLS y por qué fallan las variables de proxy](/agents.net/es/stack/dns-tls-and-proxies/).
+
+## Qué vas a comprobar
+
+1. `curl` ignora adrede `HTTP_PROXY` en mayúsculas (una defensa CGI frente a la clase HTTPoxy, `CVE-2016-5385` a `5388`), dejando pasar el tráfico HTTP sin tocar el proxy mientras sí respeta `HTTPS_PROXY` y `http_proxy` en minúsculas.
+2. Si el proceso comparte el `netns` del host, basta añadir `--noproxy '*'` para saltarse también `http_proxy`.
+3. Cortar solo TCP deja enrutable el puerto UDP 53 para túneles DNS, mientras que un `netns` vacío cierra tanto TCP como UDP 53 directamente en el kernel.
+
+## Requisitos
+
+- Equipo Linux con `python3`, `curl` y `unshare` (en macOS o WSL1 necesitarás una máquina virtual Linux)
+- Sin `root` ni `sudo`, unos 4 minutos
+- Comprobación previa: ejecuta `unshare -Urn true`. En Ubuntu 24.04+ donde AppArmor restringe user namespaces, el Paso 4 exige un perfil habilitado.
+
+## Grabación de terminal
+
+<TerminalCast src="/casts/lab-02-proxy-leaks.cast" title="Lab 2: HTTP_PROXY en curl, --noproxy y cierre de UDP 53" posterSec={17.9} lang="es" />
+
+## Paso 1. Levanta un destino local y un proxy que rechaza todo
+
+Arranca un servidor HTTP en `127.0.0.1:18080` y un proxy mínimo en `127.0.0.1:18888` que anota cada petición y responde siempre `403 Forbidden`:
+
+```bash
+python3 -m http.server 18080 --bind 127.0.0.1 >/tmp/lab2-up.log 2>&1 &
+UP_PID=$!
+
+cat > /tmp/lab2_proxy.py <<'PY'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class DenyProxy(BaseHTTPRequestHandler):
+    def _deny(self):
+        with open("/tmp/lab2-proxy.log", "a") as f:
+            f.write(f"{self.command} {self.path}\n")
+        self.send_response(403)
+        self.end_headers()
+        self.wfile.write(b"blocked-by-proxy\n")
+    do_GET = do_POST = do_CONNECT = _deny
+    def log_message(self, *args):
+        pass
+HTTPServer(("127.0.0.1", 18888), DenyProxy).serve_forever()
+PY
+rm -f /tmp/lab2-proxy.log
+python3 /tmp/lab2_proxy.py &
+PROXY_PID=$!
+sleep 0.5
+```
+
+## Paso 2. Reproduce el comportamiento de `HTTP_PROXY` en `curl`
+
+Limpia las variables de proxy del entorno (`env -u ...`) para que un `NO_PROXY=127.0.0.1` previo no distorsione el resultado, y prueba primero con `HTTP_PROXY` en mayúsculas y después con `http_proxy` en minúsculas:
+
+```bash
+env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+  HTTP_PROXY=http://127.0.0.1:18888 \
+  curl -sS -o /dev/null -w "uppercase HTTP_PROXY -> HTTP %{http_code}\n" http://127.0.0.1:18080/
+
+env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+  http_proxy=http://127.0.0.1:18888 \
+  curl -sS -o /dev/null -w "lowercase http_proxy -> HTTP %{http_code}\n" http://127.0.0.1:18080/
+
+cat /tmp/lab2-proxy.log
+```
+
+Salida esperada:
+
+```text
+uppercase HTTP_PROXY -> HTTP 200
+lowercase http_proxy -> HTTP 403
+GET http://127.0.0.1:18080/
+```
+
+La primera llamada esquivó el proxy sin lanzar ni un solo aviso.
+
+## Paso 3. Esquiva `http_proxy` con una sola opción
+
+Aunque el agente configure tanto `HTTP_PROXY` como `http_proxy`, cualquier herramienta en el `netns` del host puede ignorarlas:
+
+```bash
+env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+  http_proxy=http://127.0.0.1:18888 \
+  curl --noproxy '*' -sS -o /dev/null -w "with --noproxy '*' -> HTTP %{http_code}\n" http://127.0.0.1:18080/
+```
+
+Salida esperada:
+
+```text
+with --noproxy '*' -> HTTP 200
+```
+
+## Paso 4. Comprueba el enrutamiento UDP 53 dentro y fuera de un `netns` vacío
+
+Crea una sonda breve que ejecuta `connect()` sobre UDP contra `1.1.1.1:53` (en Linux con `SOCK_DGRAM`, `connect()` comprueba la tabla de rutas del kernel sin necesidad de enviar paquetes reales a internet):
+
+```bash
+cat > /tmp/lab2_udp.py <<'PY'
+import errno, socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(1.0)
+try:
+    s.connect(("1.1.1.1", 53))
+    print("UDP 53 connect: ALLOWED")
+except OSError as e:
+    print(f"UDP 53 connect: BLOCKED ({errno.errorcode.get(e.errno, e.errno)})")
+finally:
+    s.close()
+PY
+
+python3 /tmp/lab2_udp.py
+unshare -Urn python3 /tmp/lab2_udp.py
+```
+
+Salida esperada:
+
+```text
+UDP 53 connect: ALLOWED
+UDP 53 connect: BLOCKED (ENETUNREACH)
+```
+
+En el namespace del host, `connect()` sobre UDP 53 tiene ruta aunque hayas configurado un proxy TCP. Dentro de `unshare -Urn`, el kernel rechaza la ruta de inmediato (`ENETUNREACH`).
+
+## Verificación
+
+```bash
+UPPER=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY HTTP_PROXY=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+LOWER=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY http_proxy=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+BYPASS=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY http_proxy=http://127.0.0.1:18888 curl --noproxy '*' -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+UDP_ISO=$(unshare -Urn python3 /tmp/lab2_udp.py)
+echo "upper=$UPPER lower=$LOWER bypass=$BYPASS udp_isolated=[$UDP_ISO]"
+```
+
+Salida esperada:
+
+```text
+upper=200 lower=403 bypass=200 udp_isolated=[UDP 53 connect: BLOCKED (ENETUNREACH)]
+```
+
+## Limpieza y conclusión
+
+```bash
+kill "$PROXY_PID" "$UP_PID" 2>/dev/null || true
+rm -f /tmp/lab2_proxy.py /tmp/lab2_udp.py /tmp/lab2-proxy.log /tmp/lab2-up.log
+```
+
+Las variables de proxy solo sirven como control real cuando van acompañadas de un namespace vacío (o un cortafuegos) que impida salir de forma directa. Sin ese respaldo en el kernel, un detalle de implementación o `--noproxy '*'` abre toda la red del equipo.
+
+Siguiente: [Lab 3. Fronteras de credenciales](/agents.net/es/labs/03-credential-boundaries/).

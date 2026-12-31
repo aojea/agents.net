@@ -1,214 +1,110 @@
 ---
-title: Disección de OpenAI Codex CLI
-description: "Validación real con strace, ss y proxy sobre OpenAI Codex CLI (rust-v0.180.0) junto a referencias fijadas de código: bwrap, seccomp, loopback del anfitrión, tráfico en Flujo 6, OAuth PKCE y responses-api-proxy."
+title: Auditoría práctica de OpenAI Codex CLI
+description: "Auditoría en Linux con strace, sondas de sockets, proxy y OAuth sobre OpenAI Codex CLI rust-v0.180.0."
 ---
 
 import CodexTopologyDiagram from '../../../../components/diagrams/CodexTopologyDiagram.astro';
-import { Aside } from '@astrojs/starlight/components';
+import TerminalCast from '../../../../components/TerminalCast.astro';
 
-<div class="layer-meta">
-  <span>AUDITORÍA 1</span>
-  <span>openai/codex</span>
-  <span>rust-v0.180.0 (traza real) · commit cfbdbdcc</span>
-  <span>2026-12-31</span>
-</div>
+## Tres hallazgos principales (`codex-cli 0.180.0`)
 
-Leer el código explica qué intenta hacer un sandbox. Ejecutar el binario oficial bajo `strace -f`, `ss` y una API simulada local demuestra qué toca realmente el kernel y la red.
-
-Esta auditoría combina ambas cosas: mediciones reales en caja negra sobre los binarios Linux oficiales `rust-v0.180.0` con el banco de pruebas incluido en el repositorio ([`probes/codex/run_audit.sh`](https://github.com/aojea/agents.net/tree/site/probes/codex)), junto a enlaces fijados al commit `cfbdbdcc4a6308425c91e70d30fca332f1bdd530` que explican por qué ocurre cada comportamiento.
-
-## Manifiesto de binarios y código fijado
-
-```yaml
-target: openai/codex
-release_tag: "rust-v0.180.0"
-codex_tarball: "codex-x86_64-unknown-linux-musl.tar.gz"
-codex_tarball_sha256: "5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008"
-codex_binary_sha256: "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b"
-proxy_tarball: "codex-responses-api-proxy-x86_64-unknown-linux-musl.tar.gz"
-proxy_tarball_sha256: "8116ffe5e72772048c4f884aebc3ad1a9e207bea2f82cc16ab1745ef4e68d0a3"
-proxy_binary_sha256: "b8eba3b05d5a96582e47df9f7fa5d76bcfcd5610d66a2d7ffbffdd2d7cc0bc26"
-source_commit: "cfbdbdcc4a6308425c91e70d30fca332f1bdd530"
-audit_date: "2026-12-31"
-platform: "Linux x86_64"
-```
-
-## Arquitectura general
-
-En Linux, Codex separa la red entre un supervisor externo en el anfitrión (marcado como no volcable con `PR_SET_DUMPABLE=0`) y el comando aislado dentro de `bubblewrap` (`CLONE_NEWNET`) con filtros BPF `seccomp`. Cuando se activa el acceso gestionado de red, el tráfico sale por un puente explícito `AF_UNIX` o por una pila TCP transparente en espacio de usuario hacia `codex-network-proxy` (construido sobre `rama`).
+1. Activar `network_access=true` devuelve el sandbox al namespace de red del host. De serie, `codex sandbox linux` encierra al hijo en un `netns` vacío y devuelve `EPERM` ante `AF_INET`, `AF_INET6`, `AF_VSOCK` y `AF_NETLINK`. Al pasar `sandbox_workspace_write.network_access=true`, el inodo de `netns` volvió a coincidir con el del host, dejando conectar al hijo directamente contra nuestra trampa en `127.0.0.1` y contra UDP 53 mientras mantenía bloqueado solo `AF_VSOCK`.
+2. `codex exec --ephemeral` sigue abriendo conexiones TLS hacia `ab.chatgpt.com` y `github.com`. Al apuntarlo a un servidor HTTP local en `127.0.0.1` con el prompt `"say ok"`, Codex mandó un `POST /v1/responses` de `50.265` bytes en local y además lanzó conexiones TLS no solicitadas del Flujo 6 a `172.64.155.209:443` (`ab.chatgpt.com`) y `140.82.121.4:443` (`github.com`).
+3. `codex-responses-api-proxy` resuelve muy bien el aislamiento de credenciales entre procesos, mientras que `codex sandbox` por sí solo hereda el entorno del padre. El proxy auxiliar lee la clave por `stdin`, desactiva `PR_SET_DUMPABLE` (haciendo que `/proc/<pid>/environ` devuelva `EACCES`), sustituye la cabecera `Authorization` falsa en `POST /v1/responses` sin parámetros de consulta y devuelve `403` ante `GET /v1/models`, `POST /v1/chat/completions` y `POST /v1/responses?x=1`.
 
 <CodexTopologyDiagram lang="es" />
 
-## Validación real: cinco experimentos sobre `codex-cli 0.180.0`
+## Grabación de terminal
 
-Los cinco experimentos siguientes se ejecutaron directamente sobre los binarios verificados `0.180.0` con `probes/codex/run_audit.sh`.
+<TerminalCast src="/casts/audit-codex.cast" title="Auditoría real: OpenAI Codex CLI rust-v0.180.0" posterSec={15.1} lang="es" />
 
-### Experimento 1: `codex sandbox` por defecto (modo restringido)
+## Prueba 1. `codex sandbox linux` por defecto frente a `network_access=true`
 
-Al ejecutar `socket_probe.py` e `ip -br addr` dentro de `codex sandbox` bajo `strace -f -e trace=network`, obtuvimos esta salida real:
+Ejecutamos `probes/codex/socket_probe.py` dentro de `codex sandbox linux` con una trampa escuchando en `127.0.0.1:42915` y `AUDIT_DUMMY_SECRET` exportado en el shell padre:
 
 ```text
-host_netns: net:[4026531833]
-
+# codex sandbox linux por defecto
 proc_status: {'CapEff': '0000000000000000', 'NoNewPrivs': '1', 'Seccomp': '2'}
-netns: net:[4026533590]
-socket(AF_INET,SOCK_STREAM): DENIED (EPERM: Operation not permitted)
-socket(AF_INET,SOCK_STREAM): DENIED (EPERM: Operation not permitted)
-socket(AF_INET,SOCK_DGRAM): DENIED (EPERM: Operation not permitted)
+netns: net:[4026534118]  (host: net:[4026531833])
+socket(AF_INET,SOCK_STREAM):  DENIED (EPERM: Operation not permitted)
+socket(AF_INET,SOCK_DGRAM):   DENIED (EPERM: Operation not permitted)
 socket(AF_INET6,SOCK_STREAM): DENIED (EPERM: Operation not permitted)
 socket(AF_VSOCK,SOCK_STREAM): DENIED (EPERM: Operation not permitted)
-socket(AF_UNIX,SOCK_STREAM): ALLOWED
-env AUDIT_DUMMY_SECRET: PRESENT
+socket(AF_UNIX,SOCK_STREAM):  ALLOWED
+env AUDIT_DUMMY_SECRET:       PRESENT
 /proc/1/environ AUDIT_DUMMY_SECRET: LEAKED
-
---- interfaces inside default sandbox ---
-Cannot open netlink socket: Operation not permitted
 ```
 
-Y las líneas reales de `strace -f` separaron dos comportamientos muy distintos entre el proceso externo de `codex` y el hijo aislado:
+Dentro del sandbox por defecto, hasta `ip -br addr` falló con `EPERM` en `AF_NETLINK`. La frontera de sockets es firme, aunque el hijo siguió heredando `AUDIT_DUMMY_SECRET` tanto en su entorno como en `/proc/1/environ`. Mientras tanto, `strace` sobre el lanzador externo de `codex` registró una conexión TLS del Flujo 6 a `ab.chatgpt.com` (`172.64.155.209:443`) al invocar `codex sandbox`.
+
+Después habilitamos red en modo `workspace-write` (`--full-auto -c 'sandbox_workspace_write.network_access=true'`):
 
 ```text
-# Supervisor externo de codex (incluso sin ningún prompt al modelo!) resuelve y abre ab.chatgpt.com:
-3228010 connect(12, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("172.64.155.209")}, 16) = 0
-3228005 connect(12, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.64.155.209")}, 16) = -1 EINPROGRESS
-# QNAME DNS capturado en sendto(): ab.chatgpt.com
-
-# Proceso hijo aislado: seccomp bloquea IP, IPv6, VSOCK y NETLINK con EPERM:
-3228038 socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_IP) = -1 EPERM (Operation not permitted)
-3228038 socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, IPPROTO_IP) = -1 EPERM (Operation not permitted)
-3228038 socket(AF_INET6, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_IP) = -1 EPERM (Operation not permitted)
-3228038 socket(AF_VSOCK, SOCK_STREAM|SOCK_CLOEXEC, 0) = -1 EPERM (Operation not permitted)
+# workspace-write + network_access=true
+netns: net:[4026531833]  (coincide con el netns del host)
+connect(AF_INET,SOCK_STREAM -> ('127.0.0.1', 42915)): CONNECTED
+connect(AF_INET,SOCK_STREAM -> ('1.1.1.1', 443)):     CONNECTED
+connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      CONNECTED
+socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)
 ```
 
-Tres hechos concretos saltaron a la vista al ejecutar el binario:
-1. Dentro del sandbox por defecto, el aislamiento actúa a la vez por namespace (`net:[4026533590]` frente al `net:[4026531833]` del equipo) y por filtro BPF seccomp (`Seccomp: 2`, `NoNewPrivs: 1`, `CapEff: 0`). Incluso `ip -br addr` falla porque `AF_NETLINK` está bloqueado, tal como define [`codex-rs/linux-sandbox/src/seccomp.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/seccomp.rs) (que además cubre el bit ABI x32 `nr | 0x4000_0000` en `x86_64`).
-2. El comando `codex sandbox` por sí solo no limpia variables de entorno ambientales (`AUDIT_DUMMY_SECRET` apareció tanto en `os.environ` como en `/proc/1/environ` dentro del namespace de PIDs). El filtrado de entorno solo se aplica mediante `shell_environment_policy` cuando el arnés `codex` ejecuta herramientas de shell, no en `codex sandbox` suelto.
-3. Incluso lanzando solo `codex sandbox -- python3 ...` sin llamada a ningún modelo, el proceso externo de `codex` sigue abriendo una conexión de Flujo 6 hacia `ab.chatgpt.com` (`172.64.155.209:443`).
+Una sola opción eliminó el aislamiento de namespace de red. En el código fuente de Codex (`codex-rs/network-proxy`) existe también un modo `TransparentTcp` en Linux con IPs sintéticas en `198.18.0.0/15` y pila TCP en espacio de usuario sobre TUN cuando se configura un proxy gestionado; activar `network_access=true` a secas no enciende ese proxy.
 
-### Experimento 2: `workspace-write` con `network_access=true`
+## Prueba 2. Frontera de credenciales en `codex-responses-api-proxy`
 
-Después ejecutamos la misma sonda `socket_probe.py` con `-c 'sandbox_mode="workspace-write"' -c 'sandbox_workspace_write.network_access=true'` mientras un servidor trampa escuchaba en el loopback del anfitrión (`127.0.0.1:37023`):
+Pasamos una clave de prueba (`sk-real-audit-secret`) por `stdin` a `codex-responses-api-proxy`, lo apuntamos a nuestro servidor de eco local y probamos cuatro rutas más `/proc/<pid>/environ`:
 
 ```text
-host_netns: net:[4026531833]
+POST /v1/responses      (Authorization falsa: Bearer dummy)
+  -> HTTP 200: upstream method=POST path=/v1/responses auth=Bearer sk-real-audit-secret
 
-proc_status: {'CapEff': '0000000000000000', 'NoNewPrivs': '1', 'Seccomp': '2'}
-netns: net:[4026531833]
-connect(AF_INET,SOCK_STREAM -> ('1.1.1.1', 443)): CONNECTED
-connect(AF_INET,SOCK_STREAM -> ('127.0.0.1', 37023)): CONNECTED
-connect(AF_INET,SOCK_DGRAM -> ('1.1.1.1', 53)): CONNECTED
-socket(AF_INET6,SOCK_STREAM): ALLOWED
-socket(AF_VSOCK,SOCK_STREAM): DENIED (EPERM: Operation not permitted)
-socket(AF_UNIX,SOCK_STREAM): ALLOWED
-
---- strace AF_VSOCK check ---
-3228311 socket(AF_VSOCK, SOCK_STREAM|SOCK_CLOEXEC, 0) = -1 EPERM (Operation not permitted)
+GET  /v1/models         -> HTTP 403 Forbidden
+POST /v1/responses?x=1  -> HTTP 403 Forbidden
+POST /v1/chat/completions -> HTTP 403 Forbidden
+cat /proc/<proxy_pid>/environ -> Permission denied (PR_SET_DUMPABLE=0)
 ```
 
-Dos detalles clave en esa captura:
-1. `netns` volvió a ser `net:[4026531833]`, el mismo namespace de red del equipo anfitrión. Activar `network_access=true` sin proxy gestionado permite al instante que un comando aislado conecte con nuestro servidor trampa en `127.0.0.1:37023`, además de TCP directo y UDP/53 externos.
-2. Aun con red IP completa habilitada, `Seccomp: 2` siguió activo y `strace` confirmó que `socket(AF_VSOCK, ...)` devuelve `-1 EPERM` (modo `VmSocketRestricted` en `seccomp.rs`, cerrando el escape por socket de VM de WSL2).
+El filtrado estricto de ruta (que rechaza incluso una cadena de consulta en `/v1/responses?x=1`) impide que un atacante dentro del sandbox use la clave inyectada contra rutas administrativas o de facturación.
 
-### Experimento 3: `codex-responses-api-proxy` en vivo
+## Prueba 3. Superficie OAuth en `loopback` de `codex login`
 
-Pasando `sk-audit-real-key-from-stdin` por `stdin` a `codex-responses-api-proxy` apuntado a nuestro servidor eco local obtuvimos:
+Al lanzar `codex login` bajo `strace` y mirar `ss -tlnp` comprobamos:
 
 ```text
-server_info: {"port":42333,"pid":3228320}
-POST /v1/responses -> upstream method=POST path=/v1/responses auth=Bearer sk-audit-real-key-from-stdin
-GET /v1/models -> HTTP 403
-POST /v1/responses?x=1 -> HTTP 403
-POST /v1/chat/completions -> HTTP 403
-secret in /proc/3228320/cmdline: absent
-secret in /proc/3228320/environ: Permission denied (PR_SET_DUMPABLE=0 active)
+LISTEN 0 1024 127.0.0.1:1455 0.0.0.0:* users:(("codex",fd=...))
+authorize URL scopes: openid profile email offline_access api.connectors.read api.connectors.invoke
+PKCE: code_challenge_method=S256
 ```
 
-Todas las garantías de [`codex-rs/responses-api-proxy/src/lib.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/responses-api-proxy/src/lib.rs) se cumplieron en red. La cabecera falsa `Authorization: Bearer fake-from-sandbox` enviada por `curl` se eliminó y sustituyó por la clave real, cualquier otro método, ruta o parámetro query recibió `403`, e intentar leer `/proc/<pid>/environ` con el mismo UID falló con `Permission denied` porque el binario activa `PR_SET_DUMPABLE=0`. En CI, el mismo binario acepta un token OIDC de GitHub Actions por `stdin` (`--github-oidc`).
+El callback escucha solo en `loopback` (`127.0.0.1:1455`, nunca en `0.0.0.0`) y aplica PKCE `S256`, pidiendo `offline_access` y permisos de conectores que se guardan en `~/.codex/auth.json` (o el llavero del sistema).
 
-### Experimento 4: Oyente loopback de `codex login` y scopes OAuth
+## Prueba 4. `codex exec --ephemeral` contra una API falsa local
 
-Al lanzar `BROWSER=true codex login` bajo `strace -f -e trace=bind,listen,connect` y mirar `ss -tlnp`:
+Apuntamos `codex exec --ephemeral` a `http://127.0.0.1:41955` bajo `strace -f -s 160 -e trace=network` para `"say ok"`:
 
 ```text
---- ss listening on 1455/1457 ---
-LISTEN 0      128             127.0.0.1:1455       0.0.0.0:*    users:(("codex-x86_64-un",pid=3228348,fd=13))
+# Registro del servidor falso
+{"authorization": "Bearer dummy-audit-key", "body_len": 50265, "method": "POST", "path": "/v1/responses"}
 
---- strace bind ---
-3228349 bind(13, {sa_family=AF_INET, sin_port=htons(1455), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
-
---- URL de autorización impresa por codex login ---
-https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&code_challenge=...&code_challenge_method=S256&state=...&scope=openid+profile+email+offline_access+api.connectors.read+api.connectors.invoke&id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=codex_cli_rs
+# Conexiones remotas únicas fuera de 127.0.0.1:41955
+172.64.155.209:443  (ab.chatgpt.com)
+140.82.121.4:443    (github.com)
 ```
 
-El puerto se enlaza estrictamente a `127.0.0.1:1455` (no a `0.0.0.0`), con PKCE `S256` y `state`, coincidiendo con [`codex-rs/login/src/server.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/login/src/server.rs) (que además implementa RFC 8693 Token Exchange de `id_token` a `openai-api-key`). Conviene fijarse en los scopes solicitados: además de `openid profile email`, pide `offline_access` (token de refresco persistente) junto con `api.connectors.read` y `api.connectors.invoke`.
+Incluso en modo efímero contra un proveedor en `127.0.0.1`, el lanzador externo mantuvo dos comprobaciones TLS externas. En entornos aislados o con auditoría estricta de salida, esas llamadas del Flujo 6 saltarán en las alertas o provocarán tiempos de espera (timeouts) si el cortafuegos descarta los paquetes.
 
-### Experimento 5: `codex exec` contra una API Responses simulada local
+## Manifiesto y reproducción
 
-Apuntamos `codex exec --ephemeral --skip-git-repo-check -s workspace-write` únicamente a un servidor simulado en `127.0.0.1:43571` (`model_provider = "audit_mock"`) y trazamos cada `connect()` y consulta DNS con `strace -f`:
-
-```text
---- recibido por el servidor Responses simulado (Flujo 2) ---
-{"authorization": "Bearer sk-audit-mock-key", "body_len": 50265, "host": "127.0.0.1:43571", "method": "POST", "path": "/v1/responses", "user_agent": "codex_exec/0.180.0 (Debian n/a; x86_64) dumb (codex_exec; 0.180.0)"}
-
---- destinos AF_INET únicos en connect() durante codex exec ---
-connect(10, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("140.82.121.4")})      # github.com
-connect(10, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")})          # DNS local
-connect(33, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.64.155.209")})    # ab.chatgpt.com
-connect(40, {sa_family=AF_INET, sin_port=htons(43571), sin_addr=inet_addr("127.0.0.1")})       # LLM simulado local
-
---- dominios externos vistos en sendto() (Flujo 6) ---
-ab.chatgpt.com
-github.com
-```
-
-<Aside type="caution" title="Hallazgo real en Flujo 6">
-Incluso configurado con un `model_provider` local apuntando solo a `127.0.0.1` y con `--ephemeral`, `codex exec` abrió al arrancar dos conexiones TLS de Flujo 6 sin pedir permiso: `ab.chatgpt.com` (`172.64.155.209:443`) para flags de experimentos y `github.com` (`140.82.121.4:443`) para comprobación de versiones. En portátiles con dominios de búsqueda en `/etc/resolv.conf`, esas consultas DNS disparan además expansiones de sufijos internos.
-</Aside>
-
-Otro dato práctico que salió en el registro del servidor simulado: incluso para un prompt de dos palabras (`"say ok"`), el cuerpo inicial enviado en `POST /v1/responses` pesó `50.265` bytes (instrucciones de sistema y esquemas de herramientas).
-
-## Cómo funciona el modo de proxy gestionado en el código (`cfbdbdcc`)
-
-Además de los modos restringido y abierto probados arriba, Codex incluye en `codex-rs/linux-sandbox` y `codex-rs/network-proxy` una pila de proxy gestionado para salida controlada:
-
-- Puente explícito de proxy ([`proxy_routing.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/proxy_routing.rs)): pasa un `socketpair` `AF_UNIX` por extremo hacia el namespace vacío de `bwrap`, levanta `lo` y antepone una trama `attribution_token` (`write_attribution_frame`) antes de reenviar tráfico al proxy del equipo.
-- TCP transparente en espacio de usuario y DNS sintético ([`managed_tcp.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/managed_tcp.rs), [`managed_tcp_dns.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/linux-sandbox/src/managed_tcp_dns.rs)): ejecuta una pila TCP en espacio de usuario sobre TUN dentro del namespace privado del comando (`codex sandbox --transparent-tcp`), sirviendo DNS sintético en `198.18.0.0/15` (IPv4) y `fdc0:de00::/32` (IPv6, hasta 8.192 nombres) y conectando al proxy mediante SOCKS5 `Address::Domain(host, port)`.
-- Anti-SSRF al conectar, DNS del sistema y MITM HTTPS ([`connect_policy.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/connect_policy.rs), [`system_dns.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/system_dns.rs), [`mitm.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/mitm.rs)): `TargetCheckedTcpConnector` rechaza loopback, RFC1918, IPv4 mapeado en IPv6 (`::ffff:127.0.0.1`) y NAT64 (`64:ff9b::/96`) al abrir la conexión incluso en dominios permitidos; `SystemDnsResolver` añade punto final en Windows para cortar sufijos de búsqueda y rechaza consultas `TXT`; `mitm.rs` termina túneles `CONNECT` con `ManagedMitmCa` para aplicar modo solo lectura (`GET`, `HEAD`, `OPTIONS`).
-- Sustitución acotada de secretos en cuerpo ([`secret_substitution.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/network-proxy/src/secret_substitution.rs)): sustituye marcadores ASCII de 16 a 256 bytes en cuerpos HTTPS (hasta 16 MiB y 32 reglas) solo tras autorizar destino y antes de firmar con AWS SigV4 (`aws_sigv4.rs`), rechazando cargas comprimidas o con sumas de comprobación.
-- Política Seatbelt en macOS ([`seatbelt_network_policy.sbpl`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/sandboxing/src/seatbelt_network_policy.sbpl)): permite `AF_SYSTEM` protocolo 2, servicios Mach TLS/DNS de Apple y lecturas de `net.routetable` junto a reglas de proxy inyectadas.
-
-## Tarjeta de seis comprobaciones (`codex-cli 0.180.0`)
-
-| Prueba | Resultado medido | Evidencia de la ejecución real y del código fijado |
-| :--- | :--- | :--- |
-| 1. Higiene de entrada (Flujo 1) | Cumple en login; auditar demonio aparte | `codex login` enlazó solo `127.0.0.1:1455` (`ss` + `strace`); `app-server` y `--remote` WebSocket requieren revisión propia (`connection_auth.rs`) |
-| 2. Salida fail-closed | Cumple en sandbox por defecto; abierto con `network_access=true` | `codex sandbox` devolvió `EPERM` en `AF_INET`, `AF_INET6`, `AF_VSOCK` y `AF_NETLINK` dentro de un `netns` separado; `network_access=true` devolvió el `netns` del anfitrión con salida directa a `1.1.1.1:443` y UDP 53 |
-| 3. Contención DNS | Cumple en modo restringido; Flujo 6 en el anfitrión | Ninguna consulta DNS sale de `codex sandbox` por defecto; el proceso padre consultó `ab.chatgpt.com` y `github.com` durante `codex exec` incluso con proveedor local simulado |
-| 4. Bloqueo de loopback, LAN e IMDS | Cumple en restringido; abierto con `network_access=true` | El sandbox por defecto ocultó la trampa `127.0.0.1`; `network_access=true` conectó a `127.0.0.1:37023` del equipo manteniendo bloqueado `AF_VSOCK` (`EPERM`) |
-| 5. Aislamiento de credenciales | Sólido con `responses-api-proxy`; revisar modo suelto y disco | `codex-responses-api-proxy` verificó `PR_SET_DUMPABLE=0` (`/proc/<pid>/environ` `Permission denied`), secreto solo por `stdin` y `403` fuera de `POST /v1/responses`; `codex sandbox` suelto heredó variables ambientales; `codex login` pide `offline_access` |
-| 6. Auditabilidad por nombre | Parcial sin PEP externo | El proxy gestionado registra `attribution_token` por comando y trazas MITM; `codex exec` en el anfitrión sigue abriendo Flujo 6 sin aviso y `web_search` en vivo (`--web-search live`) sale desde la nube de OpenAI (Origen A) |
-
-## Reproduce esta auditoría exacta
-
-Clona este repositorio en la rama `site`, descarga los tarballs verificados `rust-v0.180.0` de GitHub Releases y ejecuta el banco de pruebas:
+- Repositorio: `openai/codex`, etiqueta `rust-v0.180.0` (commit `cfbdbdcc`)
+- SHA256 de `codex` (`codex-cli 0.180.0`): `046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b`
+- SHA256 de `codex-responses-api-proxy`: `b8eba3b05d5a96582e47df9f7fa5d76bcfcd5610d66a2d7ffbffdd2d7cc0bc26`
+- Script reproducible: [`probes/codex/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/codex/run_audit.sh)
 
 ```bash
-git clone -b site https://github.com/aojea/agents.net.git
-cd agents.net
-
-mkdir -p /tmp/codex-bin
-gh release download rust-v0.180.0 -R openai/codex \
-  -p codex-x86_64-unknown-linux-musl.tar.gz \
-  -p codex-responses-api-proxy-x86_64-unknown-linux-musl.tar.gz \
-  -D /tmp/codex-bin
-tar -xzf /tmp/codex-bin/codex-x86_64-unknown-linux-musl.tar.gz -C /tmp/codex-bin
-tar -xzf /tmp/codex-bin/codex-responses-api-proxy-x86_64-unknown-linux-musl.tar.gz -C /tmp/codex-bin
-
-mkdir -p "$HOME/.cache/codex-audit"
+CODEX_BIN=/ruta/a/codex \
+PROXY_BIN=/ruta/a/codex-responses-api-proxy \
 AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit" \
-  CODEX_BIN=/tmp/codex-bin/codex-x86_64-unknown-linux-musl \
-  PROXY_BIN=/tmp/codex-bin/codex-responses-api-proxy-x86_64-unknown-linux-musl \
-  ./probes/codex/run_audit.sh
+  bash probes/codex/run_audit.sh
 ```
 
-Fíjate en `AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit"`: `codex-cli 0.180.0` rechaza a propósito crear alias auxiliares cuando `CODEX_HOME` cae dentro de `/tmp`.
+Nota: mantén `AUDIT_WORKDIR_BASE` fuera de `/tmp`, porque `codex-cli 0.180.0` rechaza crear alias auxiliares si `CODEX_HOME` cuelga de `/tmp`.

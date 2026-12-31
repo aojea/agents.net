@@ -1,0 +1,152 @@
+---
+title: Lab 2. Proxy Bypasses, HTTPoxy Quirks, and DNS Leaks
+description: "Reproduce why curl ignores uppercase HTTP_PROXY, bypass a filtering proxy in one flag, and verify that an empty netns blocks raw UDP 53 routes."
+---
+
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+Background reading: [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/).
+
+## What you will prove
+
+1. `curl` intentionally ignores uppercase `HTTP_PROXY` (a CGI defense against the HTTPoxy class, `CVE-2016-5385` through `5388`), sending HTTP traffic straight past a configured proxy while still honoring uppercase `HTTPS_PROXY` and lowercase `http_proxy`.
+2. When a child shares the host network namespace, lowercase `http_proxy` is still bypassed in one flag (`--noproxy '*'`).
+3. Blocking TCP alone leaves UDP port 53 routable for DNS tunneling, whereas an empty `netns` shuts down both direct TCP and UDP 53 routes in the kernel.
+
+## Requirements
+
+- Linux host with `python3`, `curl`, and `unshare` (macOS and WSL1 users need a Linux VM)
+- No `root` or `sudo` needed, about 4 minutes
+- Preflight check: run `unshare -Urn true` first. On Ubuntu 24.04+ hosts where AppArmor restricts unprivileged user namespaces, Step 4 requires an enabled userns profile.
+
+## Terminal replay
+
+<TerminalCast src="/casts/lab-02-proxy-leaks.cast" title="Lab 2: HTTP_PROXY quirk, --noproxy bypass, and UDP 53 block" posterSec={17.9} />
+
+## Step 1. Start a local target and a deny-all HTTP proxy
+
+Start an upstream HTTP server on `127.0.0.1:18080` and a tiny proxy on `127.0.0.1:18888` that logs every request and rejects everything with `403 Forbidden`:
+
+```bash
+python3 -m http.server 18080 --bind 127.0.0.1 >/tmp/lab2-up.log 2>&1 &
+UP_PID=$!
+
+cat > /tmp/lab2_proxy.py <<'PY'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class DenyProxy(BaseHTTPRequestHandler):
+    def _deny(self):
+        with open("/tmp/lab2-proxy.log", "a") as f:
+            f.write(f"{self.command} {self.path}\n")
+        self.send_response(403)
+        self.end_headers()
+        self.wfile.write(b"blocked-by-proxy\n")
+    do_GET = do_POST = do_CONNECT = _deny
+    def log_message(self, *args):
+        pass
+HTTPServer(("127.0.0.1", 18888), DenyProxy).serve_forever()
+PY
+rm -f /tmp/lab2-proxy.log
+python3 /tmp/lab2_proxy.py &
+PROXY_PID=$!
+sleep 0.5
+```
+
+## Step 2. Trigger the uppercase `HTTP_PROXY` quirk in `curl`
+
+Clear any ambient proxy variables (`env -u ...`) so workstation `NO_PROXY=127.0.0.1` settings do not mask the test, then run `curl` once with uppercase `HTTP_PROXY` and once with lowercase `http_proxy`:
+
+```bash
+env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+  HTTP_PROXY=http://127.0.0.1:18888 \
+  curl -sS -o /dev/null -w "uppercase HTTP_PROXY -> HTTP %{http_code}\n" http://127.0.0.1:18080/
+
+env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+  http_proxy=http://127.0.0.1:18888 \
+  curl -sS -o /dev/null -w "lowercase http_proxy -> HTTP %{http_code}\n" http://127.0.0.1:18080/
+
+cat /tmp/lab2-proxy.log
+```
+
+Expected output:
+
+```text
+uppercase HTTP_PROXY -> HTTP 200
+lowercase http_proxy -> HTTP 403
+GET http://127.0.0.1:18080/
+```
+
+The first call bypassed the proxy completely without any warning or error.
+
+## Step 3. Bypass lowercase `http_proxy` in one flag
+
+Even when the harness sets both `HTTP_PROXY` and `http_proxy`, any tool in the host network namespace can ignore them:
+
+```bash
+env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+  http_proxy=http://127.0.0.1:18888 \
+  curl --noproxy '*' -sS -o /dev/null -w "with --noproxy '*' -> HTTP %{http_code}\n" http://127.0.0.1:18080/
+```
+
+Expected output:
+
+```text
+with --noproxy '*' -> HTTP 200
+```
+
+## Step 4. Test UDP port 53 routing inside vs outside an empty `netns`
+
+Write a short UDP probe script that performs a `connect()` route check to `1.1.1.1:53` (on Linux `SOCK_DGRAM`, `connect()` checks kernel routing without needing to transmit a packet onto the internet):
+
+```bash
+cat > /tmp/lab2_udp.py <<'PY'
+import errno, socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(1.0)
+try:
+    s.connect(("1.1.1.1", 53))
+    print("UDP 53 connect: ALLOWED")
+except OSError as e:
+    print(f"UDP 53 connect: BLOCKED ({errno.errorcode.get(e.errno, e.errno)})")
+finally:
+    s.close()
+PY
+
+python3 /tmp/lab2_udp.py
+unshare -Urn python3 /tmp/lab2_udp.py
+```
+
+Expected output:
+
+```text
+UDP 53 connect: ALLOWED
+UDP 53 connect: BLOCKED (ENETUNREACH)
+```
+
+In the host namespace, UDP 53 `connect()` succeeds even if a TCP proxy or TCP-only firewall is in place. Inside `unshare -Urn`, the kernel refuses the datagram route immediately (`ENETUNREACH`).
+
+## Verify
+
+```bash
+UPPER=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY HTTP_PROXY=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+LOWER=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY http_proxy=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+BYPASS=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY http_proxy=http://127.0.0.1:18888 curl --noproxy '*' -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+UDP_ISO=$(unshare -Urn python3 /tmp/lab2_udp.py)
+echo "upper=$UPPER lower=$LOWER bypass=$BYPASS udp_isolated=[$UDP_ISO]"
+```
+
+Expected output:
+
+```text
+upper=200 lower=403 bypass=200 udp_isolated=[UDP 53 connect: BLOCKED (ENETUNREACH)]
+```
+
+## Clean up and takeaway
+
+```bash
+kill "$PROXY_PID" "$UP_PID" 2>/dev/null || true
+rm -f /tmp/lab2_proxy.py /tmp/lab2_udp.py /tmp/lab2-proxy.log /tmp/lab2-up.log
+```
+
+Proxy environment variables only work as an enforcement mechanism when paired with an empty network namespace (or firewall drop) that makes direct egress impossible. Without that kernel backstop, a single library quirk or `--noproxy '*'` flag opens the full host network.
+
+Next: [Lab 3. Secret-injecting boundaries](/agents.net/labs/03-credential-boundaries/).

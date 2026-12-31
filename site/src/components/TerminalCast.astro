@@ -1,0 +1,356 @@
+---
+interface Props {
+  src: string;
+  title?: string;
+  posterSec?: number;
+  lang?: 'en' | 'es';
+}
+
+const { src, title = 'Terminal session', posterSec = 999, lang = 'en' } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const castUrl = src.startsWith('http') ? src : `${base}${src.startsWith('/') ? src : `/${src}`}`;
+const labels = lang === 'es'
+  ? {
+      play: 'Reproducir',
+      pause: 'Pausar',
+      replay: 'Repetir',
+      download: 'Descargar .cast',
+      loading: 'Cargando sesión de terminal...',
+    }
+  : {
+      play: 'Play',
+      pause: 'Pause',
+      replay: 'Replay',
+      download: 'Download .cast',
+      loading: 'Loading terminal session...',
+    };
+---
+
+<figure class="tcast" data-cast-url={castUrl} data-poster-sec={String(posterSec)} data-play-label={labels.play} data-pause-label={labels.pause} data-replay-label={labels.replay}>
+  <div class="tcast-header">
+    <div class="tcast-dots" aria-hidden="true">
+      <span class="dot dot-r"></span>
+      <span class="dot dot-y"></span>
+      <span class="dot dot-g"></span>
+    </div>
+    <span class="tcast-title">{title}</span>
+    <a class="tcast-download" href={castUrl} download>{labels.download}</a>
+  </div>
+  <pre class="tcast-screen" tabindex="0" aria-label={title}><code>{labels.loading}</code></pre>
+  <div class="tcast-controls">
+    <button type="button" class="tcast-btn tcast-play" aria-label={labels.play}>{labels.play}</button>
+    <input type="range" class="tcast-scrub" min="0" max="1000" value="0" aria-label="Timeline" />
+    <span class="tcast-time">0:00 / 0:00</span>
+    <button type="button" class="tcast-btn tcast-speed" title="Playback speed">1x</button>
+  </div>
+  <div class="tcast-markers" hidden></div>
+</figure>
+
+<style>
+  .tcast {
+    margin: 1.5rem 0;
+    border: 1px solid #30363d;
+    border-radius: 0.5rem;
+    background: #0d1117;
+    color: #e6edf3;
+    overflow: hidden;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .tcast-header {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 0.85rem;
+    background: #161b22;
+    border-bottom: 1px solid #30363d;
+    font-size: 0.78rem;
+  }
+  .tcast-dots {
+    display: inline-flex;
+    gap: 0.35rem;
+  }
+  .dot {
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .dot-r { background: #ff5f56; }
+  .dot-y { background: #ffbd2e; }
+  .dot-g { background: #27c93f; }
+  .tcast-title {
+    color: #8b949e;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tcast-download {
+    color: #58a6ff;
+    text-decoration: none;
+    font-size: 0.74rem;
+    white-space: nowrap;
+  }
+  .tcast-download:hover {
+    text-decoration: underline;
+  }
+  .tcast-screen {
+    margin: 0 !important;
+    padding: 0.9rem 1rem !important;
+    background: #0d1117 !important;
+    color: #e6edf3 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    min-height: 14rem;
+    max-height: 24rem;
+    overflow: auto;
+    white-space: pre;
+  }
+  .tcast-screen code {
+    background: transparent !important;
+    padding: 0 !important;
+    color: inherit !important;
+    font-family: inherit !important;
+  }
+  .tcast-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.5rem 0.85rem;
+    background: #161b22;
+    border-top: 1px solid #30363d;
+    font-size: 0.76rem;
+  }
+  .tcast-btn {
+    background: #21262d;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 0.3rem;
+    padding: 0.25rem 0.6rem;
+    font-family: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+  .tcast-btn:hover {
+    background: #30363d;
+  }
+  .tcast-scrub {
+    flex: 1;
+    accent-color: #58a6ff;
+    cursor: pointer;
+  }
+  .tcast-time {
+    color: #8b949e;
+    min-width: 5.5rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .tcast-markers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0.45rem 0.85rem 0.6rem;
+    background: #161b22;
+    border-top: 1px solid #21262d;
+  }
+  .tcast-marker {
+    background: #0d1117;
+    color: #8b949e;
+    border: 1px solid #30363d;
+    border-radius: 999px;
+    padding: 0.15rem 0.55rem;
+    font-family: inherit;
+    font-size: 0.7rem;
+    cursor: pointer;
+  }
+  .tcast-marker:hover {
+    color: #e6edf3;
+    border-color: #58a6ff;
+  }
+  .tcast :global(.ansi-b) { font-weight: 600; }
+  .tcast :global(.ansi-dim) { color: #8b949e; }
+  .tcast :global(.ansi-31) { color: #ff7b72; }
+  .tcast :global(.ansi-32) { color: #7ee787; }
+  .tcast :global(.ansi-33) { color: #d29922; }
+  .tcast :global(.ansi-34) { color: #79c0ff; }
+  .tcast :global(.ansi-35) { color: #d2a8ff; }
+  .tcast :global(.ansi-36) { color: #56d4dd; }
+</style>
+
+<script>
+  function escapeHtml(str: string): string {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function ansiToHtml(raw: string): string {
+    const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '');
+    const parts = normalized.split(/\x1b\[([0-9;]*)m/);
+    let html = '';
+    let open = false;
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 2 === 0) {
+        html += escapeHtml(parts[i]);
+      } else {
+        if (open) {
+          html += '</span>';
+          open = false;
+        }
+        const codes = parts[i].split(';').filter(Boolean);
+        if (codes.length === 0 || codes.includes('0')) continue;
+        const classes: string[] = [];
+        for (const c of codes) {
+          if (c === '1') classes.push('ansi-b');
+          else if (c === '2') classes.push('ansi-dim');
+          else if (['31', '32', '33', '34', '35', '36'].includes(c)) classes.push(`ansi-${c}`);
+        }
+        if (classes.length > 0) {
+          html += `<span class="${classes.join(' ')}">`;
+          open = true;
+        }
+      }
+    }
+    if (open) html += '</span>';
+    return html;
+  }
+
+  function fmtTime(sec: number): string {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r < 10 ? '0' : ''}${r}`;
+  }
+
+  function initPlayer(root: HTMLElement) {
+    if (root.dataset.initialized === '1') return;
+    root.dataset.initialized = '1';
+
+    const url = root.dataset.castUrl || '';
+    const posterSec = Number(root.dataset.posterSec || '999');
+    const playLabel = root.dataset.playLabel || 'Play';
+    const pauseLabel = root.dataset.pauseLabel || 'Pause';
+    const replayLabel = root.dataset.replayLabel || 'Replay';
+
+    const screen = root.querySelector('.tcast-screen') as HTMLElement;
+    const codeEl = screen.querySelector('code') as HTMLElement;
+    const playBtn = root.querySelector('.tcast-play') as HTMLButtonElement;
+    const scrub = root.querySelector('.tcast-scrub') as HTMLInputElement;
+    const timeEl = root.querySelector('.tcast-time') as HTMLElement;
+    const speedBtn = root.querySelector('.tcast-speed') as HTMLButtonElement;
+    const markersEl = root.querySelector('.tcast-markers') as HTMLElement;
+
+    const speeds = [1, 2, 4];
+    let speedIdx = 0;
+    let events: Array<{ t: number; type: string; data: string }> = [];
+    let duration = 0;
+    let current = 0;
+    let playing = false;
+    let rafId = 0;
+    let lastTs = 0;
+
+    function renderAt(t: number) {
+      current = Math.max(0, Math.min(duration, t));
+      let buf = '';
+      for (const ev of events) {
+        if (ev.t > current) break;
+        if (ev.type === 'o') buf += ev.data;
+      }
+      codeEl.innerHTML = ansiToHtml(buf);
+      screen.scrollTop = screen.scrollHeight;
+      scrub.value = duration > 0 ? String(Math.round((current / duration) * 1000)) : '0';
+      timeEl.textContent = `${fmtTime(current)} / ${fmtTime(duration)}`;
+      if (!playing) {
+        playBtn.textContent = current >= duration && duration > 0 ? replayLabel : playLabel;
+      }
+    }
+
+    function step(ts: number) {
+      if (!playing) return;
+      if (!lastTs) lastTs = ts;
+      const dt = ((ts - lastTs) / 1000) * speeds[speedIdx];
+      lastTs = ts;
+      const next = current + dt;
+      if (next >= duration) {
+        playing = false;
+        renderAt(duration);
+        return;
+      }
+      renderAt(next);
+      rafId = requestAnimationFrame(step);
+    }
+
+    function togglePlay() {
+      if (playing) {
+        playing = false;
+        cancelAnimationFrame(rafId);
+        playBtn.textContent = playLabel;
+        return;
+      }
+      if (current >= duration) current = 0;
+      playing = true;
+      lastTs = 0;
+      playBtn.textContent = pauseLabel;
+      rafId = requestAnimationFrame(step);
+    }
+
+    playBtn.addEventListener('click', togglePlay);
+    screen.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      }
+    });
+    scrub.addEventListener('input', () => {
+      const target = (Number(scrub.value) / 1000) * duration;
+      renderAt(target);
+    });
+    speedBtn.addEventListener('click', () => {
+      speedIdx = (speedIdx + 1) % speeds.length;
+      speedBtn.textContent = `${speeds[speedIdx]}x`;
+    });
+
+    fetch(url)
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.text();
+      })
+      .then((text) => {
+        const lines = text.split('\n').filter((l) => l.trim().length > 0);
+        if (lines.length < 2) throw new Error('Empty cast');
+        events = [];
+        const markers: Array<{ t: number; label: string }> = [];
+        for (let i = 1; i < lines.length; i++) {
+          const [t, type, data] = JSON.parse(lines[i]);
+          events.push({ t: Number(t), type: String(type), data: String(data) });
+          if (type === 'm') markers.push({ t: Number(t), label: String(data) });
+        }
+        duration = events.length > 0 ? events[events.length - 1].t : 0;
+        if (markers.length > 0) {
+          markersEl.hidden = false;
+          markersEl.innerHTML = '';
+          for (const mk of markers) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'tcast-marker';
+            btn.textContent = `${fmtTime(mk.t)} ${mk.label}`;
+            btn.addEventListener('click', () => {
+              playing = false;
+              cancelAnimationFrame(rafId);
+              renderAt(mk.t + 0.05);
+            });
+            markersEl.appendChild(btn);
+          }
+        }
+        renderAt(Math.min(posterSec, duration));
+      })
+      .catch((err) => {
+        codeEl.textContent = `Could not load ${url}: ${err.message}`;
+      });
+  }
+
+  document.querySelectorAll<HTMLElement>('.tcast').forEach(initPlayer);
+  document.addEventListener('astro:page-load', () => {
+    document.querySelectorAll<HTMLElement>('.tcast').forEach(initPlayer);
+  });
+</script>

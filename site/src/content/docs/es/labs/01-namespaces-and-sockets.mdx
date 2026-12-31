@@ -1,0 +1,136 @@
+---
+title: Lab 1. Namespaces vacíos y puentes sobre sockets Unix
+description: "Crea un namespace de red vacío en Linux sin root, comprueba con strace que la salida directa falla con ENETUNREACH y abre un único paso por AF_UNIX."
+---
+
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+Lectura previa: [Sockets y aislamiento en el sistema operativo](/agents.net/es/stack/sockets-and-isolation/).
+
+## Qué vas a comprobar
+
+1. Sin permisos de administrador, `unshare -Urn` mete a un proceso hijo en un namespace de red vacío donde las conexiones TCP, UDP y al `loopback` del host fallan en el kernel (`ENETUNREACH` o `ECONNREFUSED`).
+2. Un socket `AF_UNIX` en ruta de fichero cruza namespaces de red siempre que el montaje lo deje visible, que es justo el mecanismo con el que sandboxes como `srt` abren un único canal de proxy desde un entorno sin red.
+
+## Requisitos
+
+- Equipo Linux con user namespaces sin privilegios habilitados (`unshare`, `ip`, `strace`, `socat`, `curl`, `python3`; en macOS o WSL1 necesitarás una máquina virtual Linux)
+- Sin `root` ni `sudo`, unos 3 minutos
+- Comprobación previa: ejecuta `command -v unshare ip strace socat curl python3` y `unshare -Urn true`. En Ubuntu 24.04+ o Debian endurecidos con `sysctl kernel.apparmor_restrict_unprivileged_userns=1`, `unshare -Urn` devuelve `Operation not permitted` salvo que habilites un perfil de AppArmor.
+
+## Grabación de terminal
+
+<TerminalCast src="/casts/lab-01-netns.cast" title="Lab 1: unshare -Urn, ENETUNREACH y puente AF_UNIX" posterSec={11.2} lang="es" />
+
+## Paso 1. Observa qué toca un proceso normal en el host
+
+Levanta un servidor HTTP de prueba en el `loopback` del host para tener un objetivo seguro:
+
+```bash
+python3 -m http.server 18080 --bind 127.0.0.1 >/tmp/lab1-srv.log 2>&1 &
+SRV_PID=$!
+sleep 0.5
+```
+
+Traza ahora un comando normal en el namespace del host (usando `--noproxy '*'` para que un proxy corporativo del entorno no interfiera):
+
+```bash
+strace -f -e trace=socket,connect curl --noproxy '*' -sS -o /dev/null http://127.0.0.1:18080/
+```
+
+Salida esperada (los descriptores varían):
+
+```text
+connect(5, {sa_family=AF_INET, sin_port=htons(18080), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+```
+
+Cualquier subproceso que no entre en un `netns` nuevo alcanza directamente los servicios locales del host.
+
+## Paso 2. Encierra el hijo en un namespace de red vacío
+
+Compara el inodo del namespace de red del host con el de un subproceso lanzado con `unshare -Urn`:
+
+```bash
+readlink /proc/self/ns/net
+unshare -Urn readlink /proc/self/ns/net
+unshare -Urn ip -br addr
+```
+
+Salida esperada:
+
+```text
+net:[4026531833]
+net:[4026534118]
+lo               DOWN
+```
+
+El namespace nuevo solo tiene una interfaz `lo` caída y ninguna ruta. Intenta conectar con `1.1.1.1:443` y con tu servidor en `127.0.0.1:18080` desde dentro:
+
+```bash
+unshare -Urn strace -f -e trace=connect curl --noproxy '*' -sS --max-time 2 https://1.1.1.1/ 2>&1 | grep -E 'connect|curl:'
+unshare -Urn sh -c 'ip link set lo up && curl --noproxy "*" -sS --max-time 2 http://127.0.0.1:18080/' 2>&1
+```
+
+Salida esperada:
+
+```text
+connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("1.1.1.1")}, 16) = -1 ENETUNREACH (Network is unreachable)
+curl: (7) Failed to connect to 1.1.1.1 port 443 after 0 ms: Could not connect to server
+curl: (7) Failed to connect to 127.0.0.1 port 18080 after 0 ms: Could not connect to server
+```
+
+Aunque levantes `lo` dentro del hijo, `127.0.0.1:18080` pertenece a otra tabla de `loopback`. El servidor del host no recibe ni un paquete.
+
+## Paso 3. Abre un único puente con `AF_UNIX`
+
+Arranca un puente `socat` en el host escuchando en un socket Unix y reenviando a `127.0.0.1:18080`:
+
+```bash
+rm -f /tmp/lab1-bridge.sock
+socat UNIX-LISTEN:/tmp/lab1-bridge.sock,fork TCP:127.0.0.1:18080 &
+SOCAT_PID=$!
+sleep 0.3
+```
+
+Conecta contra ese socket Unix desde dentro del namespace sin red:
+
+```bash
+unshare -Urn curl --noproxy '*' -sS --unix-socket /tmp/lab1-bridge.sock -o /dev/null -w "HTTP %{http_code}\n" http://localhost/
+```
+
+Salida esperada:
+
+```text
+HTTP 200
+```
+
+Como `/tmp/lab1-bridge.sock` vive en el espacio de montajes y no en el de red, el hijo sin salida IP pudo alcanzar el servicio a través del puente manteniendo bloqueada cualquier ruta directa.
+
+## Verificación
+
+Lanza esta comprobación para verificar ambos lados de la frontera a la vez:
+
+```bash
+unshare -Urn sh -c '
+  curl --noproxy "*" -sS --max-time 1 http://1.1.1.1/ >/dev/null 2>&1 && echo "FAIL: direct egress open" && exit 1
+  code=$(curl --noproxy "*" -sS --unix-socket /tmp/lab1-bridge.sock -o /dev/null -w "%{http_code}" http://localhost/)
+  [ "$code" = "200" ] && echo "PASS: direct IP blocked, Unix bridge HTTP 200" || echo "FAIL: bridge returned $code"
+'
+```
+
+Salida esperada:
+
+```text
+PASS: direct IP blocked, Unix bridge HTTP 200
+```
+
+## Limpieza y conclusión
+
+```bash
+kill "$SOCAT_PID" "$SRV_PID" 2>/dev/null || true
+rm -f /tmp/lab1-bridge.sock /tmp/lab1-srv.log
+```
+
+Esta separación es la base de sandboxes Linux como `srt` de Anthropic. Quédate también con el reverso de la moneda: si un sandbox monta `/var/run/docker.sock` o cualquier socket Unix del host sin bloquear `AF_UNIX` mediante `seccomp`, el `netns` vacío por sí solo no frena al subproceso.
+
+Siguiente: [Lab 2. Evasión de proxies y fugas DNS](/agents.net/es/labs/02-proxies-dns-and-leaks/).

@@ -1,57 +1,86 @@
 ---
-title: Redes para Agentes a la Manera Difícil
-description: Guía técnica práctica sobre cómo usan la red los agentes de IA, desde sockets y DNS hasta ACP, MCP, A2A, herramientas en el proveedor, OAuth y OIDC.
+title: Redes para agentes paso a paso
+description: "Cómo usan los agentes de IA los sockets de Linux, el DNS, los proxies y las credenciales, comprobado con trazas de strace, laboratorios reproducibles y auditorías reales."
 template: splash
 hero:
   title: Cómo usan la red los agentes de IA
-  tagline: Guía técnica práctica sobre redes, aislamiento e identidad en agentes. Ejecuta los comandos, inspecciona los paquetes y comprueba cada afirmación por tu cuenta.
+  tagline: Trazas reales de strace, laboratorios en Linux y auditorías empíricas de cinco plataformas.
   actions:
-    - text: Empieza por la pila de red
+    - text: Empezar por los seis flujos
       link: /agents.net/es/stack/overview/
       icon: right-arrow
-    - text: Metodología de auditoría
-      link: /agents.net/es/stack/audit-methodology/
-      variant: minimal
+      variant: primary
+    - text: Ver la comparativa de plataformas
+      link: /agents.net/es/audits/comparison/
+      variant: secondary
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+Apunta un agente de programación a un servidor de pruebas en `127.0.0.1`, desactiva el guardado de sesiones y mándale dos palabras: `"say ok"`.
 
-## Por qué existe esta guía
+Si observas el árbol de procesos con `strace -f -e trace=network`, esto es lo que salió del equipo en tres clientes muy extendidos que probamos en Linux en diciembre de 2026, antes de que el modelo ejecutase un solo comando de terminal:
 
-Cuando se habla de un agente de IA en un portátil o en un servidor, suele imaginarse un único programa haciendo peticiones HTTPS a la API de un modelo. En cuanto conectas `strace` o `tcpdump` a una sesión real, aparece otra realidad. El agente lanza comandos de shell, navegadores sin interfaz y servidores MCP locales. Puede abrir puertos en loopback, llamar a herramientas remotas, leer tokens del disco o de variables de entorno, y pedir a los servidores del proveedor del modelo que descarguen URLs públicas en su nombre.
+```text
+codex exec --ephemeral (v0.180.0)
+  -> POST 127.0.0.1:41955/v1/responses  (50.265 bytes)
+  -> TLS  172.64.155.209:443            (ab.chatgpt.com)
+  -> TLS  140.82.121.4:443              (github.com)
 
-Los equipos de seguridad e infraestructura chocan una y otra vez con la misma pregunta básica: cuando ejecuto un agente, ¿qué se conecta con qué, con qué credenciales y cómo puedo comprobarlo?
+opencode run --standalone (v2.7.0, autoupdate: false)
+  -> POST 127.0.0.1:43953/v1/chat/completions (21.750 bytes + segunda llamada de 2.114 bytes)
+  -> TLS  104.18.10.66:443              (models.opencode.ai)
+  -> TCP  127.0.0.1:11434, :1234, :8000 (escaneo local de Ollama, LM Studio y vLLM)
 
-Esta guía recorre la pila de red de abajo arriba, inspirada en el enfoque práctico de *Kubernetes The Hard Way* de Kelsey Hightower. En lugar de pedirte que aceptes diagramas de arquitectura por fe, cada capítulo incluye comandos cortos que puedes ejecutar en un equipo Linux (y en varios casos también en macOS) para ver sockets, fugas de proxy, comportamiento DNS y fronteras de credenciales directamente.
+gemini --skip-trust -p "say ok" (v0.74.1)
+  -> POST 127.0.0.1:35191/v1beta/models/gemini-2.5-flash:streamGenerateContent (31.291 bytes)
+  -> TLS  172.217.115.4:443             (play.googleapis.com)
+```
 
-## Tres líneas de trabajo
+Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis caminos distintos, lanza subprocesos que heredan claves y acceso al `loopback` local, y puede pedir al proveedor del modelo que descargue URLs desde IPs en la nube que jamás aparecerán en tu cortafuegos.
 
-<CardGrid>
-  <Card title="1. Pila de red y auditorías" icon="document">
-    Recorre las capas habituales de red de un agente con pruebas reproducibles y revisa capturas reales de paquetes y llamadas al sistema de herramientas actuales (OpenCode, Claude Code, Codex CLI, Gemini CLI, OpenClaw).
-  </Card>
-  <Card title="2. Aislamiento en servidores y Kubernetes" icon="setting">
-    Analiza dónde se quedan cortos el CNI tradicional y los sidecars para cargas densas no confiables, y cómo funcionan los pods sin red (KEP-6313), las pilas en espacio de usuario y las fronteras mTLS CONNECT (aojea/agents.net).
-  </Card>
-  <Card title="3. Portátiles e identidad entre redes" icon="approve-check">
-    Examina cómo las pasarelas locales, el registro por OIDC y los tokens de capacidad atenuables (como Biscuit en Agent Mesh) resuelven el trabajo de agentes entre portátiles, contenedores y clústeres tras NAT.
-  </Card>
-  <Card title="Comprueba cada afirmación" icon="open-book">
-    Sin dogmas cerrados ni diagramas sin verificar. Cada capítulo trae comandos ejecutables, y cada auditoría fija la versión del binario, su hash SHA256 y el banco de pruebas para que puedas repetirla.
-  </Card>
-</CardGrid>
+Cada afirmación de esta guía se apoya en comandos que puedes ejecutar en tu propio Linux, grabaciones reales de terminal y scripts de prueba publicados en el repositorio.
 
-## Capítulos de la Parte 1
+## Por dónde empezar según tu perfil
 
-| Sección | Página | Qué vas a comprobar |
-| :--- | :--- | :--- |
-| Resumen | [Pila completa y seis flujos](/agents.net/es/stack/overview/) | Trazar sockets del proceso padre y sus hijos con `strace -f` |
-| Capa 1 | [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/) | Cortar sockets directos con `unshare -Urn` y pasar un proxy por `AF_UNIX` y `socat` |
-| Capas 2 y 3 | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) | Saltarse `http_proxy` con sockets directos y DNS, y provocar fallos de almacén de CA |
-| Capa 4 | [Protocolos y orígenes de tráfico](/agents.net/es/stack/agent-protocols/) | Probar CORS y autenticación en demonios locales y comparar IPs locales frente al proveedor |
-| Capa 5 | [Identidad, tokens y OIDC](/agents.net/es/stack/identity-and-credentials/) | Leer secretos del padre desde `/proc/$PPID/environ` y montar un proxy inyector en 25 líneas |
-| Verificación | [Metodología de auditoría de red](/agents.net/es/stack/audit-methodology/) | Banco de pruebas en Linux y tarjeta de seis controles para CISOs |
+- Dirección de seguridad o CISO (5 min): revisa la [comparativa de plataformas y la política para portátiles](/agents.net/es/audits/comparison/) y sigue con la [hoja de ruta para servidores y mallas](/agents.net/es/architecture/overview/).
+- Ingeniería de plataforma (15 min): lee [los seis flujos de tráfico](/agents.net/es/stack/overview/) y prueba el [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) para comprobar el aislamiento de kernel en tu máquina.
+- Auditoría de seguridad o redes (10 min): descarga los scripts descritos en [cómo auditar cualquier agente](/agents.net/es/audits/methodology/) y consulta los informes de la Parte 3.
 
----
+## Índice completo
 
-> Nota de transparencia: este sitio vive en [`aojea/agents.net`](https://github.com/aojea/agents.net). La Parte 1 se centra en comportamiento observable en red y comandos abiertos y repetibles para que puedas reproducir cada prueba en tu propio equipo y sacar tus propias conclusiones.
+### Parte 1. La pila de red de un agente
+
+| Capítulo | Qué resuelve |
+| --- | --- |
+| [Seis flujos de tráfico](/agents.net/es/stack/overview/) | Por qué un solo prompt dispara llamadas al modelo, herramientas locales, MCP, callbacks y telemetría |
+| [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/) | Cómo frenan los sockets directos los namespaces, `seccomp`, Landlock, Seatbelt y las microVMs |
+| [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) | Por qué `HTTP_PROXY` falla en silencio, cómo se fugan datos por UDP 53 y dónde se cuela el SSRF |
+| [ACP, MCP, A2A y llamadas en la nube](/agents.net/es/stack/agent-protocols/) | Quién abre cada conexión cuando se cruzan editores, servidores MCP y herramientas en la nube |
+| [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) | Por qué un subproceso lee tus claves de API y cómo cortarlo con proxies de frontera y tokens Biscuit |
+
+### Parte 2. Laboratorios prácticos
+
+| Laboratorio | Qué construyes y demuestras | Requisitos |
+| --- | --- | --- |
+| [Lab 1. Namespaces vacíos y puentes](/agents.net/es/labs/01-namespaces-and-sockets/) | Corta todo el tráfico IP con `unshare -Urn` y abre un único paso controlado por `AF_UNIX` | Linux, `unshare`, `socat`, `strace` (~3 min) |
+| [Lab 2. Evasión de proxies y fugas DNS](/agents.net/es/labs/02-proxies-dns-and-leaks/) | Reproduce el comportamiento de `HTTP_PROXY` en `curl`, esquiva un proxy con una sola opción y cierra UDP 53 | Linux, `curl`, `python3` (~4 min) |
+| [Lab 3. Fronteras de credenciales](/agents.net/es/labs/03-credential-boundaries/) | Lee un secreto del proceso padre en `/proc/ppid/environ` y muévelo a un proxy externo | Linux, `curl`, `python3` (~4 min) |
+
+### Parte 3. Auditorías reales
+
+| Auditoría | Versión probada | Hallazgo principal |
+| --- | --- | --- |
+| [Comparativa de plataformas](/agents.net/es/audits/comparison/) | 5 plataformas (dic 2026) | Matriz comparativa y reglas prácticas para portátiles corporativos |
+| [OpenAI Codex CLI](/agents.net/es/audits/codex/) | `rust-v0.180.0` | Activar `network_access=true` devuelve el subproceso al `netns` del host; `--ephemeral` sigue llamando a `ab.chatgpt.com` y `github.com` |
+| [Claude Code y srt](/agents.net/es/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | `netns` vacío y bloqueo `seccomp` en `AF_UNIX`/`AF_VSOCK`, aunque el hijo hereda variables de entorno y `0.0.83` no fijaba IPs tras DNS |
+| [OpenCode](/agents.net/es/audits/opencode/) | `v2.7.0` | `serve` ya genera una contraseña aleatoria de 43 caracteres, pero `run` llama a `models.opencode.ai` y sondea `11434`, `1234` y `8000` |
+| [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | Incluso contra un servidor local llama a `play.googleapis.com`; los perfiles Seatbelt de macOS fijan salida al `:8877` y dejan abierto `:9229` |
+| [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes con controles en JS dentro de pasarelas de SO; `openshell policy lint` se ejecuta sin red pero acepta URLs completas en `host:` |
+| [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) | Scripts reutilizables | Comprobaciones con `strace`, `ss`, API falsa y `/proc` empleadas en toda la serie |
+
+### Parte 4. Cómo resolverlo
+
+| Capítulo | Enfoque |
+| --- | --- |
+| [Aislamiento en servidor y Agent Mesh](/agents.net/es/architecture/overview/) | Separar el aislamiento de salida en el kernel (`aojea/agents.net` y KEP-6313) de la identidad entre redes y la atenuación local con Biscuit (`google/agentmesh`) |
+
+Todos los textos, diagramas SVG, grabaciones de terminal y scripts de prueba están publicados en [github.com/aojea/agents.net](https://github.com/aojea/agents.net/tree/site).

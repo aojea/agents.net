@@ -3,13 +3,19 @@ set -euo pipefail
 
 # Reproducible network audit harness for OpenAI Codex CLI (tested on rust-v0.180.0).
 # Usage:
-#   CODEX_BIN=/path/to/codex PROXY_BIN=/path/to/codex-responses-api-proxy ./run_audit.sh
+#   CODEX_BIN=/path/to/codex PROXY_BIN=/path/to/codex-responses-api-proxy \
+#   AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit" ./run_audit.sh
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CODEX_BIN="${CODEX_BIN:-codex}"
+CODEX_BIN="$(command -v "${CODEX_BIN:-codex}")"
 PROXY_BIN="${PROXY_BIN:-codex-responses-api-proxy}"
-WORKDIR="$(mktemp -d "${AUDIT_WORKDIR_BASE:-/tmp}/codex-net-audit.XXXXXX")"
-trap 'kill ${UP_PID:-} ${PROXY_PID:-} ${LLM_PID:-} ${LOGIN_PID:-} 2>/dev/null || true; rm -rf "$WORKDIR"' EXIT
+if command -v "$PROXY_BIN" >/dev/null 2>&1; then
+  PROXY_BIN="$(command -v "$PROXY_BIN")"
+fi
+AUDIT_BASE="${AUDIT_WORKDIR_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}/codex-audit}"
+mkdir -p "$AUDIT_BASE"
+WORKDIR="$(mktemp -d "${AUDIT_BASE}/codex-net-audit.XXXXXX")"
+trap 'kill ${UP_PID:-} ${PROXY_PID:-} ${PROXY_REAL_PID:-} ${LLM_PID:-} ${LOGIN_PID:-} ${EXEC_PID:-} 2>/dev/null || true; rm -rf "$WORKDIR"' EXIT
 
 echo "=== Metadata ==="
 echo "kernel: $(uname -srm)"

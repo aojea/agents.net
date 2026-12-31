@@ -1,0 +1,110 @@
+---
+title: OpenClaw and OpenShell Audit
+description: "Why enterprises wrap app-level autonomous agents like OpenClaw inside kernel-enforced gateways like OpenShell, backed by live OpenShell v0.1.15 testing and pinned source inspection."
+---
+
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+## Three sharpest findings (`OpenShell 0.1.15` and `OpenClaw v2026.12.25`)
+
+1. Application-level proxy guards inside autonomous agents break whenever code bypasses the JS HTTP client. OpenClaw (`v2026.12.25`) ships a managed `undici` proxy and SSRF guard (`src/infra/net/ssrf.ts`), yet raw `net`/`tls`/`http2` sockets, IRC channels, native addons, and child binaries bypass it, and its 2026 CVEs (`CVE-2026-25253`, `CVE-2026-26324`, `CVE-2026-100567`) explain why enterprises wrap OpenClaw inside an OS gateway like OpenShell or NemoClaw.
+2. `openshell v0.1.15` runs offline policy validation with zero network syscalls and enforces mTLS before dialing a gateway. Tracing `openshell policy lint` with `strace` showed zero `AF_INET` connects, and `openshell --gateway-endpoint https://127.0.0.1:19443 status` failed before opening a TCP socket because `mtls/ca.crt` was absent.
+3. Live negative testing caught an input-validation gap in `openshell policy lint`. It rejected an obsolete `tls: terminate` field with a clear error (*"omit the field to keep automatic TLS termination"*), yet marked `host: "https://api.github.com/extra"` as `Policy is valid (offline)` instead of rejecting a full URL inside a hostname field.
+
+*Audit transparency note: OpenShell (`v0.1.15`) was executed live on Linux. Standalone OpenClaw (`v2026.12.25`) and NemoClaw (`v0.1.3`) were audited strictly via pinned upstream source inspection because endpoint security policies prohibit installing or executing OpenClaw locally.*
+
+## Terminal replay
+
+<TerminalCast src="/casts/audit-openshell.cast" title="Live Audit: OpenShell v0.1.15 offline lint and mTLS fail-closed" posterSec={9.2} />
+
+## Experiment 1. Live `openshell policy lint` under `strace`
+
+We tested a least-privilege OpenShell policy tying an L7 REST allowlist (`GET /repos/**` on `api.github.com:443`) to one binary path (`/usr/bin/curl`), with Landlock enabled:
+
+```yaml
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/usr, /lib]
+  read_write: [/sandbox, /tmp]
+landlock:
+  compatibility: best_effort
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+network_policies:
+  github_api:
+    name: github-readonly
+    endpoints:
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /repos/**
+    binaries:
+      - path: /usr/bin/curl
+```
+
+Running `strace -f -e trace=network openshell policy lint strict-policy.yaml`:
+
+```text
+Policy is valid (offline): strict-policy.yaml
+Gateway checks for providers, external middleware, images and drivers are not run.
+--- network connects during policy lint ---
+<zero AF_INET connects>
+```
+
+Next, we ran two negative tests:
+
+```text
+# 1. Explicit tls: terminate
+Error: network policy 'broken_tls': endpoint 0: unknown tls value 'terminate';
+  omit the field to keep automatic TLS termination
+
+# 2. Full URL inside host field (host: "https://api.github.com/extra")
+Policy is valid (offline): url-in-host.yaml
+```
+
+The second result shows why you should still validate policies against a live gateway or `openshell-prover`: offline schema linting does not yet reject malformed hostnames containing schemes and paths.
+
+## Experiment 2. Gateway mTLS enforcement on `openshell status`
+
+Pointing `openshell status` at a local loopback URL with an empty config directory failed closed before creating any network connection:
+
+```text
+$ openshell --gateway-endpoint https://127.0.0.1:19443 status
+Error: failed to read TLS CA from .../config/openshell/gateways/https___127.0.0.1_19443/mtls/ca.crt
+  No such file or directory (os error 2)
+--- unique AF_INET/AF_INET6 connects ---
+(none)
+```
+
+Unlike CLIs that silently talk plaintext HTTP or phone home to telemetry endpoints on startup, `openshell` fails closed with zero packets on the wire until a gateway trust bundle is provisioned.
+
+## Standalone OpenClaw vs OpenShell gateway (source audit)
+
+Comparing pinned source in `openclaw/openclaw` (`v2026.12.25`, HEAD `084f4d42`) against `ai-openshell/openshell` (`v0.1.15`, HEAD `bac34009`, donated to CNCF from `NVIDIA/OpenShell`) shows why external OS enforcement changes the threat model:
+
+| Control surface | Standalone OpenClaw (`v2026.12.25`) | OpenShell wrapper (`v0.1.15`) |
+| --- | --- | --- |
+| Socket isolation | Node.js `undici` managed proxy (`managed-proxy-undici.ts`); raw `net`/`tls`/`http2`, IRC, native addons, and child binaries bypass it | Isolated Linux `netns`, Landlock, `seccomp_notify`, and `socket_confinement.rs` (`crates/openshell-sandbox/src/linux/`) |
+| Policy enforcement | JS SSRF guard (`src/infra/net/ssrf.ts`), historically hit by IPv4-mapped IPv6 bypass (`CVE-2026-26324`) and DNS pinning gaps (`CVE-2026-100567`) | Supervisor HTTP CONNECT + L7 proxy matching both destination domain and calling binary path (`proxy.rs`, `l7/`) with REST, GraphQL, JSON-RPC, MCP, and WS parsers |
+| Credential boundary | In-process env/state; WebSocket `gatewayUrl` auto-connect leaked gateway tokens (`CVE-2026-25253`) | `openshell provider` injects credentials at the L7 gateway; `v0.1.15` refuses plaintext `http://` and uninspected `tcp` credentials by default |
+| Identity and policy engine | Local gateway auth (`127.0.0.1:18789`) and `NO_PROXY` (unbracketed `::1` quirk leaks local headers in some child clients) | SPIFFE workload identity (`openshell-spiffe`), OPA/Rego (default) or experimental Cedar policies, and hierarchical `--parent` child sandboxes |
+
+One packaging caveat from `NVIDIA/NemoClaw` (`v0.1.3`, HEAD `c03c439c`, which packages OpenClaw inside OpenShell `0.1.12`): its own `docs/resources/limits.md` notes that private destination CA bundles work only on Docker gateways (not Podman or Kubernetes yet), and upstream `proxy_auth_file` and `proxy_ca_bundle` are not mounted on managed gateways.
+
+## Manifest and reproduction
+
+- Tested live: `ai-openshell/openshell` release `v0.1.15` (HEAD `bac34009050c8e7b34d82ac2bc677b83c247ce0a`)
+- `openshell-x86_64-unknown-linux-musl.tar.gz` SHA256: `b1b12974b9f3b63b369208f692777179cb1332fdff98ee7abec6efd7`
+- `openshell` binary SHA256: `39e83849df1b47eaa3358638ca5217fb32609c93598361672f394a571f50a292`
+- Source-audited only: `openclaw/openclaw` `v2026.12.25` (`084f4d4269a76d93f76921d03d2c8aa96ba4bbbd`) and `NVIDIA/NemoClaw` `v0.1.3` (`c03c439c4f5786dcf9d70495cd37f0e552c6425e`)
+- Reproducible script: [`probes/openshell/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/openshell/run_audit.sh)
+
+```bash
+OPENSHELL_BIN=/path/to/openshell bash probes/openshell/run_audit.sh
+```

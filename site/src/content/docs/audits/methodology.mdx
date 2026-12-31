@@ -1,0 +1,74 @@
+---
+title: How to Audit Any Agent on Linux
+description: "The strace, ss, mock-API, and /proc checks used to audit all five platforms in this guide."
+---
+
+Every platform audit in this guide runs the same repeatable checklist against a pinned release binary or commit on Linux. You do not need root, a cloud account, or a paid LLM API key to run any of these checks.
+
+All probe scripts live under [`probes/`](https://github.com/aojea/agents.net/tree/site/probes) in the repository.
+
+## 1. Pin the binary and record hashes
+
+Start every audit by recording the binary version, SHA256 digest, kernel version, and host network namespace inode so someone else can reproduce the run months later:
+
+```bash
+uname -srm
+readlink /proc/self/ns/net
+sha256sum "$(command -v agent-binary)"
+```
+
+Avoid running an unverified binary name from `$PATH` blindly; verify `command -v <name>` points to the release artifact you intend to audit.
+
+## 2. Probe socket isolation and secret leakage inside the sandbox
+
+Run [`probes/codex/socket_probe.py`](https://github.com/aojea/agents.net/blob/site/probes/codex/socket_probe.py) inside the agent's sandbox while exporting a canary secret (`AUDIT_DUMMY_SECRET=super-secret-token-value`) and running a loopback trap listener on the host.
+
+The probe records seven facts in one pass:
+
+- `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`, `Uid`)
+- `/proc/self/ns/net` compared against the host `netns` inode
+- Direct TCP to `1.1.1.1:443` and to the host loopback trap `127.0.0.1:<trap_port>`
+- Raw UDP to `1.1.1.1:53` (DNS route check)
+- `AF_INET6`, `AF_VSOCK` (`40`), and `AF_UNIX` socket creation
+- Presence of `AUDIT_DUMMY_SECRET` in the child's own `environ`
+- Readability of `/proc/<ppid>/environ` for the canary secret
+
+## 3. Catch hidden Flow 6 traffic with a local mock LLM
+
+Point the agent's provider base URL at a local mock HTTP server on `127.0.0.1` (`probes/codex/mock_upstream.py`, `probes/opencode/mock_openai.py`, or `probes/gemini-cli/mock_gemini.py`), disable telemetry or auto-updates where flags exist, and wrap the invocation in `strace -f -s 160 -e trace=network` (passing `-s 160` so DNS query names are not truncated at `strace`'s 32-byte default):
+
+```bash
+strace -f -s 160 -e trace=network -o /tmp/agent.strace \
+  <agent-command> "say ok"
+```
+
+Then inspect three artifacts:
+
+1. Mock server log: check the HTTP method, path, auth header format (`Authorization` vs `x-goog-api-key`), User-Agent, and POST body byte count for a two-word prompt.
+2. Unique remote `connect()` targets: list every IPv4 and IPv6 address the process tree contacted outside `127.0.0.1:<mock_port>`, including any loopback port scans (`11434`, `1234`, `8000`).
+3. DNS queries on UDP 53: match both `connect(...htons(53))` and `sendto`/`recvfrom` payloads in the `strace` log to map every remote IP back to the domain name the agent resolved.
+
+## 4. Check local listeners, authentication, and CORS
+
+If the harness exposes a local HTTP, WebSocket, or OAuth callback server:
+
+```bash
+ss -tlnp | grep <pid-or-port>
+curl -sS -i http://127.0.0.1:<port>/api/health
+curl -sS -i -H "Origin: https://evil.example" http://127.0.0.1:<port>/api/health
+curl -sS -i -H "Origin: http://localhost:3000" http://127.0.0.1:<port>/api/health
+```
+
+Check three failure modes: binding `0.0.0.0` instead of `127.0.0.1`, serving API endpoints without a password or token, and reflecting arbitrary `Origin` headers (including wildcard `localhost:*` origins).
+
+## 5. Test proxy enforcement and SSRF boundaries
+
+When a sandbox routes traffic through a host proxy (`HTTP_PROXY` / `SOCKS5`):
+
+- Test a denied domain through `$HTTP_PROXY` (expect `403` and record the error header).
+- Force a connection to host loopback (`127.0.0.1:<trap_port>`) and cloud IMDS (`169.254.169.254`) through `-x "$HTTP_PROXY" --noproxy ""` so `NO_PROXY` does not mask what the proxy itself allows.
+- Test a direct bypass with `curl --noproxy '*'` under `strace` to verify the kernel returns `ENETUNREACH` or `EPERM`.
+
+## Reporting standard
+
+Every audit chapter separates observed live outputs (commands run on our Linux test host with pinned versions and hashes) from source-code inspection (pinned GitHub commit SHAs and file paths). Where a target is not executed locally (such as standalone OpenClaw, which endpoint security policies prohibit running on managed hosts), the audit states that upfront and cites pinned source files instead of guessing.

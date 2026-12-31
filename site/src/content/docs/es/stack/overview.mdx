@@ -1,93 +1,70 @@
 ---
-title: Pila completa y seis flujos
-description: Mapa práctico de cómo interactúan en red el arnés del agente, las herramientas, los protocolos y las credenciales, con una primera traza de llamadas al sistema.
+title: Seis flujos de tráfico detrás de un solo prompt
+description: "Por qué una sola orden a un agente de IA dispara llamadas al modelo, comandos locales, servidores MCP, callbacks del editor y telemetría en segundo plano."
 ---
 
 import FullStackDiagram from '../../../../components/diagrams/FullStackDiagram.astro';
 import SixFlowsDiagram from '../../../../components/diagrams/SixFlowsDiagram.astro';
-import { Aside } from '@astrojs/starlight/components';
 
-Antes de abrir en canal ningún agente de código o plataforma concreta, conviene tener un mapa claro de qué procesos corren en el equipo durante una sesión.
+A principios de 2026, un atacante usó un framework local de agentes de IA en una intrusión contra la Dirección General de Tráfico (DGT) en España y acabó detenido porque la herramienta filtró su dirección IP real. Pensaba que pasar por un modelo remoto ocultaba su equipo.
 
-Un modelo de pesos ejecutándose en un clúster de GPUs nunca abre un socket en tu portátil. Lo que corre en tu máquina (o dentro de tu contenedor) es un arnés de agente (agent harness). Ese arnés mantiene el bucle entre tu petición, la API del modelo y las herramientas que el modelo pide ejecutar. En cuanto empieza a lanzar shells, navegadores y servidores MCP locales, una sola sesión se convierte en varios procesos con pilas de red y niveles de confianza distintos.
+Ese error se repite continuamente porque tendemos a imaginar un agente como una simple ventana de chat contra una API. En un equipo Linux real, enviar dos palabras pone en marcha varios procesos, cada uno con un alcance de red distinto.
 
-## Cinco capas habituales que conviene vigilar
+Esto es lo que registró `strace -f` al apuntar `opencode v2.7.0` a un servidor de pruebas en `127.0.0.1` con las actualizaciones automáticas desactivadas:
 
-Una forma práctica de ordenar la pila de red es en cinco capas, desde los sockets del sistema operativo abajo hasta la identidad y las credenciales arriba. Las implementaciones reales mezclan estas piezas de muchas maneras y a veces juntan varias en un mismo binario, así que tómalo como un mapa para depurar, no como una clasificación cerrada.
+```text
+# Flujo 1: Inferencia del modelo (turno principal + resumen de título)
+POST 127.0.0.1:43953/v1/chat/completions  (21.750 bytes)
+POST 127.0.0.1:43953/v1/chat/completions  (2.114 bytes)
+
+# Flujo 6: Tráfico en segundo plano no solicitado sobre la red del host
+connect(14, 127.0.0.1:53)     -> Consulta DNS a models.opencode.ai
+connect(14, 104.18.10.66:443) -> TLS hacia models.opencode.ai
+connect(20, 127.0.0.1:11434)  -> Sondeo local (Ollama)
+connect(20, 127.0.0.1:1234)   -> Sondeo local (LM Studio)
+connect(20, 127.0.0.1:8000)   -> Sondeo local (vLLM)
+```
+
+Antes de que el modelo escribiese una línea de código, el cliente consultó un catálogo externo por TLS y escaneó tres puertos locales de la máquina.
+
+## Dónde entran y salen los paquetes
+
+Cada ejecución de un agente atraviesa cinco capas técnicas entre el kernel y las credenciales.
 
 <FullStackDiagram lang="es" />
 
-En la base está la frontera de sockets del kernel ([Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/)), que decide si un proceso no confiable puede llamar a `socket()` y `connect()` para llegar a la red del anfitrión o a servicios en loopback. Encima están la resolución DNS, el transporte y los proxies ([DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/)), donde los nombres pasan a direcciones IP y el tráfico cifrado cruza fronteras. Después vienen los protocolos de aplicación ([Protocolos y orígenes de tráfico](/agents.net/es/stack/agent-protocols/)) como ACP, las APIs HTTP de LLM, MCP y A2A. Arriba del todo se sitúa el plano de credenciales ([Identidad, tokens y OIDC](/agents.net/es/stack/identity-and-credentials/)), que define cómo usuarios, cargas y subagentes demuestran su identidad sin entregar claves de larga duración a código no confiable.
+Los fallos reales aparecen en las costuras entre capas. Un proceso puede pasar por una lista blanca TLS muy estricta mientras su subproceso de shell filtra información por UDP 53. Un contenedor puede bloquear internet por completo y, al mismo tiempo, llegar a un servicio local en `127.0.0.1` o al servidor de metadatos de la nube en `169.254.169.254`.
 
-Cada capa depende de las que tiene debajo. Una lista blanca HTTP en capa 4 sirve de poco si un proceso hijo puede abrir un socket TCP directo o lanzar una consulta DNS por UDP/53 en capa 1.
+## Cuatro piezas distintas bajo la misma palabra
 
-## Cuatro piezas que suelen mezclarse
+Muchos problemas de red nacen cuando metemos cuatro componentes diferentes en el mismo saco de "el agente":
 
-Buena parte de la confusión sobre "quién se conectó a dónde" viene de meter cuatro actores distintos dentro de la palabra "agente":
+| Componente | Dónde se ejecuta | Qué controla en la red |
+| --- | --- | --- |
+| Modelo | Servidor de inferencia en la nube o motor local (Ollama, vLLM) | Recibe prompts en JSON y devuelve tokens o peticiones de herramientas; solo abre sockets propios si activas herramientas en la nube del proveedor |
+| Ejecutor o cliente (harness) | CLI o demonio (`codex`, `claude`, `opencode`, `gemini`) | Guarda el historial, custodia las claves de API o tokens OAuth y lanza comandos hijos y servidores MCP |
+| Sandbox | Frontera opcional del sistema operativo (`bwrap`, Seatbelt, Landlock, contenedor, microVM) | Limita sockets, ficheros y llamadas al sistema de los comandos hijos o, en algunos diseños, envuelve al propio cliente |
+| Editor o interfaz | VS Code, Zed, interfaz web o cliente remoto | Habla con el ejecutor por HTTP, WebSockets o ACP sobre `stdio`; con ACP, es el editor quien ejecuta terminales y ficheros en tu portátil |
 
-La interfaz o cliente es la terminal (TUI), la ventana del IDE, el navegador o un bot de chat (Slack, Discord, Telegram) que recibe tus instrucciones. En CLIs de un solo binario comparte proceso con el arnés; en herramientas cliente-servidor como `opencode serve`, extensiones de IDE o pasarelas de OpenClaw, habla con el arnés por IPC, HTTP en loopback, WebSocket o ACP.
+## Seis flujos de tráfico que conviene separar
 
-El arnés del agente es el proceso orquestador. Guarda el estado de la conversación, monta el prompt, lee o almacena claves de API y tokens OAuth, recibe las respuestas en streaming del modelo y decide cuándo invocar una herramienta.
-
-El proveedor de LLM es el servicio de inferencia (API remota o servidor de modelos local). Devuelve texto y llamadas a herramientas, y en las APIs modernas también puede ejecutar ciertas herramientas en el lado del servidor (como `web_fetch`, `url_context` o conectores MCP remotos) desde las IPs de salida de la nube del proveedor.
-
-Los procesos de herramientas y extensiones son hijos que lanza el arnés: `bash`, `git`, `curl`, `npm`, `pip`, navegadores sin interfaz y servidores MCP locales por `stdio` (`npx`, `uvx` o binarios compilados). Cada hijo trae su propia librería de C o runtime, su propio resolvedor DNS, su almacén de certificados TLS y su forma de leer proxies.
-
-## Seis flujos de red habituales
-
-Al trazar una sesión real, el tráfico suele repartirse en seis caminos recurrentes. Según la herramienta, alguno puede no existir (un CLI puro no expone demonio de red en el Flujo 1; un modelo local cambia el Flujo 2), y algunas plataformas añaden sincronización propia o enlaces P2P.
+Al auditar cualquier cliente, clasifica cada llamada `connect()` que veas en uno de estos seis flujos.
 
 <SixFlowsDiagram lang="es" />
 
-| Flujo | Proceso y dirección | Protocolos habituales | Qué conviene comprobar |
-| :--- | :--- | :--- | :--- |
-| Flujo 1 | Cliente hacia y desde el arnés | En proceso, JSON-RPC por `stdio` (ACP), HTTP y WebSocket en loopback o remoto | Puertos sin autenticación, enlaces accidentales a `0.0.0.0`, DNS rebinding, callbacks ACP en un IDE sin aislar |
-| Flujo 2 | Arnés hacia el proveedor LLM | HTTPS, SSE, WebSocket | Salida de código y prompts, claves estáticas en disco o entorno, herramientas del proveedor ocultas dentro del TLS permitido |
-| Flujo 3 | Herramientas hijas hacia internet | DNS (UDP/53), TCP, UDP/QUIC, SSH (`git`), HTTP/S | Evasión de proxy, conexiones a IP literal, túneles DNS, descargas de paquetes, IP de origen inesperada |
-| Flujo 4 | Arnés o herramientas hacia red local y LAN | TCP en loopback, `AF_UNIX`, RFC1918, `169.254.169.254` | Demonios locales (Ollama, socket de Docker, `opencode serve`), servicios internos corporativos, SSRF a metadatos cloud |
-| Flujo 5a | Servidor MCP local (`stdio`) hacia fuera | TCP/UDP/HTTPS arbitrario desde el binario hijo | Corre fuera del cliente HTTP del arnés y suele heredar variables de entorno ambientales |
-| Flujo 5b | Arnés hacia MCP remotos y pares A2A | Streamable HTTP, SSE, HTTPS con OAuth, Bearer o tokens de capacidad | Permisos OAuth demasiado amplios, robo de tokens Bearer, escalada en cadena entre subagentes |
-| Flujo 6 | Arnés hacia servicios en segundo plano | HTTPS, callbacks OAuth en loopback (`127.0.0.1:<puerto>`) | Autoactualizadores, telemetría, feature flags, puertos temporales de OAuth |
+| Flujo | Quién inicia la conexión | Destinos habituales | Fallo más frecuente |
+| --- | --- | --- | --- |
+| Flujo 1: API del modelo | Cliente CLI o demonio | `api.openai.com`, `api.anthropic.com`, Vertex, vLLM local | Peticiones iniciales de `21` a `50 KB` para dos palabras y robo de credenciales por inyección de prompt |
+| Flujo 2: Herramientas locales | Shell hijo (`bash`, `git`, `curl`, `npm`) | Internet abierta, `127.0.0.1`, red interna, IMDS de la nube | Acceso total a la red del host cuando no hay un `netns` vacío aislando al subproceso |
+| Flujo 3: Herramientas del proveedor | Nube del proveedor del modelo | URLs públicas, servidores MCP remotos | El tráfico sale desde IPs del proveedor y jamás pasa por tu cortafuegos ni por `strace` |
+| Flujo 4: MCP y A2A | Cliente CLI o subproceso MCP | Tuberías `stdio` locales, MCP sobre Streamable HTTP, otros agentes | Servidores MCP remotos que inyectan esquemas no verificados y lanzan flujos OAuth |
+| Flujo 5: Control desde cliente | Editor, navegador, cliente remoto | Servidor HTTP/WS en `127.0.0.1` o canal ACP por `stdio` | Falta de autenticación o CORS permisivo en `localhost` que convierte cualquier pestaña del navegador en ejecución local |
+| Flujo 6: Plano de control | Código de arranque del cliente | Telemetría, catálogos de modelos, feature flags, actualizaciones | Conexiones TLS silenciosas que salen aunque redirijas la API del modelo a `127.0.0.1` |
 
-<Aside type="caution" title="Por qué controlar solo el Flujo 2 no basta">
-Apuntar la URL del modelo hacia una pasarela corporativa solo cubre el Flujo 2. Los flujos 1, 3, 4, 5a y 6 siguen abriendo sockets por su cuenta, y las herramientas del lado del proveedor dentro del Flujo 2 pueden disparar peticiones HTTP desde la nube del proveedor.
-</Aside>
+Cuando ocurre un incidente, la primera pregunta siempre es por qué flujo salió el paquete. Encerrar el Flujo 2 en un sandbox no sirve de nada si el atacante dispara el Flujo 3 desde la nube del proveedor o entra por el Flujo 5 desde una pestaña del navegador.
 
-## Laboratorio 0: Comprueba por qué trazar solo el proceso padre oculta la mitad del tráfico
+## Compruébalo tú mismo
 
-Antes de pasar al aislamiento del kernel, haz una prueba de 10 segundos en Linux para ver la diferencia entre trazar un único PID y seguir procesos hijos con `strace -f`.
+Antes de seguir leyendo, observa qué conexiones abre un subproceso normal bajo `strace -f` y enciérralo después en un namespace de red vacío.
 
-Levanta un servidor temporal en loopback para que nada salga de tu equipo:
-
-```bash
-python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 &
-SRV_PID=$!
-```
-
-Ejecuta un pequeño script en Python que imita un arnés mínimo: el padre hace una petición y luego lanza un proceso hijo (`curl`) que hace otra. Primero trázalo sin `-f`:
-
-```bash
-strace -e trace=connect python3 -c '
-import subprocess, urllib.request
-urllib.request.urlopen("http://127.0.0.1:18080/from-harness").read()
-subprocess.run(["curl", "-sS", "http://127.0.0.1:18080/from-child-tool"], check=True)
-' >/dev/null
-```
-
-Fíjate en la salida: solo aparece el `connect()` del proceso padre en Python. El socket de `curl` no sale por ningún lado. Ahora añade `-f` para seguir procesos hijos:
-
-```bash
-strace -f -e trace=connect python3 -c '
-import subprocess, urllib.request
-urllib.request.urlopen("http://127.0.0.1:18080/from-harness").read()
-subprocess.run(["curl", "-sS", "http://127.0.0.1:18080/from-child-tool"], check=True)
-' >/dev/null
-```
-
-Ahora verás dos PIDs distintos llamando a `connect()` sobre `127.0.0.1:18080`. Al terminar, para el servidor de pruebas:
-
-```bash
-kill "$SRV_PID"
-```
-
-Recuerda siempre `-f` en el resto de la guía. Al auditar un agente real, casi todos los sockets inesperados nacen en procesos hijos.
+Siguiente paso: [Lab 1. Namespaces vacíos y puentes](/agents.net/es/labs/01-namespaces-and-sockets/) o continúa con [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/).

@@ -1,93 +1,70 @@
 ---
-title: Full Stack and Six Flows
-description: A practical map of how AI agent harnesses, tools, protocols, and credentials interact on the network, with a first hands-on syscall trace.
+title: Six Traffic Flows Behind One Prompt
+description: "Why a single AI agent prompt generates model calls, child shell traffic, MCP connections, editor callbacks, and background telemetry."
 ---
 
 import FullStackDiagram from '../../../components/diagrams/FullStackDiagram.astro';
 import SixFlowsDiagram from '../../../components/diagrams/SixFlowsDiagram.astro';
-import { Aside } from '@astrojs/starlight/components';
 
-Before looking at any specific coding agent or enterprise tool, it helps to have a working map of what runs on a machine during an agent session.
+In early 2026, an attacker used a local AI coding framework during an intrusion against Spain's traffic authority (DGT) and got caught because the tool leaked the operator's real IP address. The operator assumed the remote model hid their workstation.
 
-A model weights file sitting on a GPU cluster never opens a socket on your laptop. What runs locally (or inside your container) is an agent harness. That harness loops between your prompt, a model API, and whatever tools the model asks to invoke. Once the harness starts spawning shells, browsers, and local MCP servers, a single user session turns into several processes with different networking stacks and trust levels.
+That mistake happens because people picture an agent as one chat window calling one API. On a real Linux host, running a two-word prompt triggers multiple processes, each with its own network reach.
 
-## Five common layers to watch
+Here is what `strace -f` recorded when we pointed `opencode v2.7.0` at a local mock server on `127.0.0.1` with auto-updates turned off:
 
-One useful way to organize the networking stack is in five layers, from OS sockets at the bottom to identity and credentials at the top. Real deployments mix and match these pieces in many ways, and some platforms collapse two layers into one binary, so treat this as a map for debugging rather than a rigid standard.
+```text
+# Flow 1: Model inference (main turn + title summary)
+POST 127.0.0.1:43953/v1/chat/completions  (21,750 bytes)
+POST 127.0.0.1:43953/v1/chat/completions  (2,114 bytes)
+
+# Flow 6: Unrequested background traffic on the host stack
+connect(14, 127.0.0.1:53)     -> DNS query for models.opencode.ai
+connect(14, 104.18.10.66:443) -> TLS to models.opencode.ai
+connect(20, 127.0.0.1:11434)  -> local probe (Ollama)
+connect(20, 127.0.0.1:1234)   -> local probe (LM Studio)
+connect(20, 127.0.0.1:8000)   -> local probe (vLLM)
+```
+
+Before the model wrote a single line of code, the harness contacted a remote catalog over TLS and scanned three loopback ports on the machine.
+
+## Where packets enter and leave the stack
+
+Every agent run crosses five technical boundaries between the kernel and the credential layer.
 
 <FullStackDiagram />
 
-At the bottom sits the kernel socket boundary ([Sockets and OS Isolation](/agents.net/stack/sockets-and-isolation/)), which decides whether an untrusted process can call `socket()` and `connect()` to reach the host network or loopback services at all. Above that sit DNS resolution, transport protocols, and proxies ([DNS, TLS, and Proxies](/agents.net/stack/dns-tls-and-proxies/)), where hostnames turn into IP addresses and encrypted streams cross network boundaries. Next come the application protocols ([Agent Protocols and Origins](/agents.net/stack/agent-protocols/)) such as ACP, LLM HTTP APIs, MCP, and A2A. At the top sits the credential plane ([Identity, Tokens, and OIDC](/agents.net/stack/identity-and-credentials/)), which decides how users, workloads, and sub-agents prove who they are without handing long-lived keys to untrusted code.
+Failures happen at the seams between these layers. A process can sit behind a strict TLS allowlist while its child shell leaks data through raw UDP port 53. A container can block public IPs while still reaching a local daemon bound to `127.0.0.1` or a cloud metadata server at `169.254.169.254`.
 
-Each layer depends on the layers under it. An HTTP allowlist at layer 4 does very little if a child process can open a raw TCP socket or a UDP/53 DNS query at layer 1.
+## Four components behind every agent run
 
-## Four roles that get mixed up
+Most networking bugs start when engineers blur four distinct software roles into the word "agent":
 
-Most confusion about "who connected to what" comes from lumping four separate roles together under the word "agent":
+| Component | Where it runs | What it owns on the network |
+| --- | --- | --- |
+| Model | Remote inference server or local engine (Ollama, vLLM) | Receives JSON prompts and returns tokens or tool-call requests; opens outbound sockets only when provider-side tools are enabled |
+| Harness | CLI or daemon (`codex`, `claude`, `opencode`, `gemini`) | Keeps conversation state, holds API keys or OAuth tokens, and spawns child commands and MCP servers |
+| Sandbox | Optional kernel boundary (`bwrap`, Seatbelt, Landlock, container, microVM) | Restricts sockets, files, and syscalls for child commands, or occasionally wraps the harness itself |
+| Editor or client | VS Code, Zed, web UI, or CLI remote client | Talks to the harness over HTTP, WebSockets, or ACP over `stdio`; under ACP, executes terminal and file callbacks on the user's laptop |
 
-The UI or client is the terminal interface, IDE window, browser tab, or chat bot (Slack, Discord, Telegram) that takes your input. In single-binary CLIs it runs inside the same process as the harness; in client-server tools such as `opencode serve`, IDE extensions, or OpenClaw gateways, it talks to the harness over IPC, loopback HTTP, WebSocket, or ACP.
+## Six traffic flows to separate
 
-The agent harness is the orchestrator process. It holds conversation state, assembles prompts, stores or reads API keys and OAuth tokens, streams model responses, and decides when to run a tool.
-
-The LLM provider is the inference backend (remote API or local model server). It returns text and tool calls, and on modern APIs it can also execute certain server-side tools (such as `web_fetch`, `url_context`, or remote MCP connectors) from the provider's own cloud egress IPs.
-
-Tool and extension processes are child processes spawned by the harness: `bash`, `git`, `curl`, `npm`, `pip`, headless browsers, and local `stdio` MCP servers (`npx`, `uvx`, or standalone binaries). Each child brings its own C library or runtime DNS resolver, TLS certificate store, and proxy parsing behavior.
-
-## Six common network flows
-
-When you trace a real agent session, traffic usually falls into six recurring paths. Depending on the platform, some flows may be absent (a pure CLI has no network daemon on Flow 1; an air-gapped local model changes Flow 2), and some tools add custom vendor sync or P2P links.
+When you audit a harness, map every observed `connect()` syscall into one of six flows.
 
 <SixFlowsDiagram />
 
-| Flow | Process and direction | Common protocols | Main things to check |
-| :--- | :--- | :--- | :--- |
-| Flow 1 | Client to and from harness | In-process, `stdio` JSON-RPC (ACP), loopback or remote HTTP and WebSocket | Unauthenticated listeners, accidental `0.0.0.0` binds, DNS rebinding, ACP callbacks running on an unsandboxed host |
-| Flow 2 | Harness to LLM provider | HTTPS, SSE, WebSocket | Prompt and code egress, static API keys on disk or in env, provider-side outbound tools hidden inside allowed LLM TLS |
-| Flow 3 | Child tools to internet | DNS (UDP/53), TCP, UDP/QUIC, SSH (`git`), HTTP/S | Proxy bypass, literal IP egress, DNS tunneling, package downloads, unexpected source IP |
-| Flow 4 | Harness or tools to local and LAN | Loopback TCP, `AF_UNIX`, RFC1918, `169.254.169.254` | Local daemons (Ollama, Docker socket, `opencode serve`), internal corporate hosts, cloud metadata SSRF |
-| Flow 5a | Local `stdio` MCP server to external targets | Arbitrary TCP/UDP/HTTPS from the child binary | Runs outside the harness HTTP stack and often inherits ambient environment variables |
-| Flow 5b | Harness to remote MCP and A2A peers | Streamable HTTP, SSE, HTTPS with OAuth, Bearer, or capability tokens | Broad OAuth scopes, bearer replay, confused-deputy delegation across hops |
-| Flow 6 | Harness to background services | HTTPS, loopback OAuth callbacks (`127.0.0.1:<port>`) | Auto-updaters, telemetry, feature flags, OAuth callback ports |
+| Flow | Initiator | Typical targets | Main failure mode |
+| --- | --- | --- | --- |
+| Flow 1: Model API | Harness | `api.openai.com`, `api.anthropic.com`, Vertex, local vLLM | Context bloat (`21` to `50 KB` per two-word prompt) and credential theft via prompt injection |
+| Flow 2: Local tools | Child shell (`bash`, `git`, `curl`, `npm`) | Arbitrary internet IPs, `127.0.0.1`, LAN, cloud IMDS | Full host-network access when no empty `netns` isolates the child |
+| Flow 3: Provider tools | Model vendor's cloud | Public URLs, remote MCP servers | Traffic leaves from vendor cloud IPs and never touches your local firewall or `strace` |
+| Flow 4: MCP and A2A | Harness or MCP child | Local `stdio` pipes, Streamable HTTP MCP, peer agents | Remote MCP endpoints pull unverified schemas and trigger OAuth flows |
+| Flow 5: Client control | IDE, browser, CLI client | `127.0.0.1` HTTP/WS server or `stdio` ACP pipe | Missing auth or permissive `localhost` CORS turns any open browser tab into local RCE |
+| Flow 6: Control plane | Harness startup code | Telemetry, model catalogs, feature flags, update checks | Silent TLS calls that fire even when you override the model URL to `127.0.0.1` |
 
-<Aside type="caution" title="Why governing only Flow 2 is not enough">
-Pointing an agent's model API URL at a corporate LLM gateway only covers Flow 2. Flows 1, 3, 4, 5a, and 6 still open sockets on their own, and server-side tools inside Flow 2 can still trigger HTTP requests from the provider's cloud.
-</Aside>
+When an incident happens, the first question is always which flow carried the packet. Blocking Flow 2 inside a sandbox does nothing if the attacker triggers Flow 3 on the provider's cloud, or walks through Flow 5 from a browser tab.
 
-## Lab 0: See why tracing only the parent process misses half the traffic
+## Verify this yourself
 
-Before moving to kernel isolation, run a small 10-second check on Linux to see the difference between tracing one PID and following child processes with `strace -f`.
+Before reading further, watch what a single child command opens on your host when you run it under `strace -f`, and then lock it inside an empty network namespace.
 
-Start a throwaway listener on loopback in one terminal (or background it) so nothing leaves your machine:
-
-```bash
-python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 &
-SRV_PID=$!
-```
-
-Now run a tiny Python script that acts like a minimal harness: the parent makes one request, then spawns a child process (`curl`) that makes a second request. First trace it **without** `-f`:
-
-```bash
-strace -e trace=connect python3 -c '
-import subprocess, urllib.request
-urllib.request.urlopen("http://127.0.0.1:18080/from-harness").read()
-subprocess.run(["curl", "-sS", "http://127.0.0.1:18080/from-child-tool"], check=True)
-' >/dev/null
-```
-
-Look at the output: you only see the `connect()` call made by the Python parent. The `curl` socket never appears in the trace. Now add `-f` to follow forked processes:
-
-```bash
-strace -f -e trace=connect python3 -c '
-import subprocess, urllib.request
-urllib.request.urlopen("http://127.0.0.1:18080/from-harness").read()
-subprocess.run(["curl", "-sS", "http://127.0.0.1:18080/from-child-tool"], check=True)
-' >/dev/null
-```
-
-You should now see two different PIDs calling `connect()` to `127.0.0.1:18080`. Clean up the test server when you are done:
-
-```bash
-kill "$SRV_PID"
-```
-
-Keep `-f` in mind for the rest of this guide. Whenever you audit a real agent harness, the most surprising outbound sockets almost always belong to child PIDs.
+Next: [Lab 1. Empty namespaces and bridges](/agents.net/labs/01-namespaces-and-sockets/) or continue reading [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/).

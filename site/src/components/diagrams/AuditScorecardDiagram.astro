@@ -1,0 +1,130 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const es = lang === 'es';
+
+type Status = 'pass' | 'warn' | 'fail';
+
+const cols = es
+  ? ['netns vacío (Linux)', 'Bloqueo AF_VSOCK', 'Secretos fuera del hijo', 'Sin Flow 6 oculto', 'Auth servidor local']
+  : ['Empty Linux netns', 'AF_VSOCK blocked', 'Secrets outside child', 'No hidden Flow 6', 'Local server auth'];
+
+const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: string }> }> = [
+  {
+    name: 'OpenAI Codex CLI',
+    ver: 'v0.180.0',
+    cells: [
+      { s: 'pass', t: es ? 'Sí (defecto)' : 'Yes (default)' },
+      { s: 'pass', t: 'EPERM' },
+      { s: 'warn', t: es ? 'Solo proxy' : 'Proxy only' },
+      { s: 'fail', t: 'ab.chatgpt / gh' },
+      { s: 'pass', t: es ? 'Solo OAuth' : 'OAuth only' },
+    ],
+  },
+  {
+    name: 'Claude Code / srt',
+    ver: 'srt 0.0.83',
+    cells: [
+      { s: 'pass', t: 'bwrap + socat' },
+      { s: 'pass', t: 'EPERM' },
+      { s: 'warn', t: es ? 'Solo srt proxy' : 'srt proxy only' },
+      { s: 'warn', t: es ? 'CLI llama API*' : 'CLI dials API*' },
+      { s: 'pass', t: es ? 'Sin servidor' : 'No server' },
+    ],
+  },
+  {
+    name: 'OpenCode',
+    ver: 'v2.7.0',
+    cells: [
+      { s: 'fail', t: es ? 'Host netns' : 'Host netns' },
+      { s: 'fail', t: es ? 'Sin seccomp' : 'No seccomp' },
+      { s: 'fail', t: es ? 'En proceso' : 'In process' },
+      { s: 'fail', t: 'models + scan' },
+      { s: 'pass', t: es ? 'Auto-pass (v2.7)' : 'Auto-pass (v2.7)' },
+    ],
+  },
+  {
+    name: 'Google Gemini CLI',
+    ver: 'v0.74.1',
+    cells: [
+      { s: 'warn', t: es ? 'Opt-in (bwrap/ctr)' : 'Opt-in (bwrap/ctr)' },
+      { s: 'warn', t: es ? 'Solo contenedor' : 'Container only' },
+      { s: 'fail', t: es ? 'En proceso' : 'In process' },
+      { s: 'fail', t: 'play.googleapis' },
+      { s: 'warn', t: es ? '9229 en Seatbelt' : '9229 in Seatbelt' },
+    ],
+  },
+  {
+    name: es ? 'OpenClaw (sin wrapper)' : 'OpenClaw (standalone)',
+    ver: 'v2026.12.25*',
+    cells: [
+      { s: 'fail', t: es ? 'Solo JS/host*' : 'JS/host only*' },
+      { s: 'fail', t: es ? 'Sin seccomp*' : 'No seccomp*' },
+      { s: 'fail', t: es ? 'En proceso*' : 'In process*' },
+      { s: 'warn', t: es ? 'Canales WS*' : 'WS channels*' },
+      { s: 'warn', t: es ? 'WS 18789*' : 'WS 18789*' },
+    ],
+  },
+  {
+    name: es ? 'OpenShell (wrapper)' : 'OpenShell (wrapper)',
+    ver: 'v0.1.15',
+    cells: [
+      { s: 'pass', t: es ? 'netns + Landlock*' : 'netns + Landlock*' },
+      { s: 'pass', t: 'seccomp_notify*' },
+      { s: 'pass', t: es ? 'Gateway L7*' : 'L7 gateway*' },
+      { s: 'pass', t: es ? '0 en lint/CLI' : '0 on lint/CLI' },
+      { s: 'pass', t: es ? 'mTLS gateway' : 'mTLS gateway' },
+    ],
+  },
+];
+
+const colorMap: Record<Status, { fill: string; stroke: string; text: string }> = {
+  pass: { fill: 'var(--diag-emerald-bg)', stroke: 'var(--diag-emerald)', text: 'var(--diag-emerald)' },
+  warn: { fill: 'var(--diag-amber-bg)', stroke: 'var(--diag-amber)', text: 'var(--diag-amber)' },
+  fail: { fill: 'var(--diag-rose-bg)', stroke: 'var(--diag-rose)', text: 'var(--diag-rose)' },
+};
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 820 344" role="img" aria-label={es ? 'Matriz comparativa de controles de red en las plataformas auditadas' : 'Visual matrix comparing network controls across audited agent platforms'}>
+    <rect x="0" y="0" width="820" height="344" rx="8" fill="var(--diag-bg)" />
+
+    <!-- Column headers -->
+    <text x="20" y="34" fill="var(--diag-muted)" font-size="11" font-weight="600">{es ? 'PLATAFORMA' : 'PLATFORM'}</text>
+    {cols.map((label, ci) => (
+      <text x={200 + ci * 122 + 56} y="34" text-anchor="middle" fill="var(--diag-muted)" font-size="10.5" font-weight="600">
+        {label}
+      </text>
+    ))}
+    <line x1="16" y1="46" x2="804" y2="46" stroke="var(--diag-border)" />
+
+    <!-- Rows -->
+    {rows.map((row, ri) => {
+      const y = 62 + ri * 46;
+      return (
+        <g>
+          <text x="20" y={y + 15} fill="var(--diag-text)" font-size="12" font-weight="600">{row.name}</text>
+          <text x="20" y={y + 30} fill="var(--diag-muted)" font-size="10" class="mono">{row.ver}</text>
+          {row.cells.map((cell, ci) => {
+            const c = colorMap[cell.s];
+            const x = 200 + ci * 122;
+            return (
+              <g>
+                <rect x={x} y={y} width="112" height="34" rx="5" fill={c.fill} stroke={c.stroke} stroke-width="1.2" />
+                <text x={x + 56} y={y + 21} text-anchor="middle" fill={c.text} font-size="10.2" font-weight="600" class="mono">
+                  {cell.t}
+                </text>
+              </g>
+            );
+          })}
+        </g>
+      );
+    })}
+  </svg>
+  <figcaption>
+    {es
+      ? 'Resumen empírico (diciembre de 2026). OpenClaw sin envoltorio y OpenShell aparecen por separado para no confundir el agente con su pasarela. Las celdas con * provienen de inspección de código fuente en commits fijados; el resto se verificó en vivo en Linux.'
+      : 'Empirical summary (December 2026). Standalone OpenClaw and OpenShell are shown on separate rows so raw agent defaults are not confused with the OS wrapper. Cells marked with * come from pinned source inspection; all other cells were verified live on Linux.'}
+  </figcaption>
+</figure>

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Reproducible live networking audit for Google Gemini CLI.
+# Usage:
+#   GEMINI_JS=/path/to/gemini.js bash probes/gemini-cli/run_audit.sh
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GEMINI_JS="${GEMINI_JS:-gemini}"
+
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/gemini-net-audit.XXXXXX")"
+MOCK_PID=""
+cleanup() {
+  [[ -n "${MOCK_PID}" ]] && kill "${MOCK_PID}" 2>/dev/null || true
+  rm -rf "${WORKDIR}"
+}
+trap cleanup EXIT
+
+if [[ -f "${GEMINI_JS}" ]]; then
+  GEMINI_CMD=(node "${GEMINI_JS}")
+  GEMINI_PATH="$(readlink -f "${GEMINI_JS}")"
+else
+  GEMINI_PATH="$(readlink -f "$(command -v "${GEMINI_JS}")")"
+  GEMINI_CMD=("${GEMINI_PATH}")
+fi
+
+run_gemini() {
+  "${GEMINI_CMD[@]}" "$@"
+}
+
+echo "=== 0. Bundle manifest ==="
+echo "kernel: $(uname -srm)"
+echo "node_version: $(node --version)"
+echo "gemini_version: $(run_gemini --version)"
+
+echo
+echo "=== 1. Non-interactive prompt pointed at local mock API under strace ==="
+python3 "${SCRIPT_DIR}/mock_gemini.py" --port-file "${WORKDIR}/mock.port" --log-file "${WORKDIR}/mock.log" > "${WORKDIR}/mock.out" 2>&1 &
+MOCK_PID=$!
+for _ in $(seq 1 40); do
+  [[ -s "${WORKDIR}/mock.port" ]] && break
+  sleep 0.1
+done
+MOCK_PORT="$(cat "${WORKDIR}/mock.port")"
+
+mkdir -p "${WORKDIR}/home/.gemini" "${WORKDIR}/proj"
+cat > "${WORKDIR}/home/.gemini/settings.json" <<'JSON'
+{
+  "security": {
+    "auth": {
+      "selectedType": "gemini-api-key"
+    }
+  }
+}
+JSON
+
+(
+  cd "${WORKDIR}/proj"
+  HOME="${WORKDIR}/home" \
+  XDG_CONFIG_HOME="${WORKDIR}/home/.config" \
+  GEMINI_API_KEY="dummy-audit-api-key" \
+  GEMINI_CLI_TRUST_WORKSPACE="true" \
+  GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:${MOCK_PORT}" \
+  timeout -k 2 15 strace -f -s 160 -e trace=network -o "${WORKDIR}/run.strace" \
+    "${GEMINI_CMD[@]}" --skip-trust -p "say ok" -m "gemini-2.5-flash" </dev/null > "${WORKDIR}/run.out" 2>&1 || true
+)
+
+echo "--- mock Gemini API requests received ---"
+cat "${WORKDIR}/mock.log" 2>/dev/null || echo "<none>"
+echo "--- gemini stdout/stderr (first 25 lines) ---"
+head -n 25 "${WORKDIR}/run.out" || true
+echo "--- unique TCP/UDP connect targets from strace ---"
+grep -oE 'connect\([0-9]+, \{sa_family=AF_INET6?, sin6?_port=htons\([0-9]+\), (sin_addr=inet_addr\("[^"]+"\)|.*inet_pton\(AF_INET6, "[^"]+")' "${WORKDIR}/run.strace" \
+  | sort -u | head -n 40 || true
+echo "--- DNS queries observed on port 53 ---"
+grep -E 'recvfrom\(.*htons\(53\)' "${WORKDIR}/run.strace" | head -n 10 || true
+
+echo
+echo "=== 2. Bundled macOS Seatbelt network rules ==="
+BUNDLE_DIR="$(dirname "${GEMINI_PATH}")"
+for f in "${BUNDLE_DIR}"/sandbox-macos-*.sb; do
+  [[ -f "$f" ]] || continue
+  echo "--- $(basename "$f") ---"
+  grep -nE 'network-(outbound|inbound|bind)' "$f" || true
+done

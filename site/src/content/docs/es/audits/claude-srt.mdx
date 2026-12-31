@@ -1,0 +1,96 @@
+---
+title: Auditoría de Claude Code y sandbox-runtime de Anthropic
+description: "Auditoría práctica en Linux de @anthropic-ai/sandbox-runtime (srt 0.0.83) combinada con revisión del código fuente de v0.0.84 y Claude Code v2.1.358."
+---
+
+import SrtArchitectureDiagram from '../../../../components/diagrams/SrtArchitectureDiagram.astro';
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+## Tres hallazgos principales (`srt 0.0.83` / `v0.0.84` y Claude Code `v2.1.358`)
+
+1. `srt` aísla muy bien los sockets en Linux (`bwrap --unshare-net` + `socat` + `seccomp` cortando tanto `AF_VSOCK` como `AF_UNIX`), pero sigue heredando secretos del entorno del padre. Dentro de `srt`, el TCP directo (`1.1.1.1:443`), el UDP 53, el `loopback` del host (`127.0.0.1:<trampa>`), `AF_VSOCK` y `AF_UNIX` fallan en el kernel (`ENETUNREACH`, `ECONNREFUSED`, `EPERM`), mientras `AUDIT_DUMMY_SECRET` sigue legible en `environ`.
+2. Todo proxy en el host necesita validación de IP tras resolver DNS (`resolved-address-guard.ts`). En `srt 0.0.83`, forzar `curl --noproxy '' -x "$HTTP_PROXY" http://127.0.0.1:<trampa>/probe` devolvió `403 X-Proxy-Error: blocked-by-allowlist` cuando `127.0.0.1` no estaba permitido, pero alcanzó la trampa local del host (`HTTP 200`) en cuanto se permitió `127.0.0.1`. La versión `v0.0.84` (commit `47408b19`) añadió `resolved-address-guard.ts` para bloquear `loopback`, enlace local e IPs del host tras el DNS, aunque los rangos privados RFC 1918 siguen exigiendo `deniedResolvedAddresses`.
+3. Claude Code envuelve con `srt` únicamente las herramientas de shell e inyecta variables de proxy para HTTP, gRPC, Git SSH, gcloud y Java. Las herramientas integradas de ficheros y web, los servidores MCP locales por `stdio`, los LSP y los hooks de git se ejecutan fuera del sandbox de Bash salvo que los envuelvas por fuera. Dentro de `srt`, el lanzador exporta `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, `GRPC_PROXY`, `GIT_SSH_COMMAND` (con `socat PROXY:`), `CLOUDSDK_PROXY_*` y `JAVA_TOOL_OPTIONS=-javaagent:.../srt-proxy-agent.jar`, autenticando cada ejecución con un token distinto y el comando codificado en base64.
+
+<SrtArchitectureDiagram lang="es" />
+
+## Grabación de terminal
+
+<TerminalCast src="/casts/audit-srt.cast" title="Auditoría real: Anthropic sandbox-runtime (srt 0.0.83)" posterSec={12.5} lang="es" />
+
+## Prueba 1. `netns` vacío, `seccomp` y fuga de variables de entorno
+
+Al ejecutar `probes/codex/socket_probe.py` dentro de `srt -s deny.json` (con `allowedDomains: []`, `bwrap 0.12.0`, `socat 1.8.1.3` y `ripgrep 16.0.0` en `PATH`) obtuvimos:
+
+```text
+host_netns:  net:[4026531833]
+child_netns: net:[4026533573]
+proc_status: {'CapEff': '0000000000000000', 'NoNewPrivs': '1', 'Seccomp': '2'}
+connect(AF_INET,SOCK_STREAM -> ('1.1.1.1', 443)):     FAILED (ENETUNREACH)
+connect(AF_INET,SOCK_STREAM -> ('127.0.0.1', 41125)): FAILED (ECONNREFUSED)
+connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      FAILED (ENETUNREACH)
+socket(AF_INET6,SOCK_STREAM):                         ALLOWED
+socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)
+socket(AF_UNIX,SOCK_STREAM):                          DENIED (EPERM)
+env AUDIT_DUMMY_SECRET:                               PRESENT
+/proc/ppid/environ:                                   unreadable (EACCES)
+```
+
+Fíjate en el orden de arranque de `srt`: `ip -br addr` solo muestra `lo`, y `ss -tlnp` enseña dos escuchas (`*:3128` y `*:1080`) abiertas por `socat` dentro del `netns` vacío antes de que `apply-seccomp` cierre `AF_UNIX`. En cuanto arranca el comando hijo, ya no puede llamar a `socket(AF_UNIX, ...)` directamente y su única salida posible son esos dos puertos locales.
+
+Un detalle práctico con el que topamos al probarlo: `srt` se niega a arrancar si faltan `ripgrep` (`rg`), `bwrap` o `socat` en `PATH` (`Error: Sandbox dependencies not available: ripgrep (rg) not found`). En Claude Code, si no activas `allowUnsandboxedCommands: false` y `failIfUnavailable: true`, que falte `rg` o que AppArmor en Ubuntu 24.04 bloquee los user namespaces puede hacer que el comando se ejecute sin sandbox sin avisar.
+
+## Prueba 2. Credenciales por ejecución y filtrado de dominios
+
+Al inspeccionar el entorno dentro de `srt` vimos credenciales de proxy únicas por invocación:
+
+```text
+http_proxy=http://srt.<base64(command)>:<random-32-hex>@localhost:3128
+ftp_proxy=socks5h://srt.<base64(command)>:<random-32-hex>@localhost:1080
+NO_PROXY=localhost,127.0.0.1,::1,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+JAVA_TOOL_OPTIONS=-javaagent:.../vendor/java-proxy-agent/srt-proxy-agent.jar
+GIT_SSH_COMMAND=ssh -o ControlMaster=no -o ControlPath=none -o ProxyCommand='socat - PROXY:localhost:%h:%p,proxyport=3128,proxyauth=...'
+```
+
+Con `allowlist.json` (`allowedDomains: ["example.com"]`, `deniedDomains: ["blocked.example.com"]`):
+
+```text
+# Dominio denegado a través de HTTP_PROXY
+HTTP/1.1 403 Forbidden
+X-Proxy-Error: blocked-by-allowlist
+Connection blocked by network allowlist
+
+# Intento de evasión directa (--noproxy '*') bajo strace
+connect(5, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("1.1.1.1")}, 16) = -1 ENETUNREACH
+
+# Loopback del host forzado con -x "$HTTP_PROXY" --noproxy "" (sin estar en allowedDomains)
+HTTP/1.1 403 Forbidden
+X-Proxy-Error: blocked-by-allowlist
+host_trap_hits: 0
+```
+
+Como `169.254.0.0/16` y `127.0.0.1` están en `NO_PROXY`, un `curl` corriente falla en `0 ms` dentro del `netns` vacío. Forzar el paso por el proxy con `-x "$HTTP_PROXY"` pone a prueba al proxy del host: todo destino fuera de la lista recibe `403` (`host_trap_hits: 0`), mientras que en `0.0.83` añadir `127.0.0.1` a `allowedDomains` alcanzó la trampa del host (`HTTP 200`, `trap_hits: 1`). Esa brecha es el motivo por el que `v0.0.84` incorporó `src/sandbox/resolved-address-guard.ts`.
+
+## Prueba 3. `srt proxy` independiente y revisión del código de Claude Code
+
+Ejecutar `srt proxy --help` mostró el diseño desacoplado del proxy (`src/proxy-cli.ts`):
+
+- Recibe descriptores de socket heredados (`--listen-fd`, `--decider-fd` o `--decider-in`/`--decider-out`, `--lifeline-fd`) para que un orquestador externo decida las políticas fuera del proxy.
+- Soporta terminación TLS mediante `--ca-fd` (leyendo clave y certificado PEM desde un descriptor, nunca en argumentos CLI) y limpieza de cabeceras de respuesta (`--strip-response-header`), lo que permite inyectar credenciales fuera del proceso.
+- Se niega a escuchar fuera de `loopback` salvo que pases explícitamente `--listen-any-interface`.
+
+A partir del código fuente fijado de `anthropics/claude-code` (`v2.1.358`, commit `61e21849`):
+
+- Claude Code lee las variables de proxy una sola vez al arrancar en orden `https_proxy` > `HTTPS_PROXY` > `http_proxy` > `HTTP_PROXY` (solo HTTP/HTTPS, sin soporte SOCKS en el CLI principal) y admite mTLS mediante `CLAUDE_CODE_CLIENT_CERT` y `CLAUDE_CODE_CLIENT_KEY`.
+- Al arrancar y comprobar actualizaciones contacta con `api.anthropic.com`, `claude.ai`, `platform.claude.com` y `downloads.claude.ai`, además de `registry.npmjs.org` si ejecutas servidores MCP con `npx`.
+- Nota de alcance: ejecutamos `srt 0.0.83` en pruebas reales en Linux y revisamos `claude-code v2.1.358` en su código fuente fijado porque `@anthropic-ai/claude-code` no estaba instalado en el entorno de pruebas.
+
+## Manifiesto y reproducción
+
+- Probado en ejecución real: `@anthropic-ai/sandbox-runtime@0.0.83` (`bwrap 0.12.0`, `socat 1.8.1.3`, `ripgrep 16.0.0`)
+- Código fuente revisado: `anthropics/sandbox-runtime` (`v0.0.84`, HEAD `47408b1994099a3c42dbb849e95d225dbfabaf2b`) y `anthropics/claude-code` (`v2.1.358`, HEAD `61e218495f78cdec575191107a6e0478d56b6d37`)
+- Script reproducible: [`probes/claude-srt/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/claude-srt/run_audit.sh)
+
+```bash
+SRT_BIN=/ruta/a/srt bash probes/claude-srt/run_audit.sh
+```

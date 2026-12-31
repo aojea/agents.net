@@ -1,0 +1,90 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const es = lang === 'es';
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 820 320" role="img" aria-label={es ? 'Topología de red de Anthropic sandbox-runtime (srt) en Linux' : 'Anthropic sandbox-runtime (srt) Linux network topology'}>
+    <defs>
+      <marker id="srt-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 1 L10 5 L0 9 z" fill="var(--diag-line)" />
+      </marker>
+      <marker id="srt-arrow-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 1 L10 5 L0 9 z" fill="var(--diag-emerald)" />
+      </marker>
+      <marker id="srt-arrow-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 1 L10 5 L0 9 z" fill="var(--diag-rose)" />
+      </marker>
+    </defs>
+
+    <!-- Left box: Empty netns -->
+    <rect x="16" y="18" width="330" height="284" rx="8" fill="var(--diag-surface)" stroke="var(--diag-teal)" stroke-width="1.5" stroke-dasharray="6 4" />
+    <text x="32" y="42" fill="var(--diag-teal)" font-size="12" font-weight="600" class="mono">bwrap --unshare-net (netns vacío)</text>
+
+    <!-- Child process -->
+    <rect x="34" y="60" width="294" height="86" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
+    <text x="48" y="82" fill="var(--diag-text)" font-size="13" font-weight="600">{es ? 'Comando hijo (con seccomp)' : 'Sandboxed child command'}</text>
+    <text x="48" y="102" fill="var(--diag-muted)" font-size="11" class="mono">CapEff=0  NoNewPrivs=1  Seccomp=2</text>
+    <text x="48" y="120" fill="var(--diag-rose)" font-size="11" class="mono">AF_UNIX: EPERM   AF_VSOCK: EPERM</text>
+    <text x="48" y="136" fill="var(--diag-amber)" font-size="11" class="mono">{es ? 'env padre heredado (HTTP_PROXY + secretos)' : 'inherits parent env (HTTP_PROXY + secrets)'}</text>
+
+    <!-- Direct egress blocked -->
+    <rect x="34" y="160" width="136" height="44" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" />
+    <text x="44" y="179" fill="var(--diag-rose)" font-size="11" font-weight="600">{es ? 'Red directa' : 'Direct egress'}</text>
+    <text x="44" y="195" fill="var(--diag-text)" font-size="10.5" class="mono">1.1.1.1 -> ENETUNREACH</text>
+
+    <!-- socat bridges -->
+    <rect x="184" y="160" width="144" height="122" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" />
+    <text x="196" y="182" fill="var(--diag-teal)" font-size="12" font-weight="600">socat (en lo)</text>
+    <text x="196" y="202" fill="var(--diag-text)" font-size="11" class="mono">127.0.0.1:3128 HTTP</text>
+    <text x="196" y="220" fill="var(--diag-text)" font-size="11" class="mono">127.0.0.1:1080 SOCKS</text>
+    <text x="196" y="244" fill="var(--diag-muted)" font-size="10.5">{es ? 'Abre AF_UNIX antes' : 'Opens AF_UNIX before'}</text>
+    <text x="196" y="260" fill="var(--diag-muted)" font-size="10.5">{es ? 'de aplicar seccomp' : 'seccomp locks child'}</text>
+
+    <!-- Arrow child -> socat -->
+    <line x1="256" y1="146" x2="256" y2="158" stroke="var(--diag-emerald)" stroke-width="1.6" marker-end="url(#srt-arrow-ok)" />
+    <!-- Arrow child -> blocked -->
+    <line x1="102" y1="146" x2="102" y2="158" stroke="var(--diag-rose)" stroke-width="1.6" marker-end="url(#srt-arrow-bad)" />
+
+    <!-- Right box: Host namespace -->
+    <rect x="404" y="18" width="400" height="284" rx="8" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.5" />
+    <text x="420" y="42" fill="var(--diag-blue)" font-size="12" font-weight="600" class="mono">{es ? 'Namespace de red del host (srt)' : 'Host network namespace (srt)'}</text>
+
+    <!-- Host proxy -->
+    <rect x="422" y="62" width="364" height="104" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" />
+    <text x="436" y="84" fill="var(--diag-text)" font-size="13" font-weight="600">{es ? 'Proxies HTTP y SOCKS5 en el host' : 'Host HTTP and SOCKS5 filtering proxies'}</text>
+    <text x="436" y="104" fill="var(--diag-muted)" font-size="11" class="mono">Proxy-Auth: srt.&lt;base64(cmd)&gt;:&lt;rand-token&gt;</text>
+    <text x="436" y="124" fill="var(--diag-emerald)" font-size="11">{es ? 'Lista blanca/negra por dominio (403 X-Proxy-Error)' : 'Domain allowlist / denylist (403 X-Proxy-Error)'}</text>
+    <text x="436" y="144" fill="var(--diag-amber)" font-size="11">{es ? 'v0.0.84+: resolved-address-guard contra SSRF/rebind' : 'v0.0.84+: resolved-address-guard blocks SSRF/rebind'}</text>
+
+    <!-- Egress outcomes -->
+    <rect x="422" y="192" width="174" height="90" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" />
+    <text x="434" y="214" fill="var(--diag-emerald)" font-size="12" font-weight="600">{es ? 'Dominios permitidos' : 'Allowed domains'}</text>
+    <text x="434" y="234" fill="var(--diag-text)" font-size="11" class="mono">example.com:443</text>
+    <text x="434" y="254" fill="var(--diag-muted)" font-size="10.5">{es ? 'DNS resuelto en el host' : 'DNS resolved on host'}</text>
+    <text x="434" y="270" fill="var(--diag-muted)" font-size="10.5">{es ? 'con TLS de extremo a extremo' : 'end-to-end TLS tunnel'}</text>
+
+    <rect x="612" y="192" width="174" height="90" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" />
+    <text x="624" y="214" fill="var(--diag-rose)" font-size="12" font-weight="600">{es ? 'Bloqueado (403)' : 'Blocked (403)'}</text>
+    <text x="624" y="234" fill="var(--diag-text)" font-size="11" class="mono">blocked.example.com</text>
+    <text x="624" y="254" fill="var(--diag-muted)" font-size="10.5">{es ? '127.0.0.1 e IMDS fuera' : '127.0.0.1 and IMDS'}</text>
+    <text x="624" y="270" fill="var(--diag-muted)" font-size="10.5">{es ? 'si no están permitidos' : 'denied unless allowed'}</text>
+
+    <!-- Unix socket bridge across namespace boundary -->
+    <line x1="328" y1="210" x2="420" y2="122" stroke="var(--diag-teal)" stroke-width="2" marker-end="url(#srt-arrow-ok)" />
+    <rect x="336" y="140" width="66" height="36" rx="4" fill="var(--diag-bg)" stroke="var(--diag-teal)" />
+    <text x="344" y="156" fill="var(--diag-teal)" font-size="10" font-weight="600" class="mono">AF_UNIX</text>
+    <text x="344" y="170" fill="var(--diag-muted)" font-size="9.5" class="mono">bind mount</text>
+
+    <!-- Proxy to egress -->
+    <line x1="510" y1="166" x2="510" y2="190" stroke="var(--diag-emerald)" stroke-width="1.6" marker-end="url(#srt-arrow-ok)" />
+    <line x1="698" y1="166" x2="698" y2="190" stroke="var(--diag-rose)" stroke-width="1.6" marker-end="url(#srt-arrow-bad)" />
+  </svg>
+  <figcaption>
+    {es
+      ? 'Arquitectura de srt en Linux: el comando hijo corre en un netns vacío sin AF_UNIX ni AF_VSOCK. Dos puentes socat iniciados antes de seccomp reenvían localhost:3128 y :1080 hacia los proxies del host mediante sockets Unix montados.'
+      : 'Linux architecture of srt: the child runs inside an empty network namespace with AF_UNIX and AF_VSOCK blocked by seccomp. Two socat bridges opened before seccomp forward localhost:3128 and :1080 across bind-mounted Unix sockets to host filtering proxies.'}
+  </figcaption>
+</figure>

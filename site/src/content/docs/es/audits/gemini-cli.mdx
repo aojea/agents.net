@@ -1,0 +1,87 @@
+---
+title: Auditoría práctica de Google Gemini CLI
+description: "Auditoría con strace en Linux e inspección de los perfiles Seatbelt incluidos en Google Gemini CLI v0.74.1."
+---
+
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+## Tres hallazgos principales (`gemini-cli 0.74.1`)
+
+1. Apuntar Gemini CLI a una API local falsa sigue disparando una conexión TLS de fondo a `play.googleapis.com`. Al ejecutar `gemini --skip-trust -p "say ok"` con `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<puerto>`, el cliente mandó un `POST` de `31.291` bytes con `x-goog-api-key` a nuestro servidor local y además resolvió y conectó a `play.googleapis.com` (`172.217.115.4:443`) para telemetría.
+2. La protección contra directorios sin confianza previa funciona de serie. Antes de abrir un solo socket en una carpeta nueva, Gemini CLI se detuvo (`Gemini CLI is not running in a trusted directory`), evitando cargar `.gemini/sandbox.bashrc` o perfiles `.sb` del proyecto hasta que el usuario confía en el directorio o pasa `--skip-trust`.
+3. Los perfiles Seatbelt de macOS incluidos permiten tráfico entrante en `localhost:9229` (o `*:*` en `permissive-open`), y `permissive-proxied` sigue autorizando `bind` en cualquier interfaz local (`*:*`). En Linux, el aislamiento de red es opcional mediante contenedores (`docker`/`podman`/`runsc` con `GEMINI_SANDBOX_PROXY_COMMAND` en el puerto `8877`) o sandboxing por herramienta con `bwrap` (`security.toolSandboxing`).
+
+## Grabación de terminal
+
+<TerminalCast src="/casts/audit-gemini.cast" title="Auditoría real: Google Gemini CLI v0.74.1" posterSec={6.5} lang="es" />
+
+## Prueba 1. Ejecución no interactiva `-p "say ok"` bajo `strace`
+
+En un directorio temporal sin confianza previa, `node gemini.js -p "say ok"` terminó de inmediato con cero llamadas de red:
+
+```text
+Gemini CLI is not running in a trusted directory. To proceed, either use `--skip-trust`,
+set the `GEMINI_CLI_TRUST_WORKSPACE=true` environment variable, or trust this directory in interactive mode.
+```
+
+Al pasar `--skip-trust` con `GEMINI_API_KEY=dummy-audit-api-key` y `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:35191`, obtuvimos:
+
+```text
+# Registro del servidor falso de Gemini
+{"authorization": "<missing>", "body_len": 31291, "method": "POST",
+ "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+ "user_agent": "GeminiCLI-tui/0.74.1/gemini-2.5-flash (linux; x64; terminal)",
+ "x_goog_api_key": "dummy-audit-api-key"}
+
+# DNS y conexiones TCP remotas en strace
+recvfrom(23, "...play.googleapis.com...", ..., 127.0.0.1:53)
+connect(23, 172.217.115.4:443)  # play.googleapis.com
+connect(24, 127.0.0.1:35191)    # API local de pruebas
+```
+
+Ojo a la diferencia en la cabecera de autenticación frente a APIs estilo OpenAI: Gemini CLI envía la clave en `x-goog-api-key`, así que cualquier proxy de frontera que solo limpie `Authorization` dejará pasar `x-goog-api-key` intacta salvo que la configures aparte.
+
+## Prueba 2. Reglas de red en los seis perfiles Seatbelt de macOS incluidos
+
+Extrajimos todas las directivas `network-*` directamente de los seis ficheros `.sb` empaquetados en `gemini-cli-bundle.zip` (`v0.74.1`):
+
+| Perfil | `network-outbound` | `network-inbound` | `network-bind` |
+| --- | --- | --- | --- |
+| `sandbox-macos-permissive-open.sb` | `(allow network-outbound)` (todo) | `(local ip "*:*")` | `(local ip "*:*")` |
+| `sandbox-macos-permissive-proxied.sb` | Solo `(remote tcp "localhost:8877")` | `(local ip "localhost:9229")` | `(local ip "*:*")` |
+| `sandbox-macos-restrictive-open.sb` | `(allow network-outbound)` (todo) | `(local ip "localhost:9229")` | Denegado |
+| `sandbox-macos-restrictive-proxied.sb` | Solo `(remote tcp "localhost:8877")` | `(local ip "localhost:9229")` | Denegado |
+| `sandbox-macos-strict-open.sb` | `(allow network-outbound)` (todo) | `(local ip "localhost:9229")` | Denegado |
+| `sandbox-macos-strict-proxied.sb` | Solo `(remote tcp "localhost:8877")` | `(local ip "localhost:9229")` | Denegado |
+
+Dos detalles saltan a la vista al inspeccionar los ficheros de perfil originales:
+
+- En los tres perfiles `*-proxied`, la salida queda fijada limpiamente a TCP `localhost:8877` (donde escucha `GEMINI_SANDBOX_PROXY_COMMAND`).
+- `permissive-open` permite tráfico entrante en `*:*` (un superconjunto de `:9229`), mientras los otros cinco perfiles abren expresamente entrada en `localhost:9229` para el depurador V8 de Node.js (`;; allow inbound network traffic on debugger port`). Denegar `network-bind` en `restrictive-*` y `strict-*` limita ese puerto `:9229` a sockets heredados o preabiertos, pero `permissive-proxied` sigue dejando escuchar en cualquier puerto local (`*:*`). Bajo Seatbelt en macOS, las variables de entorno del host también siguen visibles si no se limpian antes.
+
+## Modos con contenedor, `runsc` y `bwrap` en Linux
+
+La revisión de `google-gemini/gemini-cli` (`v0.74.1`, HEAD `4b0312cc`, `packages/cli/src/utils/sandbox.ts` y `packages/core/src/sandbox/linux/bwrapArgsBuilder.ts`) muestra cómo funciona el aislamiento en Linux cuando lo activas.
+
+### Modo contenedor (`-s` o `GEMINI_SANDBOX=docker|podman|runsc|lxc`)
+
+Sin `GEMINI_SANDBOX_PROXY_COMMAND` ni `"networkAccess": false`, Gemini CLI inyecta `--add-host host.docker.internal:host-gateway`, dejando expuestos los servicios del host al contenedor. Configurar `GEMINI_SANDBOX_PROXY_COMMAND` cambia a una red puente interna aislada, elimina `host-gateway`, levanta un contenedor proxy en el puerto `8877` y reescribe `HTTP_PROXY`/`HTTPS_PROXY` hacia ese contenedor auxiliar.
+
+### Sin `npm` ni `npx` globales en la imagen por defecto
+
+La imagen base incluye Node 22 sin `npm` ni `npx` globales, lo cual evita descargas dinámicas de paquetes en tiempo de ejecución (muy sano para controlar la salida), pero rompe servidores MCP lanzados con `npx` salvo que compiles tu propio `.gemini/sandbox.Dockerfile`.
+
+### Aislamiento por herramienta (`security.toolSandboxing`)
+
+En Linux, Gemini CLI incorpora un envoltorio basado en `bwrap` (`bwrapArgsBuilder.ts`) con avisos interactivos para ampliar permisos, aunque a diferencia de Codex CLI no viene activado por defecto tras instalarlo.
+
+## Manifiesto y reproducción
+
+- Repositorio: `google-gemini/gemini-cli`, versión `v0.74.1` (HEAD `4b0312ccb8e66991d2d927894b1baf2eaf4c3268`)
+- SHA256 de `gemini-cli-bundle.zip`: `7d3c358a993cb526c96e18d50cbea5428f192f927dd349d5af9fde592ff3771b`
+- Versión de Node durante la prueba: `v24.22.3`
+- Script reproducible: [`probes/gemini-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/gemini-cli/run_audit.sh)
+
+```bash
+GEMINI_JS=/ruta/a/gemini.js bash probes/gemini-cli/run_audit.sh
+```

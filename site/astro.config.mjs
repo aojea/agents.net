@@ -7,9 +7,9 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'agents.net',
-      tagline: 'Technical reference for AI agent networking, isolation, and identity',
+      tagline: 'How AI agents use the network, tested on real Linux kernels',
       description:
-        'A hands-on technical guide to the AI agent networking stack, from kernel sockets and DNS to ACP, MCP, A2A, provider-side tools, OAuth, OIDC, and capability credentials.',
+        'A hands-on technical reference on AI agent networking, isolation, and identity, backed by live strace captures, runnable labs, and empirical platform audits.',
       defaultLocale: 'root',
       locales: {
         root: {
@@ -46,19 +46,19 @@ export default defineConfig({
           translations: { es: 'Empieza aquí' },
           items: [
             {
-              label: 'About This Guide',
-              translations: { es: 'Sobre esta guía' },
+              label: 'Guide Overview',
+              translations: { es: 'Guía general' },
               slug: 'index',
             },
           ],
         },
         {
-          label: 'The Agent Networking Stack',
-          translations: { es: 'La pila de red de agentes' },
+          label: 'How Agent Networking Works',
+          translations: { es: 'La pila de red' },
           items: [
             {
-              label: 'Full Stack and Six Flows',
-              translations: { es: 'Pila completa y seis flujos' },
+              label: 'Six Traffic Flows',
+              translations: { es: 'Seis flujos de tráfico' },
               slug: 'stack/overview',
             },
             {
@@ -72,45 +72,86 @@ export default defineConfig({
               slug: 'stack/dns-tls-and-proxies',
             },
             {
-              label: 'Agent Protocols and Origins',
-              translations: { es: 'Protocolos y orígenes de tráfico' },
+              label: 'ACP, MCP, A2A, and Cloud Calls',
+              translations: { es: 'ACP, MCP, A2A y llamadas en la nube' },
               slug: 'stack/agent-protocols',
             },
             {
-              label: 'Identity, Tokens, and OIDC',
-              translations: { es: 'Identidad, tokens y OIDC' },
+              label: 'Identity and Credentials',
+              translations: { es: 'Identidad y credenciales' },
               slug: 'stack/identity-and-credentials',
-            },
-            {
-              label: 'Network Audit Methodology',
-              translations: { es: 'Metodología de auditoría de red' },
-              slug: 'stack/audit-methodology',
             },
           ],
         },
         {
-          label: 'Platform Audits',
-          translations: { es: 'Auditorías de plataformas' },
+          label: 'Hands-On Labs',
+          translations: { es: 'Laboratorios prácticos' },
           items: [
             {
-              label: 'Audit Roadmap',
-              translations: { es: 'Hoja de ruta de auditorías' },
-              slug: 'audits/roadmap',
+              label: 'Lab 1: Empty Namespaces and Bridges',
+              translations: { es: 'Lab 1: Namespaces vacíos y puentes' },
+              slug: 'labs/01-namespaces-and-sockets',
+            },
+            {
+              label: 'Lab 2: Proxy Bypasses and DNS Leaks',
+              translations: { es: 'Lab 2: Evasión de proxies y fugas DNS' },
+              slug: 'labs/02-proxies-dns-and-leaks',
+            },
+            {
+              label: 'Lab 3: Secret-Injecting Boundaries',
+              translations: { es: 'Lab 3: Fronteras de credenciales' },
+              slug: 'labs/03-credential-boundaries',
+            },
+          ],
+        },
+        {
+          label: 'Live Platform Audits',
+          translations: { es: 'Auditorías reales' },
+          items: [
+            {
+              label: 'Cross-Platform Comparison',
+              translations: { es: 'Comparativa de plataformas' },
+              slug: 'audits/comparison',
             },
             {
               label: 'OpenAI Codex CLI',
               translations: { es: 'OpenAI Codex CLI' },
               slug: 'audits/codex',
             },
+            {
+              label: 'Claude Code and srt',
+              translations: { es: 'Claude Code y srt' },
+              slug: 'audits/claude-srt',
+            },
+            {
+              label: 'OpenCode',
+              translations: { es: 'OpenCode' },
+              slug: 'audits/opencode',
+            },
+            {
+              label: 'Google Gemini CLI',
+              translations: { es: 'Google Gemini CLI' },
+              slug: 'audits/gemini-cli',
+            },
+            {
+              label: 'OpenClaw and OpenShell',
+              translations: { es: 'OpenClaw y OpenShell' },
+              slug: 'audits/openclaw-openshell',
+            },
+            {
+              label: 'How to Audit Any Agent',
+              translations: { es: 'Cómo auditar cualquier agente' },
+              slug: 'audits/methodology',
+            },
           ],
         },
         {
-          label: 'Reference Architectures',
-          translations: { es: 'Arquitecturas de referencia' },
+          label: 'Fixing the Stack',
+          translations: { es: 'Cómo resolverlo' },
           items: [
             {
-              label: 'Server and Cross-Network Models',
-              translations: { es: 'Modelos de servidor y entre redes' },
+              label: 'Server Isolation and Agent Mesh',
+              translations: { es: 'Aislamiento en servidor y Agent Mesh' },
               slug: 'architecture/overview',
             },
           ],

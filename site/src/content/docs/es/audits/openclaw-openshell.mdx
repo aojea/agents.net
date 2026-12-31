@@ -1,0 +1,110 @@
+---
+title: Auditoría de OpenClaw y OpenShell
+description: "Por qué las empresas envuelven agentes con controles en JS como OpenClaw dentro de pasarelas de sistema operativo como OpenShell, con pruebas reales sobre OpenShell v0.1.15."
+---
+
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+## Tres hallazgos principales (`OpenShell 0.1.15` y `OpenClaw v2026.12.25`)
+
+1. Los filtros de proxy en espacio de aplicación se rompen en cuanto cualquier pieza esquiva el cliente HTTP de JavaScript. OpenClaw (`v2026.12.25`) integra un proxy `undici` gestionado y una defensa SSRF (`src/infra/net/ssrf.ts`), pero los sockets `net`/`tls`/`http2`, los canales IRC, los módulos nativos y los binarios hijos lo esquivan; sus CVEs de 2026 (`CVE-2026-25253`, `CVE-2026-26324`, `CVE-2026-100567`) explican por qué las empresas envuelven OpenClaw dentro de pasarelas de SO como OpenShell o NemoClaw.
+2. `openshell v0.1.15` valida políticas sin abrir un solo socket y exige mTLS antes de conectar con cualquier pasarela. Al trazar `openshell policy lint` con `strace` registramos cero conexiones `AF_INET`, y `openshell --gateway-endpoint https://127.0.0.1:19443 status` abortó de forma segura sin abrir TCP al faltar `mtls/ca.crt`.
+3. Las pruebas negativas reales destaparon un fallo de validación en `openshell policy lint`. Rechazó correctamente un campo obsoleto `tls: terminate` con un aviso claro (*"omit the field to keep automatic TLS termination"*), pero dio por bueno `host: "https://api.github.com/extra"` (`Policy is valid (offline)`) en vez de rechazar una URL completa dentro de un nombre de host.
+
+*Nota de transparencia: ejecutamos OpenShell (`v0.1.15`) en pruebas reales en Linux. OpenClaw independiente (`v2026.12.25`) y NemoClaw (`v0.1.3`) se auditaron únicamente sobre código fuente en commits fijados porque las políticas de seguridad de equipos prohíben instalar o ejecutar OpenClaw en local.*
+
+## Grabación de terminal
+
+<TerminalCast src="/casts/audit-openshell.cast" title="Auditoría real: OpenShell v0.1.15 (lint sin red y mTLS estricto)" posterSec={9.2} lang="es" />
+
+## Prueba 1. `openshell policy lint` bajo `strace`
+
+Probamos una política de mínimo privilegio que limita una regla REST L7 (`GET /repos/**` en `api.github.com:443`) a un único binario (`/usr/bin/curl`), con Landlock activo:
+
+```yaml
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/usr, /lib]
+  read_write: [/sandbox, /tmp]
+landlock:
+  compatibility: best_effort
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+network_policies:
+  github_api:
+    name: github-readonly
+    endpoints:
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /repos/**
+    binaries:
+      - path: /usr/bin/curl
+```
+
+Al lanzar `strace -f -e trace=network openshell policy lint strict-policy.yaml`:
+
+```text
+Policy is valid (offline): strict-policy.yaml
+Gateway checks for providers, external middleware, images and drivers are not run.
+--- network connects during policy lint ---
+<zero AF_INET connects>
+```
+
+Después lanzamos dos pruebas negativas:
+
+```text
+# 1. Campo explícito tls: terminate
+Error: network policy 'broken_tls': endpoint 0: unknown tls value 'terminate';
+  omit the field to keep automatic TLS termination
+
+# 2. URL completa dentro del campo host (host: "https://api.github.com/extra")
+Policy is valid (offline): url-in-host.yaml
+```
+
+El segundo resultado deja claro por qué conviene validar las políticas contra una pasarela real o con `openshell-prover`: la validación sin conexión todavía no rechaza nombres de host mal formados que incluyan esquema y ruta.
+
+## Prueba 2. Exigencia de mTLS en `openshell status`
+
+Apuntar `openshell status` a un endpoint en `loopback` con un directorio de configuración vacío abortó con error antes de tocar la red:
+
+```text
+$ openshell --gateway-endpoint https://127.0.0.1:19443 status
+Error: failed to read TLS CA from .../config/openshell/gateways/https___127.0.0.1_19443/mtls/ca.crt
+  No such file or directory (os error 2)
+--- unique AF_INET/AF_INET6 connects ---
+(ninguna)
+```
+
+A diferencia de clientes que prueban HTTP en claro o mandan telemetría al arrancar, `openshell` se detiene con cero paquetes en la red hasta que existe una CA de confianza configurada.
+
+## OpenClaw independiente frente a OpenShell (análisis de código fuente)
+
+Comparar el código fijado de `openclaw/openclaw` (`v2026.12.25`, HEAD `084f4d42`) con `ai-openshell/openshell` (`v0.1.15`, HEAD `bac34009`, donado a la CNCF desde `NVIDIA/OpenShell`) muestra cómo cambia el modelo de amenazas al pasar la defensa al sistema operativo:
+
+| Superficie de control | OpenClaw independiente (`v2026.12.25`) | Envoltorio OpenShell (`v0.1.15`) |
+| --- | --- | --- |
+| Aislamiento de sockets | Proxy gestionado en `undici` (`managed-proxy-undici.ts`); los sockets `net`/`tls`/`http2`, IRC, módulos nativos y binarios hijos lo esquivan | `netns` aislado en Linux, Landlock, `seccomp_notify` y `socket_confinement.rs` (`crates/openshell-sandbox/src/linux/`) |
+| Aplicación de políticas | Filtro SSRF en JavaScript (`src/infra/net/ssrf.ts`), afectado por evasión IPv4-en-IPv6 (`CVE-2026-26324`) y huecos de fijación DNS (`CVE-2026-100567`) | Proxy HTTP CONNECT y L7 en el supervisor que cruza dominio destino y ruta del binario (`proxy.rs`, `l7/`) con analizadores REST, GraphQL, JSON-RPC, MCP y WS |
+| Frontera de credenciales | Entorno y estado en el propio proceso; la conexión automática por WebSocket a `gatewayUrl` filtró tokens (`CVE-2026-25253`) | `openshell provider` inyecta credenciales en la pasarela L7; `v0.1.15` rechaza credenciales sobre `http://` o `protocol: tcp` sin inspección por defecto |
+| Identidad y motor de reglas | Pasarela local (`127.0.0.1:18789`) y `NO_PROXY` (el formato `::1` sin corchetes filtra cabeceras locales en algunos clientes) | Identidad SPIFFE (`openshell-spiffe`), OPA/Rego (por defecto) o Cedar experimental, y sandboxes hijos con `--parent` que heredan un subconjunto de proveedores |
+
+Un apunte sobre `NVIDIA/NemoClaw` (`v0.1.3`, HEAD `c03c439c`, que empaqueta OpenClaw dentro de OpenShell `0.1.12`): su propia documentación (`docs/resources/limits.md`) advierte que los paquetes de CA privados solo funcionan en pasarelas Docker (aún no en Podman ni Kubernetes) y que `proxy_auth_file` y `proxy_ca_bundle` todavía no se montan en pasarelas gestionadas.
+
+## Manifiesto y reproducción
+
+- Probado en ejecución real: `ai-openshell/openshell` versión `v0.1.15` (HEAD `bac34009050c8e7b34d82ac2bc677b83c247ce0a`)
+- SHA256 de `openshell-x86_64-unknown-linux-musl.tar.gz`: `b1b12974b9f3b63b369208f692777179cb1332fdff98ee7abec6efd7`
+- SHA256 del binario `openshell`: `39e83849df1b47eaa3358638ca5217fb32609c93598361672f394a571f50a292`
+- Solo código fuente: `openclaw/openclaw` `v2026.12.25` (`084f4d4269a76d93f76921d03d2c8aa96ba4bbbd`) y `NVIDIA/NemoClaw` `v0.1.3` (`c03c439c4f5786dcf9d70495cd37f0e552c6425e`)
+- Script reproducible: [`probes/openshell/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/openshell/run_audit.sh)
+
+```bash
+OPENSHELL_BIN=/ruta/a/openshell bash probes/openshell/run_audit.sh
+```

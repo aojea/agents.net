@@ -1,0 +1,96 @@
+---
+title: OpenCode Live Audit
+description: "Live strace, ss, CORS, auth, and ACP audit of OpenCode v2.7.0 on Linux."
+---
+
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+## Three sharpest findings (`opencode v2.7.0`)
+
+1. `opencode run --standalone` dials `models.opencode.ai` and scans three local loopback ports even when pointed at a mock server with `autoupdate: false`. Sending `"say ok"` to a local `127.0.0.1` OpenAI-compatible mock sent two requests (`21,750` bytes for the turn plus `2,114` bytes for title generation), resolved and opened TLS to `models.opencode.ai` (`104.18.10.66:443`), and probed `127.0.0.1:11434` (Ollama), `:1234` (LM Studio), and `:8000` (vLLM).
+2. `opencode serve` now auto-generates a 43-character password by default, closing the earlier unauthenticated API hole (`CVE-2026-22812`), while still reflecting any `localhost:*` CORS origin. `v2.7.0` binds `127.0.0.1`, prints a random password when `OPENCODE_PASSWORD` is unset, and returns `401 Unauthorized` on `/api/v2/*`, yet sending `Origin: http://localhost:3000` still receives `access-control-allow-origin: http://localhost:3000`.
+3. OpenCode runs child tools in the host network namespace with no built-in OS sandbox. It relies on permission prompts and Code Mode `fetch` rules rather than Linux `netns` or `seccomp`. If you need hard kernel isolation, wrap `opencode` inside `srt`, a container, or OpenShell.
+
+## Terminal replay
+
+<TerminalCast src="/casts/audit-opencode.cast" title="Live Audit: OpenCode v2.7.0" posterSec={6.8} />
+
+## Experiment 1. `opencode serve` bind address, auth, and CORS
+
+Starting `opencode serve --port 40961 --print-logs` with no password environment variable set printed:
+
+```text
+server listening on http://127.0.0.1:40961
+server password dhK8e0Fj09IcmbFaVwY72cJcXNDBh1RNoTMbRkRpTVo
+```
+
+Checking the socket and probing `/api/v2/health` on that same port confirmed:
+
+```text
+# ss -tlnp
+LISTEN 0 512 127.0.0.1:40961 0.0.0.0:* users:(("opencode",pid=...,fd=9))
+
+# GET /api/v2/health (no credentials)
+HTTP/1.1 401 Unauthorized
+www-authenticate: Basic realm="Secure Area"
+{"_tag":"UnauthorizedError","message":"Authentication required"}
+
+# CORS: Origin https://evil.example
+HTTP/1.1 401 Unauthorized
+vary: Origin, Accept-Encoding
+(no access-control-allow-origin header)
+
+# CORS: Origin http://localhost:3000
+HTTP/1.1 401 Unauthorized
+access-control-allow-origin: http://localhost:3000
+```
+
+External origins (`https://evil.example`) are rejected, while any local web app running on `http://localhost:<port>` is allowed by CORS (though it still needs the Basic Auth password or session cookie). Static web UI paths (like `/doc`) still return `200 OK` HTML with a strict CSP header (`default-src 'self'`), while `/api/*` enforces authentication.
+
+Also watch out for two documented operational traps in `anomalyco/opencode` source (`packages/cli/src/env.ts`, `packages/server/src/auth.ts`):
+
+- Exporting `HTTP_PROXY` in your shell affects foreground `opencode serve` and `--standalone`, not the background daemon managed by `opencode service` (which needs `opencode service set env`).
+- Per-provider mTLS settings (`providers.<name>.settings.tls`) apply only to the provider HTTP client, not to Code Mode `fetch()`, remote MCP servers, or plugin downloads.
+
+## Experiment 2. `opencode run --standalone` under `strace`
+
+We pointed a custom `localaudit` provider at `http://127.0.0.1:43953/v1`, set `"autoupdate": false`, and traced `opencode run --standalone --model localaudit/audit-model "say ok"`:
+
+```text
+# Mock server log
+{"authorization": "Bearer dummy-audit-key", "body_len": 21750, "method": "POST", "path": "/v1/chat/completions", "user_agent": "opencode/latest/2.7.0/cli"}
+{"authorization": "Bearer dummy-audit-key", "body_len": 2114,  "method": "POST", "path": "/v1/chat/completions", "user_agent": "opencode/latest/2.7.0/cli"}
+
+# DNS + remote connects caught by strace
+recvfrom(14, "...models.opencode.ai...", ..., 127.0.0.1:53)
+connect(14, 104.18.10.66:443)           # models.opencode.ai (IPv4)
+connect(14, [2606:4700::6812:a42]:443)  # models.opencode.ai (IPv6)
+
+# Automatic local port discovery on loopback
+connect(20, 127.0.0.1:11434)            # Ollama
+connect(20, 127.0.0.1:1234)             # LM Studio
+connect(20, 127.0.0.1:8000)             # vLLM / local server
+```
+
+Two details stand out. First, disabling `autoupdate` does not stop OpenCode from fetching the remote model catalog at `models.opencode.ai`. Second, auto-probing `127.0.0.1:11434`, `:1234`, and `:8000` means any unrelated local service bound to those ports on a shared workstation will see incoming TCP connection attempts on every standalone run.
+
+## Experiment 3. Live `opencode acp` JSON-RPC handshake
+
+Sending an ACP `initialize` request over `stdio` returned OpenCode's real protocol capability advertisement:
+
+```json
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.7.0"}}}
+```
+
+Notice `mcpCapabilities: {"http": true, "sse": false}`: OpenCode advertises Streamable HTTP MCP over ACP and drops legacy SSE transport.
+
+## Manifest and reproduction
+
+- Upstream repo: `anomalyco/opencode`, release `v2.7.0` (branch `dev`, HEAD `6bdb63ed9300b1b6d44b51246a94d91df909e608`)
+- `opencode-linux-x64.tar.gz` SHA256: `da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60`
+- `opencode` binary SHA256: `bf3ddd8cf109662af4653847461b6e557dc3cf5b1595af72bfea8dbc837f9f6a`
+- Reproducible script: [`probes/opencode/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/opencode/run_audit.sh)
+
+```bash
+OPENCODE_BIN=/path/to/opencode bash probes/opencode/run_audit.sh
+```

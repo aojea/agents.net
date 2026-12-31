@@ -1,57 +1,84 @@
 ---
 title: Agent Networking the Hard Way
-description: A hands-on technical guide to how AI agents use the network, from sockets and DNS to ACP, MCP, A2A, provider-side tools, OAuth, and OIDC.
+description: "How AI agents touch Linux sockets, DNS, proxies, and credentials, verified with live strace captures, runnable labs, and platform audits."
 template: splash
 hero:
   title: How AI Agents Use the Network
-  tagline: A hands-on technical guide to agent networking, isolation, and identity. Run the commands, inspect the packets, and verify every claim yourself.
+  tagline: Real strace captures, runnable Linux labs, and empirical audits of five agent platforms.
   actions:
-    - text: Start With the Stack
+    - text: Start with the Six Flows
       link: /agents.net/stack/overview/
       icon: right-arrow
-    - text: Audit Methodology
-      link: /agents.net/stack/audit-methodology/
-      variant: minimal
+      variant: primary
+    - text: Read the Platform Scorecard
+      link: /agents.net/audits/comparison/
+      variant: secondary
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+Point an AI coding agent at a local mock server on `127.0.0.1`, disable session persistence, and send two words: `"say ok"`.
 
-## Why this guide exists
+Watch the process tree with `strace -f -e trace=network`. Across three widely used coding CLIs we tested on Linux in December 2026, here is what left the host before the model ran a single shell tool:
 
-When people talk about an AI agent on a laptop or a server, they often picture a single program making HTTPS calls to a model API. Once you attach `strace` or `tcpdump` to a real session, a different picture shows up. The agent spawns shell commands, headless browsers, and local MCP servers. It may listen on loopback ports, talk to remote tools, read tokens from disk or environment variables, and ask a model provider's servers to fetch public URLs on its behalf.
+```text
+codex exec --ephemeral (v0.180.0)
+  -> POST 127.0.0.1:41955/v1/responses  (50,265 bytes)
+  -> TLS  172.64.155.209:443            (ab.chatgpt.com)
+  -> TLS  140.82.121.4:443              (github.com)
 
-Security teams and platform engineers keep running into the same basic question: when I run an agent, what connects to what, with which credentials, and how can I verify it?
+opencode run --standalone (v2.7.0, autoupdate: false)
+  -> POST 127.0.0.1:43953/v1/chat/completions (21,750 bytes + 2,114-byte title call)
+  -> TLS  104.18.10.66:443              (models.opencode.ai)
+  -> TCP  127.0.0.1:11434, :1234, :8000 (loopback scan for Ollama, LM Studio, vLLM)
 
-This guide walks through the networking stack from the bottom up, in the spirit of Kelsey Hightower's *Kubernetes The Hard Way*. Rather than asking you to take architectural claims on faith, each chapter includes small commands you can run on a Linux host (and in several cases on macOS) to observe sockets, proxy leaks, DNS behavior, and credential boundaries directly.
+gemini --skip-trust -p "say ok" (v0.74.1)
+  -> POST 127.0.0.1:35191/v1beta/models/gemini-2.5-flash:streamGenerateContent (31,291 bytes)
+  -> TLS  172.217.115.4:443             (play.googleapis.com)
+```
 
-## Three tracks
+One prompt never equals one HTTPS request. An agent opens sockets across six distinct paths, spawns child tools that inherit secrets and loopback access, and can ask remote model providers to fetch URLs from cloud IPs you never see in local logs.
 
-<CardGrid>
-  <Card title="1. Stack guide and platform audits" icon="document">
-    Walk through the common layers of agent networking with hands-on checks, then inspect real packet and syscall captures from agents people run today (OpenCode, Claude Code, Codex CLI, Gemini CLI, OpenClaw).
-  </Card>
-  <Card title="2. Server and Kubernetes isolation" icon="setting">
-    Look at where standard CNI Pod networking and sidecars fall short for dense, untrusted workloads, and how network-isolated pods (KEP-6313), userspace netstacks, and mTLS CONNECT boundaries (aojea/agents.net) work.
-  </Card>
-  <Card title="3. Laptops and cross-network identity" icon="approve-check">
-    Examine how local gateways, OIDC enrollment, and attenuated capability tokens (such as Biscuit in Agent Mesh) handle agents moving between laptops, containers, and clusters behind NAT.
-  </Card>
-  <Card title="Verify every claim" icon="open-book">
-    No closed dogma and no unverified diagrams. Each chapter gives you runnable commands, and each platform audit pins the binary version, SHA256 digest, and capture harness so you can repeat the test yourself.
-  </Card>
-</CardGrid>
+## Pick your starting point
 
-## Chapters in Part 1
+- CISO or security lead (5 min): read the [Platform Scorecard and laptop policy](/agents.net/audits/comparison/), then the [server and mesh roadmap](/agents.net/architecture/overview/).
+- Platform engineer (15 min): read [Six traffic flows](/agents.net/stack/overview/) and run [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) to verify kernel isolation on your own Linux host.
+- AppSec or network auditor (10 min): grab the probe scripts in [How to audit any agent](/agents.net/audits/methodology/) and check the individual platform reports in Part 3.
 
-| Section | Page | What you will test |
-| :--- | :--- | :--- |
-| Overview | [Full Stack and Six Flows](/agents.net/stack/overview/) | Trace parent and child sockets with `strace -f` |
-| Layer 1 | [Sockets and OS Isolation](/agents.net/stack/sockets-and-isolation/) | Cut off raw egress with `unshare -Urn` and bridge a proxy over `AF_UNIX` + `socat` |
-| Layers 2 and 3 | [DNS, TLS, and Proxies](/agents.net/stack/dns-tls-and-proxies/) | Bypass `HTTP_PROXY` with raw sockets and DNS, and trigger CA-store mismatches |
-| Layer 4 | [Agent Protocols and Origins](/agents.net/stack/agent-protocols/) | Probe local daemon CORS/Origin hygiene and compare local vs. provider-side fetch IPs |
-| Layer 5 | [Identity, Tokens, and OIDC](/agents.net/stack/identity-and-credentials/) | Read parent env secrets from a child shell, then replace them with a 25-line injecting proxy |
-| Verification | [Network Audit Methodology](/agents.net/stack/audit-methodology/) | Pinned black-box test rig and six-check CISO scorecard |
+## Table of contents
 
----
+### Part 1. How agent networking works
 
-> Transparency note: this site lives in [`aojea/agents.net`](https://github.com/aojea/agents.net). Part 1 focuses on observable network behavior and open, repeatable commands so you can reproduce every result on your own machine and draw your own conclusions.
+| Chapter | Question it answers |
+| --- | --- |
+| [Six traffic flows](/agents.net/stack/overview/) | Why one prompt triggers model APIs, local tools, MCP servers, callbacks, and telemetry |
+| [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/) | How namespaces, seccomp, Landlock, Seatbelt, and microVMs stop direct sockets |
+| [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/) | Why `HTTP_PROXY` fails silently, how UDP 53 leaks data, and where SSRF slips past |
+| [ACP, MCP, A2A, and cloud calls](/agents.net/stack/agent-protocols/) | Who opens each connection when IDEs, MCP tools, and provider-side fetchers interact |
+| [Identity and credentials](/agents.net/stack/identity-and-credentials/) | Why child shells read your API keys and how boundary proxies and capability tokens stop it |
+
+### Part 2. Hands-on labs
+
+| Lab | What you build and prove | Requirements |
+| --- | --- | --- |
+| [Lab 1. Empty namespaces and bridges](/agents.net/labs/01-namespaces-and-sockets/) | Cut all direct IP traffic with `unshare -Urn` and bridge one service over `AF_UNIX` | Linux, `unshare`, `socat`, `strace` (~3 min) |
+| [Lab 2. Proxy bypasses and DNS leaks](/agents.net/labs/02-proxies-dns-and-leaks/) | Trigger the uppercase `HTTP_PROXY` quirk in `curl`, bypass a proxy in one flag, and close UDP 53 | Linux, `curl`, `python3` (~4 min) |
+| [Lab 3. Secret-injecting boundaries](/agents.net/labs/03-credential-boundaries/) | Read a parent secret from `/proc/ppid/environ`, then move the key into an external proxy | Linux, `curl`, `python3` (~4 min) |
+
+### Part 3. Live platform audits
+
+| Audit | Version tested | Sharpest live finding |
+| --- | --- | --- |
+| [Cross-platform comparison](/agents.net/audits/comparison/) | 5 platforms (Dec 2026) | Side-by-side matrix and developer laptop allow/block policy |
+| [OpenAI Codex CLI](/agents.net/audits/codex/) | `rust-v0.180.0` | `network_access=true` restores host `netns` and loopback; `--ephemeral` still dials `ab.chatgpt.com` and `github.com` |
+| [Claude Code and srt](/agents.net/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | Empty `netns` + `AF_UNIX`/`AF_VSOCK` seccomp drop, yet child inherits env secrets and `0.0.83` lacked post-DNS SSRF pinning |
+| [OpenCode](/agents.net/audits/opencode/) | `v2.7.0` | `serve` now auto-generates a 43-char password, while `run` dials `models.opencode.ai` and probes local ports `11434`, `1234`, `8000` |
+| [Google Gemini CLI](/agents.net/audits/gemini-cli/) | `v0.74.1` | Mock-pointed `-p` still dials `play.googleapis.com`; macOS Seatbelt proxied profiles pin egress to `:8877` while leaving `:9229` inbound open |
+| [OpenClaw and OpenShell](/agents.net/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Why enterprises wrap app-level agents in OS gateways; `openshell policy lint` runs strictly offline yet accepts a full URL in `host:` |
+| [How to audit any agent](/agents.net/audits/methodology/) | Reusable harness | Reusable `strace`, `ss`, mock-API, and `/proc` checks used in every audit above |
+
+### Part 4. Fixing the stack
+
+| Chapter | Focus |
+| --- | --- |
+| [Server isolation and Agent Mesh](/agents.net/architecture/overview/) | Separating kernel egress isolation (`aojea/agents.net` and KEP-6313) from cross-network identity and offline Biscuit delegation (`google/agentmesh`) |
+
+All source text, SVG diagrams, terminal recordings, and probe scripts live in [github.com/aojea/agents.net](https://github.com/aojea/agents.net/tree/site).

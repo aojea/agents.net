@@ -1,0 +1,74 @@
+---
+title: Cómo auditar cualquier agente en Linux
+description: "Las comprobaciones reproducibles con strace, ss, API falsa y /proc utilizadas en las cinco auditorías de esta guía."
+---
+
+Todas las auditorías de esta guía aplican la misma batería de comprobaciones sobre un binario de versión fijada o un commit concreto en Linux. No necesitas `root`, una cuenta en la nube ni gastar saldo en APIs de pago para repetir ninguna prueba.
+
+Todos los scripts viven en la carpeta [`probes/`](https://github.com/aojea/agents.net/tree/site/probes) del repositorio.
+
+## 1. Fija el binario y anota sus huellas
+
+Empieza siempre registrando la versión, el resumen SHA256, el kernel y el inodo del namespace de red del host para que cualquiera pueda replicar el resultado meses después:
+
+```bash
+uname -srm
+readlink /proc/self/ns/net
+sha256sum "$(command -v binario-agente)"
+```
+
+No ejecutes a ciegas un nombre suelto de `$PATH`; comprueba con `command -v <nombre>` que apuntas al artefacto que quieres auditar.
+
+## 2. Sondea el aislamiento de sockets y las fugas de entorno dentro del sandbox
+
+Lanza [`probes/codex/socket_probe.py`](https://github.com/aojea/agents.net/blob/site/probes/codex/socket_probe.py) dentro del sandbox del agente exportando un secreto señuelo (`AUDIT_DUMMY_SECRET=super-secret-token-value`) y con un servidor trampa escuchando en el `loopback` del host.
+
+La sonda recoge siete comprobaciones en una sola ejecución:
+
+- `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`, `Uid`)
+- `/proc/self/ns/net` comparado frente al inodo `netns` del host
+- TCP directo contra `1.1.1.1:443` y contra la trampa local `127.0.0.1:<puerto>`
+- UDP directo contra `1.1.1.1:53` (comprobación de ruta DNS)
+- Creación de sockets `AF_INET6`, `AF_VSOCK` (`40`) y `AF_UNIX`
+- Presencia de `AUDIT_DUMMY_SECRET` en el propio `environ` del hijo
+- Lectura de `/proc/<ppid>/environ` buscando el secreto señuelo
+
+## 3. Detecta el Flujo 6 oculto con una API falsa en local
+
+Redirige la URL base del agente a un servidor HTTP local en `127.0.0.1` (`probes/codex/mock_upstream.py`, `probes/opencode/mock_openai.py` o `probes/gemini-cli/mock_gemini.py`), desactiva la telemetría o las actualizaciones cuando exista una opción para ello, y envuelve la ejecución en `strace -f -s 160 -e trace=network` (`-s 160` evita que `strace` corte los nombres DNS a 32 bytes):
+
+```bash
+strace -f -s 160 -e trace=network -o /tmp/agent.strace \
+  <comando-agente> "say ok"
+```
+
+Después revisa tres cosas:
+
+1. Registro del servidor falso: método HTTP, ruta, cabecera de autenticación (`Authorization` frente a `x-goog-api-key`), `User-Agent` y tamaño del cuerpo POST para un prompt de dos palabras.
+2. Destinos `connect()` remotos únicos: cualquier IPv4 o IPv6 fuera de `127.0.0.1:<puerto_mock>`, incluidos los escaneos locales en `11434`, `1234` u `8000`.
+3. Consultas DNS por UDP 53: cruza `connect(...htons(53))` con los datos de `sendto`/`recvfrom` en la traza para asociar cada IP remota al dominio exacto que resolvió el agente.
+
+## 4. Revisa puertos locales, autenticación y CORS
+
+Si el cliente levanta un servidor HTTP, WebSocket o callback OAuth en local:
+
+```bash
+ss -tlnp | grep <pid-o-puerto>
+curl -sS -i http://127.0.0.1:<puerto>/api/health
+curl -sS -i -H "Origin: https://evil.example" http://127.0.0.1:<puerto>/api/health
+curl -sS -i -H "Origin: http://localhost:3000" http://127.0.0.1:<puerto>/api/health
+```
+
+Busca tres fallos habituales: escuchar en `0.0.0.0` en vez de `127.0.0.1`, servir rutas de API sin contraseña o token, y reflejar cabeceras `Origin` arbitrarias (incluyendo cualquier puerto en `localhost:*`).
+
+## 5. Verifica las reglas del proxy y el blindaje frente a SSRF
+
+Cuando el sandbox saca el tráfico mediante un proxy en el host (`HTTP_PROXY` / `SOCKS5`):
+
+- Prueba un dominio bloqueado a través de `$HTTP_PROXY` (debería responder `403`) y guarda la cabecera de error.
+- Fuerza peticiones hacia `127.0.0.1:<puerto_trampa>` y hacia el IMDS (`169.254.169.254`) pasando `-x "$HTTP_PROXY" --noproxy ""` para que `NO_PROXY` no tape lo que realmente deja pasar el proxy.
+- Intenta saltarte el proxy directamente con `curl --noproxy '*'` bajo `strace` para confirmar que el kernel responde `ENETUNREACH` o `EPERM`.
+
+## Criterio de transparencia
+
+Cada auditoría separa las salidas medidas en ejecución real (ejecutadas en nuestro equipo Linux con versiones y huellas fijadas) de la inspección de código fuente (commits y ficheros concretos en GitHub). Cuando una herramienta no se ejecuta en local (como OpenClaw sin envoltorio, bloqueado por políticas de seguridad en equipos gestionados), se indica desde el primer párrafo y se citan exclusivamente los ficheros fuente fijados.

@@ -1,0 +1,87 @@
+---
+title: Google Gemini CLI Live Audit
+description: "Live strace audit and bundled Seatbelt profile inspection of Google Gemini CLI v0.74.1."
+---
+
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+## Three sharpest findings (`gemini-cli 0.74.1`)
+
+1. Pointing Gemini CLI at a local mock API still sends a background TLS call to `play.googleapis.com`. Running `gemini --skip-trust -p "say ok"` with `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<port>` sent a `31,291`-byte `POST` to our local mock with `x-goog-api-key` and resolved and connected to `play.googleapis.com` (`172.217.115.4:443`) for telemetry.
+2. Untrusted-folder protection works out of the box. Before opening a single socket in a fresh directory, Gemini CLI refused to execute (`Gemini CLI is not running in a trusted directory`), blocking untrusted project `.gemini/sandbox.bashrc` and custom `.sb` profiles unless the user trusts the folder or explicitly passes `--skip-trust`.
+3. Bundled macOS Seatbelt profiles allow inbound traffic on `localhost:9229` (or `*:*` in `permissive-open`), and `permissive-proxied` still permits wildcard local binds (`*:*`). On Linux, network isolation is opt-in via container sandboxes (`docker`/`podman`/`runsc` with `GEMINI_SANDBOX_PROXY_COMMAND` on port `8877`) or per-tool `bwrap` sandboxing (`security.toolSandboxing`).
+
+## Terminal replay
+
+<TerminalCast src="/casts/audit-gemini.cast" title="Live Audit: Google Gemini CLI v0.74.1" posterSec={6.5} />
+
+## Experiment 1. Non-interactive `-p "say ok"` under `strace`
+
+In an untrusted scratch folder, `node gemini.js -p "say ok"` exited immediately with zero network syscalls:
+
+```text
+Gemini CLI is not running in a trusted directory. To proceed, either use `--skip-trust`,
+set the `GEMINI_CLI_TRUST_WORKSPACE=true` environment variable, or trust this directory in interactive mode.
+```
+
+Passing `--skip-trust` with `GEMINI_API_KEY=dummy-audit-api-key` and `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:35191` produced:
+
+```text
+# Mock Gemini API log
+{"authorization": "<missing>", "body_len": 31291, "method": "POST",
+ "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+ "user_agent": "GeminiCLI-tui/0.74.1/gemini-2.5-flash (linux; x64; terminal)",
+ "x_goog_api_key": "dummy-audit-api-key"}
+
+# DNS + remote TCP connects from strace
+recvfrom(23, "...play.googleapis.com...", ..., 127.0.0.1:53)
+connect(23, 172.217.115.4:443)  # play.googleapis.com
+connect(24, 127.0.0.1:35191)    # local mock API
+```
+
+Notice the auth header difference compared to OpenAI-style endpoints: Gemini CLI transmits API keys in `x-goog-api-key`, so any boundary proxy that strips only `Authorization` headers will pass `x-goog-api-key` through untouched unless configured explicitly.
+
+## Experiment 2. Network rules in all six bundled macOS Seatbelt profiles
+
+We extracted every `network-*` directive directly from the six `.sb` files shipped inside `gemini-cli-bundle.zip` (`v0.74.1`):
+
+| Profile | `network-outbound` | `network-inbound` | `network-bind` |
+| --- | --- | --- | --- |
+| `sandbox-macos-permissive-open.sb` | `(allow network-outbound)` (all) | `(local ip "*:*")` | `(local ip "*:*")` |
+| `sandbox-macos-permissive-proxied.sb` | `(remote tcp "localhost:8877")` only | `(local ip "localhost:9229")` | `(local ip "*:*")` |
+| `sandbox-macos-restrictive-open.sb` | `(allow network-outbound)` (all) | `(local ip "localhost:9229")` | Denied |
+| `sandbox-macos-restrictive-proxied.sb` | `(remote tcp "localhost:8877")` only | `(local ip "localhost:9229")` | Denied |
+| `sandbox-macos-strict-open.sb` | `(allow network-outbound)` (all) | `(local ip "localhost:9229")` | Denied |
+| `sandbox-macos-strict-proxied.sb` | `(remote tcp "localhost:8877")` only | `(local ip "localhost:9229")` | Denied |
+
+Two things stand out from the raw profiles:
+
+- In all three `*-proxied` profiles, outbound sockets are pinned to TCP `localhost:8877` (the `GEMINI_SANDBOX_PROXY_COMMAND` listener).
+- `permissive-open` allows inbound traffic on `*:*` (a superset of `:9229`), while the other five profiles explicitly allow inbound traffic on `localhost:9229` for the Node.js V8 inspector (`;; allow inbound network traffic on debugger port`). Denying `network-bind` in `restrictive-*` and `strict-*` limits `:9229` inbound traffic to pre-bound or inherited sockets, whereas `permissive-proxied` allows binding arbitrary local ports (`*:*`). Under local macOS Seatbelt, host environment variables also remain visible unless scrubbed.
+
+## Linux container, `runsc`, and per-tool `bwrap` modes
+
+Inspecting `google-gemini/gemini-cli` (`v0.74.1`, HEAD `4b0312cc`, `packages/cli/src/utils/sandbox.ts` and `packages/core/src/sandbox/linux/bwrapArgsBuilder.ts`) shows how Linux isolation works when enabled.
+
+### Container mode (`-s` or `GEMINI_SANDBOX=docker|podman|runsc|lxc`)
+
+Without `GEMINI_SANDBOX_PROXY_COMMAND` or `"networkAccess": false`, Gemini CLI injects `--add-host host.docker.internal:host-gateway`, exposing host services to the container. Setting `GEMINI_SANDBOX_PROXY_COMMAND` switches to an isolated internal bridge network, removes `host-gateway`, runs a proxy sidecar on port `8877`, and rewrites `HTTP_PROXY`/`HTTPS_PROXY` to point at that sidecar.
+
+### No global `npm` or `npx` in the default container image
+
+The base image ships Node 22 without global `npm`/`npx`, which prevents dynamic package downloads at runtime (good for egress discipline) while breaking `npx`-based MCP servers unless you build a custom `.gemini/sandbox.Dockerfile`.
+
+### Per-tool sandboxing (`security.toolSandboxing`)
+
+On Linux, Gemini CLI includes a `bwrap` wrapper (`bwrapArgsBuilder.ts`) with interactive sandbox-expansion prompts, though unlike Codex CLI it is not enabled by default on a fresh install.
+
+## Manifest and reproduction
+
+- Upstream repo: `google-gemini/gemini-cli`, release `v0.74.1` (HEAD `4b0312ccb8e66991d2d927894b1baf2eaf4c3268`)
+- `gemini-cli-bundle.zip` SHA256: `7d3c358a993cb526c96e18d50cbea5428f192f927dd349d5af9fde592ff3771b`
+- Node runtime during live trace: `v24.22.3`
+- Reproducible script: [`probes/gemini-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/gemini-cli/run_audit.sh)
+
+```bash
+GEMINI_JS=/path/to/gemini.js bash probes/gemini-cli/run_audit.sh
+```
