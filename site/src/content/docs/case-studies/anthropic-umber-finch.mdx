@@ -6,6 +6,8 @@ description: "Why Anthropic's December 2026 remotely-keyed fingerprinting module
 import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
+<div class="layer-meta"><span>Case study</span><span>Dec 2026</span><span><a href="/agents.net/labs/04-real-traffic-and-observability/">Lab 4</a> · <a href="/agents.net/audits/methodology/">How to audit any agent</a></span></div>
+
 Between December 15 and December 27, 2026, Anthropic shipped an undisclosed fraud-prevention module codenamed Umber Finch inside Claude Desktop builds for Windows, macOS, and Linux. Independent researchers discovered the encrypted payload (`umber-finch.bin`) over Christmas weekend, triggering public backlash (with many commentators calling it spyware or a "rootkit") before Anthropic disabled the remote trigger, removed the module, and promised to delete collected data.
 
 Umber Finch was not a kernel rootkit: it ran with normal user-space privileges inside the Electron desktop app, without touching the OS kernel. For agent-networking audits, its activation mechanism still breaks a common testing assumption.
@@ -70,5 +72,6 @@ sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/flo
 1. Keep Stage 1 mocks for fast regression testing of local harness plumbing, then run Stage 2 captures over real authenticated sessions lasting several minutes (see [How to audit any agent](/agents.net/audits/methodology/) and [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)).
 2. Assume any closed-source desktop harness can activate dormant Flow 6 collectors remotely via feature flags. One-time install-day reviews go stale the moment a server flips a flag.
 3. Enforce continuous default-deny egress policy outside the agent process (so unknown telemetry endpoints fail closed with `403` even if unlocked remotely) and separate high-trust host credentials, TPM access, and local network tables from the agent runtime.
+4. Watch for same-origin Flow 6 multiplexing: if a vendor sends telemetry over the same hostname as Flow 1 inference (for example, `api.anthropic.com/v1/telemetry` alongside `/v1/messages`), a hostname-only L4/SNI allowlist cannot separate the two. Blocking telemetry without breaking inference requires L7 path pinning at a virtual-origin [LLM gateway](/agents.net/stack/llm-gateways/).
 
-Next: see how to fix these gaps systematically on servers and across networks in [Server isolation and Agent Mesh](/agents.net/architecture/overview/).
+Next: compare vendor-neutral deployment patterns and operations in [Reference topologies, ecosystem, and operations](/agents.net/architecture/topologies-and-operations/).

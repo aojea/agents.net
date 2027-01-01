@@ -6,12 +6,21 @@ It does not depend on a CNI plugin, does not inject sidecar containers into work
 
 See [docs/architecture.md](docs/architecture.md) for the design background, security model, and how this connects to SIG Network, [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313), [GAIA](https://gateway-api.sigs.k8s.io/), and [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
 
-## Agent Networking the Hard Way (Documentation Site)
+## Repository map (branch `site`)
 
-This repository also publishes the full hands-on technical guide on how AI agents use Linux sockets, DNS, TLS, proxies, LLM gateways, protocols (ACP, MCP, A2A, UCP), and credentials, with reproducible probes in [`probes/`](probes/):
+This branch combines three pieces that cross-reference each other:
+
+| Directory | Purpose | Local check |
+| --- | --- | --- |
+| `cmd/`, `pkg/`, `internal/`, `docs/` | Standalone Kubernetes two-tier isolation driver (`dra.agents.net`) and reference PEP/inbound gateway (`main` branch code) | `make test` |
+| `site/` | Bilingual (EN + `es-ES`) Starlight reference site: **How AI Agents Use the Network** (six traffic flows, threat model, OS isolation, DNS/TLS/proxies, MaaS, LLM gateways, ACP/MCP/A2A/PAP/UCP, browser/computer-use, identity, 5 Linux labs, 6 live platform audits, case studies, reference topologies, and checklists) | `cd site && npm ci && npm run build && python3 ../site/scripts/verify_site.py` |
+| `probes/` | Reproducible Linux verification scripts, eBPF probes, Go modules (`elfscan`, `artex-lab`, `a2a-biscuit`), and real gateway configs (see [`probes/README.md`](probes/README.md)) | `go test -race ./...` inside each module |
+
+Published documentation site:
 
 - English: https://aojea.github.io/agents.net/
 - Español (Castellano): https://aojea.github.io/agents.net/es/
+- Machine-readable index for coding agents: https://aojea.github.io/agents.net/llms.txt
 
 ## How it works
 
@@ -198,7 +207,7 @@ kubectl exec my-agent -- wget -qO- https://1.1.1.1         # literal IP: connect
 - `confinementMode` defaults to `PodNetworkIsolated` for [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313) loopback-only Pods (no CNI, no Pod IP). On existing CNI clusters, set `NetworkPolicyDenyAll`: `nicBlockMode: DropAll` (default) blocks `eth0` with `tc clsact` on both the Pod interface and its host-side `veth` peer (and brings non-`veth` links down), while `nicBlockMode: Disabled` leaves `eth0` to CNI `NetworkPolicy` and keeps return routing in table `100` for kubelet probes. For `gVisor` (`RuntimeClass` handler `runsc`), the driver moves the host `veth` peer into an isolated empty network namespace and hands an `AF_PACKET` descriptor to `kube-netstack`.
 - **Single-Pod claims and capabilities:** Each sandbox Pod must use its own `ResourceClaim` (use `ResourceClaimTemplate`, not a shared `resourceClaimName`) and every container must explicitly drop `CAP_NET_RAW` or `ALL` (`securityContext.capabilities.drop: ["ALL"]`). `kube-net-driver` enforces both fail-closed on the node; for admission-time enforcement and `DeviceClass` namespace scoping, see [docs/admission-policies.yaml](docs/admission-policies.yaml) and [SECURITY.md](SECURITY.md).
 - `dns.mode` defaults to `Synthetic`, which resolves names locally into `198.18.0.0/15` and `100::/64` and works with any HTTP `CONNECT` proxy. Setting `DoH` forwards RFC 8484 `POST /dns-query` over the PEP's mTLS HTTP/2 session (or an optional separate `dns.enforcementPoint`), preserving Kubernetes search domains and `ndots:5` while rewriting positive answers into the synthetic pool and returning `NXDOMAIN` (with a zero-TTL SOA and RFC 8914 Extended DNS Error 15 `Blocked` on policy denials).
-- Inbound traffic without Pod IPs is opt-in. Set `--ingress-addr` with `--ingress-tls-cert`, `--ingress-tls-key`, and `--ingress-client-ca` on `kube-net-driver` and declare `ingressPorts` on the claim. Health checks (`/healthz`, `/healthz/dra`, `/healthz/nri`) and Prometheus metrics (`/metrics`) listen on `--metrics-addr` (default `:9102`).
+- Inbound traffic without Pod IPs is opt-in. Set `--ingress-addr` with `--ingress-tls-cert`, `--ingress-tls-key`, `--ingress-client-ca`, and `--ingress-allowed-client-san` on `kube-net-driver` and declare `ingressPorts` on the claim. Health checks (`/healthz`, `/healthz/dra`, `/healthz/nri`) and Prometheus metrics (`/metrics`) listen on `--metrics-addr` (default `127.0.0.1:9102`).
 
 ## Build and test
 

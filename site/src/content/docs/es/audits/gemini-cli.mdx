@@ -6,7 +6,9 @@ description: "Auditoría con strace en Linux e inspección de los perfiles Seatb
 import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-<div class="layer-meta"><span>Ejecución real + código</span><span>v0.74.1</span><span>Linux + macOS Seatbelt</span><span>Fase 1 + Fase 2</span></div>
+<div class="layer-meta"><span>Ejecución real + código</span><span>v0.74.1</span><span>Linux + macOS Seatbelt</span><span>Fase 1 + Fase 2</span><span>Probado dic. 2026</span></div>
+
+Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Método: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/)
 
 <Aside type="note" title="Gama de CLI de Google">
 Desde junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde Gemini CLI en Node.js hacia [Antigravity CLI (`agy`)](/agents.net/es/audits/antigravity-cli/) en Go, manteniendo `@google/gemini-cli` para clientes empresariales de Gemini Code Assist y uso con clave de API de pago. Auditamos ambos porque utilizan runtimes, pilas TLS y modelos de aislamiento distintos.
@@ -106,7 +108,7 @@ En Linux, Gemini CLI incorpora un envoltorio basado en `bwrap` (`bwrapArgsBuilde
 - Repositorio: `google-gemini/gemini-cli`, versión `v0.74.1` (HEAD `4b0312ccb8e66991d2d927894b1baf2eaf4c3268`)
 - SHA256 de `gemini-cli-bundle.zip`: `7d3c358a993cb526c96e18d50cbea5428f192f927dd349d5af9fde592ff3771b`
 - Versión de Node durante la prueba: `v24.22.3`
-- Script reproducible: [`probes/gemini-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/gemini-cli/run_audit.sh)
+- Script reproducible: [`probes/gemini-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/gemini-cli/run_audit.sh) (la Fase 2 con `GEMINI_API_KEY_FILE` requiere además `go >= 1.22` para compilar el proxy `CONNECT` local)
 
 ```bash
 GEMINI_JS=/ruta/a/gemini.js bash probes/gemini-cli/run_audit.sh

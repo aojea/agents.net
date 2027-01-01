@@ -7,12 +7,14 @@ import { Aside } from '@astrojs/starlight/components';
 import SrtArchitectureDiagram from '../../../../components/diagrams/SrtArchitectureDiagram.astro';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-<div class="layer-meta"><span>Ejecución real + código</span><span>srt 0.0.83 / v0.0.84</span><span>Linux</span><span>Fase 1</span></div>
+<div class="layer-meta"><span>Ejecución real + código</span><span>srt 0.0.83 / v0.0.84</span><span>Linux</span><span>Fase 1</span><span>Probado dic. 2026</span></div>
+
+Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Método: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/)
 
 ## Tres hallazgos principales (`srt 0.0.83` / `v0.0.84` y Claude Code `v2.1.358`)
 
 1. `srt` aísla muy bien los sockets en Linux (`bwrap --unshare-net` + `socat` + `seccomp` cortando tanto `AF_VSOCK` como `AF_UNIX`), pero sigue heredando secretos del entorno del padre. Dentro de `srt`, el TCP directo (`1.1.1.1:443`), el UDP 53, el `loopback` del host (`127.0.0.1:<trampa>`), `AF_VSOCK` y `AF_UNIX` fallan en el kernel (`ENETUNREACH`, `ECONNREFUSED`, `EPERM`), mientras `AUDIT_DUMMY_SECRET` sigue legible en `environ`.
-2. Todo proxy en el host necesita validación de IP tras resolver DNS (`resolved-address-guard.ts`). En `srt 0.0.83`, forzar `curl --noproxy '' -x "$HTTP_PROXY" http://127.0.0.1:<trampa>/probe` devolvió `403 X-Proxy-Error: blocked-by-allowlist` cuando `127.0.0.1` no estaba permitido, pero alcanzó la trampa local del host (`HTTP 200`) en cuanto se permitió `127.0.0.1`. La versión `v0.0.84` (commit `47408b19`) añadió `resolved-address-guard.ts` para bloquear `loopback`, enlace local e IPs del host tras el DNS, aunque los rangos privados RFC 1918 siguen exigiendo `deniedResolvedAddresses`.
+2. Todo proxy en el host necesita validación de IP tras resolver DNS (`resolved-address-guard.ts`). En `srt 0.0.83`, forzar `curl --noproxy '' -x "$HTTP_PROXY" http://127.0.0.1:<trampa>/probe` devolvió `403 X-Proxy-Error: blocked-by-allowlist` cuando `127.0.0.1` no estaba permitido, pero alcanzó la trampa local del host (`HTTP 200`) en cuanto se permitió `127.0.0.1`. La versión `v0.0.84` (commit `47408b19`) añadió `resolved-address-guard.ts` para bloquear `loopback`, enlace local e IPs del host tras el DNS, aunque los rangos privados RFC 1918, `100.64.0.0/10` y `0.0.0.0/8` siguen exigiendo `deniedResolvedAddresses`.
 3. Claude Code envuelve con `srt` únicamente las herramientas de shell e inyecta variables de proxy para HTTP, gRPC, Git SSH, gcloud y Java. Las herramientas integradas de ficheros y web, los servidores MCP locales por `stdio`, los LSP y los hooks de git se ejecutan fuera del sandbox de Bash salvo que los envuelvas por fuera. Dentro de `srt`, el envoltorio exporta `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, `GRPC_PROXY`, `GIT_SSH_COMMAND` (con `socat PROXY:`), `CLOUDSDK_PROXY_*` y `JAVA_TOOL_OPTIONS=-javaagent:.../srt-proxy-agent.jar`, autenticando cada ejecución con un token distinto y el comando codificado en base64.
 
 <SrtArchitectureDiagram lang="es" />

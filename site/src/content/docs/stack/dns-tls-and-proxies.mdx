@@ -43,7 +43,14 @@ We observed the missing IP guard live on `@anthropic-ai/sandbox-runtime 0.0.83`:
 
 For HTTPS `CONNECT` tunnels, a non-MITM proxy sees only the hostname in `CONNECT host:443` and, if it peeks at the ClientHello, the TLS Server Name Indication (SNI). It never sees the HTTP path, method, or `Authorization` header inside the encrypted stream.
 
-Worse, a malicious client can open `CONNECT allowed.example:443`, send a mismatched SNI or HTTP `Host:` header (domain fronting on shared CDNs), or tunnel arbitrary TCP protocols through port `443` if the proxy does not inspect the TLS handshake.
+Worse, a malicious client can open `CONNECT allowed.example:443`, send a mismatched SNI or HTTP/2 `:authority` / `Host:` header (domain fronting on shared CDN wildcard certs such as `*.run.app`, `*.cloudfront.net`, or `*.workers.dev`), tunnel DNS-over-HTTPS straight through `HTTPS_PROXY` if `dns.google`, `cloudflare-dns.com`, or literal `CONNECT 1.1.1.1:443` stays open, or upgrade an allowed endpoint to a blind WebSocket or RFC 8441 Extended `CONNECT` tunnel.
+
+### HTTP `3xx` redirect SSRF and non-`Authorization` key leaks
+
+Two redirect traps break naive proxies and agent HTTP clients:
+
+- Proxy auto-redirects bypass allowlists: an allowlist proxy or MCP client that leaves automatic `301`/`302`/`307`/`308` redirect following enabled will chase `Location: http://169.254.169.254/` or `http://127.0.0.1:<port>/` straight past its own host check. Gateways and proxies must return `3xx` responses unmodified instead of following them; clients that follow redirects must re-run hostname policy and dial-time IP checks on every hop.
+- Non-`Authorization` MaaS keys survive cross-host redirects: most HTTP libraries strip `Authorization` across hosts on `3xx`, yet keep custom headers such as `x-api-key`, `x-goog-api-key`, and `api-key`. Strip every credential header on cross-origin redirects.
 
 ### QUIC (`UDP/443`), DNS `HTTPS` records, ECH, and inbound Flow 5 DNS rebinding
 
@@ -53,15 +60,17 @@ Three modern transport details break firewalls built only for classic TCP/443 an
 - Encrypted Client Hello (ECH): ECH encrypts the true SNI inside `ClientHello` and places a public outer name on the wire. Passive L4 SNI allowlists cannot tell which backend domain the client reached unless your DNS Policy Enforcement Point (PEP) strips ECH parameters from `HTTPS` records or enforces explicit `CONNECT` hostnames.
 - Inbound DNS rebinding against Flow 5 local servers: earlier we saw outbound DNS rebinding inside proxies. The reverse attack hits local agent daemons bound to `127.0.0.1` (`opencode :4096`, `agy :4400/:4713`, `codex :1455`, Ollama `:11434`, Chromium CDP `:9222`). An attacker's webpage can rebind `rebind.attacker.example` to `127.0.0.1`, bypassing browser CORS checks unless the local daemon validates both `Host` and authentication on every request.
 
-### IPv6, Happy Eyeballs (RFC 8305), and address-family SSRF traps
+### IPv6, Happy Eyeballs (RFC 8305), and canonical post-DNS SSRF blocking
 
-Blocking outbound IPv4 (via `iptables` or an IPv4-only corporate VPN) while leaving native IPv6 open lets Go, Node (`autoSelectFamily`), `curl`, and Chromium silently fail over to `AAAA` records within ~250 ms under Happy Eyeballs (RFC 8305). You can see this dual-stack failover directly in our [OpenCode audit](/agents.net/audits/opencode/) `strace`, where `opencode` dials both IPv4 and IPv6 endpoints for `models.opencode.ai`.
+Under Happy Eyeballs v2 (RFC 8305), dual-stack clients such as Go, Node (`autoSelectFamily`), `curl`, and Chromium prefer `AAAA` (IPv6) first and interleave families within ~250 ms if IPv4 is attempted first. Blocking outbound IPv4 (via `iptables` or an IPv4-only VPN) while leaving native IPv6 open lets agents connect over `AAAA` immediately with zero visible errors. You can see dual-stack dialing directly in our [OpenCode audit](/agents.net/audits/opencode/) `strace`, where `opencode` dials both IPv4 and IPv6 endpoints for `models.opencode.ai`.
 
-Post-DNS anti-SSRF guards inside host proxies must also inspect every IPv6 representation, not just IPv4 `127.0.0.0/8` and `169.254.169.254`:
+Post-DNS anti-SSRF guards inside host proxies should **allow only public global unicast IPs** (deny-by-default everything non-public) rather than maintaining an ad-hoc blocklist. At minimum, verify your dial-time guard blocks every one of these ranges:
 
-- IPv4-mapped IPv6 (`::ffff:127.0.0.1`, `::ffff:169.254.169.254`)
-- NAT64 well-known prefix (`64:ff9b::/96`), which translates back to internal IPv4 targets on dual-stack gateways
-- AWS IPv6 Instance Metadata Service (`fd00:ec2::254`) and IPv6 Unique Local Addresses (`fc00::/7`)
+- Unspecified addresses (`0.0.0.0/8` and `::/128`), which Linux routes straight to local host `loopback` on `connect()`
+- Loopback and RFC 1918 private LANs (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)
+- Carrier-Grade NAT (`100.64.0.0/10`, RFC 6598), which covers Tailscale/Headscale peers, EKS pod ENIs, and Alibaba Cloud IMDS (`100.100.100.200`)
+- Link-local, cloud/container metadata, and multicast (`169.254.0.0/16` including AWS ECS `169.254.170.2` and EKS Pod Identity `169.254.170.23`, `fe80::/10`, `fd00:ec2::254`, `fd00:ec2::23`, `fc00::/7`, `224.0.0.0/4`, `ff00::/8`)
+- IPv4-mapped IPv6 (`::ffff:0:0/96`), NAT64 prefixes (`64:ff9b::/96` and RFC 8215 `64:ff9b:1::/48`), 6to4 (`2002::/16`), and Teredo (`2001::/32`)
 - Synthetic-IPv4-only DNS proxies that forget to intercept `AAAA` queries, leaking real IPv6 addresses into the sandbox
 
 ## Enterprise ZTNA, CA trust stores, and corporate VPN friction
@@ -71,9 +80,9 @@ On enterprise developer laptops behind Zero Trust Network Access (ZTNA) or Secur
 | Runtime / tool | Default CA source | Override env var / flag | Common ZTNA failure |
 | --- | --- | --- | --- |
 | Node.js (`claude`, `gemini`, MCP JS) | Bundled Mozilla CA list | `NODE_EXTRA_CA_CERTS` (or `--use-system-ca`) | Ignores OS trust store and `SSL_CERT_FILE` unless configured |
-| Python (`requests`, `pip`, `uv`) | `certifi` bundle (`requests`), OS (`uv` opt-in) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `UV_NATIVE_TLS=1` | `requests` ignores `SSL_CERT_FILE` when `REQUESTS_CA_BUNDLE` is unset |
+| Python (`requests`, `pip`, `uv`) | `certifi` (`requests`), `webpki-roots` (`uv`) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `UV_SYSTEM_CERTS=true` (legacy `UV_NATIVE_TLS=1`) | `requests` ignores `SSL_CERT_FILE` when `REQUESTS_CA_BUNDLE` is unset |
 | Rust (`codex`, `openshell`, `reqwest`) | `webpki-roots` or OS verifier | Rebuild with `rustls-platform-verifier` or `native-tls` | Static `webpki-roots` ignores both OS store and `SSL_CERT_FILE` |
-| Go (`agy`, Kubernetes tools) | OS system cert pool | `SSL_CERT_FILE` (Linux); macOS/Windows native verifiers ignore `SSL_CERT_FILE` | Works with OS CA store on macOS/Windows, needs `SSL_CERT_FILE` inside minimal Linux containers |
+| Go (`agy`, Kubernetes tools) | OS system cert pool | `SSL_CERT_FILE` (Linux; macOS/Windows ignore it in Go `<= 1.26`, honored in Go `1.27+`) | Works with OS CA store on macOS/Windows, needs `SSL_CERT_FILE` inside minimal Linux containers |
 | Bun (`opencode`) and `git` / cloud CLIs | Bundled BoringSSL (`bun`), OS (`git`) | `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE`, `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` | Agent subprocesses break while `curl` works, pushing users to disable TLS verification |
 
 Corporate networks add two more failure modes for agents: PAC files (`proxy.pac`) and NTLM/Kerberos proxy authentication rarely work inside CLI tools without a local proxy bridge (such as `px` or `cntlm`), and split-tunnel corporate VPNs expose internal RFC 1918 and `.corp` services to any unsandboxed agent running in the host `netns` (while VPN MTU overhead can stall large TLS handshakes inside nested containers).
@@ -96,7 +105,7 @@ IP-based firewall rules rot within hours on modern clouds because `api.openai.co
 Two designs bridge that gap cleanly:
 
 1. Force all traffic through an explicit host proxy inside an empty `netns` (the `bwrap` + `socat` model). The sandbox never needs DNS at all; the host proxy resolves the name once, verifies the resolved IP is not private or loopback, and dials that resolved IP.
-2. Pair synthetic DNS (`198.18.0.0/15` RFC 2544 benchmarking space for IPv4, `100::/64` RFC 6666 discard space for IPv6) with a transparent boundary stack. Using these reserved ranges instead of `10.0.0.0/8` avoids colliding with corporate RFC 1918 networks and avoids tripping Chromium's Local Network Access checks. A local DNS server inside the boundary hands the sandbox a unique synthetic IP per queried domain and records the mapping. When the sandbox connects to `198.18.x.y:443`, the boundary stack looks up the original domain name, checks policy, and dials the real upstream itself. Raw IP connections without a DNS lookup fail automatically.
+2. Pair synthetic DNS (`198.18.0.0/15` RFC 2544 benchmarking space for IPv4, `100::/64` RFC 6666 discard space for IPv6) with a transparent boundary stack. Using these reserved ranges instead of `10.0.0.0/8` avoids colliding with corporate RFC 1918 networks and avoids Chromium's current `kNonPublicIPv4AddressSpaces` check (note that the WICG Local Network Access draft classifies `198.18.0.0/15` as `loopback`, so future browser releases may tighten that check). A local DNS server inside the boundary hands the sandbox a unique synthetic IP per queried domain and records the mapping. When the sandbox connects to `198.18.x.y:443`, the boundary stack looks up the original domain name, checks policy, and dials the real upstream itself. Raw IP connections without a DNS lookup fail automatically. To prevent pool-exhaustion DoS and IP-reuse confusion (when a client ignores `TTL=0` and reconnects to a recycled synthetic IP), enforce per-sandbox unique-name quotas, lock active mappings until sockets close, and enforce policy-before-DNS across all RRtypes (`TXT`, `SRV`, `HTTPS`, `CNAME`), not just `A`/`AAAA`.
 
 Keep one limit in mind: domain-only allowlists cannot stop exfiltration to multi-tenant platforms that developers need for coding, such as `github.com`, `raw.githubusercontent.com`, `registry.npmjs.org`, or `pypi.org`. A prompt-injected agent can `git push` to an attacker's public repository or encode secrets in a `GET` query string unless you pair domain policy with L7 organization/path rules (for example, allowing only `GET /repos/my-org/**`) or internal read-only package mirrors.
 

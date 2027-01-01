@@ -1,0 +1,79 @@
+---
+title: Security Checklist and Env-Var Matrix
+description: "Copy-pasteable pass/fail design-review checklist with Linux verification commands, plus the master proxy, CA trust store, base-URL, and TLS keylog env-var reference across runtimes."
+---
+
+<div class="layer-meta"><span>Quick reference</span><span>Design review</span><span>13 runtimes</span></div>
+
+Use the first half of this page during architecture and security reviews to verify an agent deployment empirically. Use the second half whenever corporate ZTNA, private CAs, or proxy variables break an agent subprocess.
+
+## Design-review security checklist
+
+### 1. Desktop CLI and local developer sandboxes
+
+| Control | Flow / risk closed | Verification command | Guide reference |
+| --- | --- | --- | --- |
+| Child shell runs inside an empty Linux `netns` | Flow 2 direct TCP/UDP/DNS bypass and host `127.0.0.1` reachability | Compare `readlink /proc/self/ns/net` inside vs outside sandbox | [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) |
+| `seccomp` blocks `AF_VSOCK`, `AF_UNIX`, and `io_uring_setup` | Non-IP VM/host socket escapes and async ring filter bypass | `python3 probes/codex/socket_probe.py` inside sandbox | [Sockets and isolation](/agents.net/stack/sockets-and-isolation/) |
+| Fail-closed when sandbox setup fails | Silent unsandboxed fallback on AppArmor or missing `bwrap`/`rg` | Test with missing `bwrap` or restricted userns; must exit non-zero | [Claude Code and srt](/agents.net/audits/claude-srt/) |
+| Local HTTP/WS listeners bind `127.0.0.1`, require auth, and reject untrusted `Origin`/`Host` | Flow 5 localhost hijack, CSWSH, and DNS rebinding | `ss -tlnp` plus `curl -i -H 'Origin: https://evil.example'` | [OpenCode audit](/agents.net/audits/opencode/) |
+| No raw MaaS or cloud keys in child `environ` or mounted `$HOME` | Prompt-injection credential theft from `/proc/self/environ` or `~/.aws` | `env` and `ls ~/.aws ~/.codex ~/.config/gcloud` inside sandbox | [Lab 3](/agents.net/labs/03-credential-boundaries/) |
+
+### 2. Server, CI/CD, and Kubernetes sandboxes
+
+| Control | Flow / risk closed | Verification command | Guide reference |
+| --- | --- | --- | --- |
+| Zero direct Pod/container default route (`internal: true` or `KEP-6313` IP-less Pod) | Fallback TLS retries and raw `CAP_NET_RAW` leaks | `ip route` inside sandbox shows no WAN default route | [DGT and ARTEX](/agents.net/case-studies/dgt-artex/) |
+| `automountServiceAccountToken: false` and IMDS blocked at egress PEP | Cloud IAM and K8s API (`10.96.0.1:443`) token theft | Check `/var/run/secrets/kubernetes.io` absent; `curl http://169.254.169.254` fails | [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
+| Post-DNS anti-SSRF allows only public global unicast IPs | Rebinding to `127.0.0.0/8`, `0.0.0.0/8`, `100.64.0.0/10`, `169.254.0.0/16`, `::ffff:`, `64:ff9b::/96`, `fd00:ec2::254` | Point test DNS at `0.0.0.0`, `100.100.100.200`, `::ffff:127.0.0.1` | [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/) |
+| Proxies do not auto-follow HTTP `3xx` redirects | Redirect SSRF past host/port allowlists and `x-api-key` leak | Return `302 Location: http://169.254.169.254/` from test upstream | [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/) |
+| Dedicated untrusted NAT IP pool + socket/DNS quotas | Production NAT IP blocklisting and SNAT 55k-port exhaustion | Confirm agent egress NAT IP differs from prod API egress IP | [Topologies and ops](/agents.net/architecture/topologies-and-operations/) |
+
+### 3. Browser and computer-use agents
+
+| Control | Flow / risk closed | Verification command | Guide reference |
+| --- | --- | --- | --- |
+| Use `--remote-debugging-pipe` instead of `--remote-debugging-port=9222` | Unauthenticated local CDP hijack and CSWSH | `bash probes/browser-use/verify_chrome_isolation.sh` (`port_9222_binds=0`) | [Browser and computer-use](/agents.net/stack/browser-and-computer-use/) |
+| Fresh temporary `--user-data-dir` per task (never default profile) | Confused-deputy SSO cookie theft and persistent Service Workers | Verify `--user-data-dir` lives in ephemeral `/tmp/...` destroyed on exit | [Browser and computer-use](/agents.net/stack/browser-and-computer-use/) |
+| Empty `netns` + `--host-resolver-rules` + `disable_non_proxied_udp` | Chromium Async DNS/DoH, QUIC `UDP/443`, WebTransport, and WebRTC STUN | `strace` shows `udp53_connects=0` and `ENETUNREACH` on `2001:4860:4860::8888` | [Browser and computer-use](/agents.net/stack/browser-and-computer-use/) |
+| No host X11 (`/tmp/.X11-unix`), session D-Bus, or clipboard bind mounts | Keylogging, host screenshots, `OpenURI`, and systemd RCE | Check `ls /tmp/.X11-unix` and `env \| grep -E 'DISPLAY\|DBUS'` inside sandbox | [Browser and computer-use](/agents.net/stack/browser-and-computer-use/) |
+
+### 4. LLM gateways, MCP, A2A, and multi-agent delegation
+
+| Control | Flow / risk closed | Verification command | Guide reference |
+| --- | --- | --- | --- |
+| Flow 3 allowlist (not denylist) + exact model paths + strip `anthropic-beta` | Dated `web_fetch_*`, `mcp_servers`, Gemini camelCase `urlContext`, and `/batches` bypasses | Send `web_fetch_20250910` and `urlContext` to gateway; expect `403` in `0 ms` | [LLM gateways](/agents.net/stack/llm-gateways/) |
+| Pin MCP tool schema SHA-256 hashes; gate `sampling` and `elicitation` | Mid-session MCP rug pulls and reverse-control host callbacks | Trigger `notifications/tools/list_changed`; verify re-approval required | [Agent protocols](/agents.net/stack/agent-protocols/) |
+| Bind delegated tokens to `aud`, short TTL, hop limits, and revocation checks | Cross-service replay, infinite loops, and compromised delegation trees | `(cd probes/a2a-biscuit && go test -race ./...)` | [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
+| Stage 2 idle capture (at least 60 s) with eBPF + external PCAP | Delayed Flow 6 feature-flag collectors and `TracerPid`-evasive binaries | `sudo bpftrace probes/observability/trace_agent.bt` + `capture_netns_tcpdump.sh` | [Lab 4](/agents.net/labs/04-real-traffic-and-observability/), [Methodology](/agents.net/audits/methodology/) |
+
+## Proxy, CA trust store, and TLS keylog env-var matrix
+
+Keep this table handy when deploying agents behind enterprise ZTNA/SWG inspection or auditing real binaries:
+
+| Runtime or tool | Proxy env vars and quirks | CA trust store override | TLS keylog / inspection hook | Common footgun |
+| --- | --- | --- | --- | --- |
+| Go (`agy`, Kubernetes tools) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (supports CIDR; lower overrides upper) | `SSL_CERT_FILE`, `SSL_CERT_DIR` (Linux; macOS/Windows native verifier ignores them in Go `<= 1.26`, honored in Go `1.27+`) | `elfscan` + `go_tls_keylog.bt` (no `SSLKEYLOGFILE` env var) | External PIE stripping removes `.gopclntab`; use `elfscan` Go ABI xref |
+| Node.js (`claude`, `gemini`, MCP JS) | `undici` ignores proxy env vars unless `EnvHttpProxyAgent` or `--use-env-proxy` is enabled | `NODE_EXTRA_CA_CERTS`, `--use-system-ca` (`NODE_USE_SYSTEM_CA=1`) | `NODE_OPTIONS="--tls-keylog=/tmp/node.keys"` | Ignores OS trust store and `SSL_CERT_FILE` by default |
+| Python (`requests`, `urllib3`, `pip`, `uv`) | `http_proxy`, `https_proxy`, `no_proxy` (`requests` follows `3xx` redirects by default) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `SSL_CERT_FILE`; `uv` uses `UV_SYSTEM_CERTS=true` (legacy `UV_NATIVE_TLS=1`) | `SSLKEYLOGFILE` (Python `>= 3.8` OpenSSL builds) | `requests` reads `certifi` and ignores `SSL_CERT_FILE` when `REQUESTS_CA_BUNDLE` is unset; `uv` defaults to `webpki-roots` |
+| Rust (`codex`, `openshell`, `reqwest`, `cargo`) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`; `cargo` reads `CARGO_HTTP_PROXY` | `CARGO_HTTP_CAINFO`; static `webpki-roots` binaries ignore `SSL_CERT_FILE` (need `rustls-platform-verifier` or `native-tls`) | Requires debug symbols or unstripped build for Rustls (`SSLKEYLOGFILE` opt-in) | Bundled `webpki-roots` breaks under corporate ZTNA MITM |
+| Java / JVM (`keytool`, Gradle, Maven) | `-Dhttp.proxyHost`, `-Dhttps.proxyHost`, `JAVA_TOOL_OPTIONS` | `-Djavax.net.ssl.trustStore=...` or import CA into JVM `cacerts` via `keytool` | `jSSLKeyLog` Java agent | Completely ignores `HTTP_PROXY` env vars unless a `-javaagent` bridge (like `srt-proxy-agent.jar`) is injected |
+| Bun (`opencode`) and Deno | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Bun: `NODE_EXTRA_CA_CERTS`; Deno: `DENO_CERT` | Bun bundles BoringSSL (`boringssl_keylog.bt` via `elfscan`) | Bun ignores OS cert store; Deno ignores `SSL_CERT_FILE` |
+| `curl` (OpenSSL / GnuTLS) | Lowercase `http_proxy`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | `CURL_CA_BUNDLE`, `--cacert`, `SSL_CERT_FILE` | `SSLKEYLOGFILE` (or `openssl_keylog_preload.so` if disabled at build time) | Ignores uppercase `HTTP_PROXY` (HTTPoxy protection) and bypasses proxy on `--noproxy '*'` |
+| Git (`git`, `git-lfs`) | `https_proxy`, `http.proxy`, `GIT_SSH_COMMAND` (for SSH over proxy) | `GIT_SSL_CAINFO`, `http.sslCAInfo`, `http.sslBackend=schannel` | `SSLKEYLOGFILE` (for HTTPS `git-remote-https` using OpenSSL) | SSH remotes (`git@github.com:...`) ignore `HTTPS_PROXY` unless `GIT_SSH_COMMAND` tunnels through `socat`/`CONNECT` |
+| AWS CLI / SDKs | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | `AWS_CA_BUNDLE` | `SSLKEYLOGFILE` (botocore/Python) | SigV4 signs the request body and headers; MITM cannot mutate payloads without re-signing |
+| Google Cloud CLI (`gcloud`) | `CLOUDSDK_PROXY_TYPE`, `CLOUDSDK_PROXY_ADDRESS`, `CLOUDSDK_PROXY_PORT` | `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` | `SSLKEYLOGFILE` (bundled Python) | Ignores standard `HTTPS_PROXY` in some subcommands unless `CLOUDSDK_PROXY_*` is set |
+| Azure CLI (`az`) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | `REQUESTS_CA_BUNDLE`, `AZURE_CA_BUNDLE` | `SSLKEYLOGFILE` (Python OpenSSL) | Must bundle corporate root together with Mozilla roots (not corporate root alone) |
+| Docker / Podman | Daemon: `HTTP_PROXY` in systemd; containers: `~/.docker/config.json` (`DOCKER_CONFIG`) | Host `/etc/docker/certs.d/<registry>/ca.crt`; inside containers mount CA explicitly | Capture outside container on bridge/host `veth` | `host.docker.internal` exposes host loopback unless on an `internal: true` network |
+| gRPC (`grpc-go`, `grpc-core` C/Python/Node) | `GRPC_PROXY`, `http_proxy`, `https_proxy`, `no_grpc_proxy` | `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` (C-core); `SSL_CERT_FILE` (`grpc-go`) | `go_tls_keylog.bt` (`grpc-go`); BoringSSL uprobe (C-core) | Unbracketed `::1` in `NO_PROXY` breaks parsing in several client libraries |
+
+### Common harness base-URL overrides (for virtual-origin gateways)
+
+- OpenAI / Codex CLI: `OPENAI_BASE_URL`
+- Anthropic / Claude Code: `ANTHROPIC_BASE_URL`
+- Google Gemini CLI: `GOOGLE_GEMINI_BASE_URL`
+- Google Antigravity CLI (`agy`): `--settings '{"modelProvider":"gemini"}'` + `gemini-api://` or `HTTPS_PROXY`
+- AWS Bedrock SDKs: `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`
+- Azure AI Foundry: `AZURE_OPENAI_ENDPOINT`
+
+Next: browse primary RFCs, KEPs, CVEs, and working groups in the [Standards, RFCs, and specs index](/agents.net/reference/standards-index/).

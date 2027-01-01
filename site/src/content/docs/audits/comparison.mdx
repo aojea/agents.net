@@ -5,6 +5,8 @@ description: "Side-by-side empirical comparison of OpenAI Codex CLI, Claude Code
 
 import AuditScorecardDiagram from '../../../components/diagrams/AuditScorecardDiagram.astro';
 
+<div class="layer-meta"><span>Tested Dec 2026</span><span>6 platforms</span><span>Live Linux + pinned source</span><span><a href="/agents.net/audits/methodology/">Audit method</a></span></div>
+
 We tested six major AI agent platforms using the same Linux `strace`, `ss`, mock-API, proxy, and `/proc` probe suite. Six binaries ran live on Linux (`codex-cli 0.180.0`, `@anthropic-ai/sandbox-runtime 0.0.83`, `opencode 2.7.0`, `agy 1.6.7`, `gemini-cli 0.74.1`, and `openshell 0.1.15`), paired with pinned upstream source inspection for `claude-code v2.1.358`, `sandbox-runtime v0.0.84`, `openclaw v2026.12.25`, and `NemoClaw v0.1.3`.
 
 How to read the five scorecard columns (see the [Glossary](/agents.net/glossary/) for any unfamiliar term):
@@ -21,7 +23,7 @@ How to read the five scorecard columns (see the [Glossary](/agents.net/glossary/
 
 If you manage security for developer laptops and need an actionable starting policy based on our measurements:
 
-1. Allow Codex CLI only with default sandboxing (`network_access=false`) and `codex-responses-api-proxy`; block `sandbox_workspace_write.network_access=true`. Allow Claude Code only with `srt >= 0.0.84`, `allowUnsandboxedCommands: false`, `failIfUnavailable: true`, and RFC 1918 ranges added to `deniedResolvedAddresses`. Allow Gemini CLI only under `--sandbox` paired with `GEMINI_SANDBOX_PROXY_COMMAND`, and audit macOS `:9229` exposure. For Antigravity CLI (`agy`), require `--sandbox` or an external OS wrapper, decide policy for `--remote-control` / `--remote-agent`, and route its `HTTPS_PROXY` traffic through an egress proxy.
+1. Allow Codex CLI only with default sandboxing (`network_access=false`) and `codex-responses-api-proxy`; block `sandbox_workspace_write.network_access=true`. Allow Claude Code only with `srt >= 0.0.84`, `allowUnsandboxedCommands: false`, `failIfUnavailable: true`, and RFC 1918, `100.64.0.0/10`, and `0.0.0.0/8` ranges added to `deniedResolvedAddresses`. Allow Gemini CLI only under `--sandbox` paired with `GEMINI_SANDBOX_PROXY_COMMAND`, and audit macOS `:9229` exposure. For Antigravity CLI (`agy`), require `--sandbox` or an external OS wrapper, decide policy for `--remote-control` / `--remote-agent`, and route its `HTTPS_PROXY` traffic through an egress proxy.
 2. Require an external kernel wrapper for unsandboxed agents. Do not run OpenCode directly on managed laptops without `srt`, a container, or OpenShell; block standalone OpenClaw on endpoints unless wrapped inside OpenShell or NemoClaw.
 3. Strip static production credentials (`AWS_*`, `GITHUB_TOKEN`, LLM keys) from the agent shell environment, and move API keys behind an out-of-process boundary proxy (`codex-responses-api-proxy`, `srt proxy`, or OpenShell providers).
 4. Disable Flow 3 provider-side web fetchers (`web_search`, `web_fetch`, `url_context`, remote `mcp`) at your LLM gateway unless explicitly approved, because local endpoint firewalls never see traffic initiated from vendor cloud IPs.
@@ -32,7 +34,7 @@ If you manage security for developer laptops and need an actionable starting pol
 1. Every coding CLI opened unrequested background TLS connections even when pointed at `127.0.0.1` or run unauthenticated. Sending `"say ok"` to a local mock server triggered `ab.chatgpt.com` and `github.com` in Codex (`--ephemeral`), `models.opencode.ai` plus local scans on ports `11434`, `1234`, and `8000` in OpenCode (`autoupdate: false`), and `play.googleapis.com` in Gemini CLI; cold unauthenticated Antigravity CLI (`agy`) dialed `play.googleapis.com` and spawned `--bg-updater` to Cloud Run.
 2. A two-word prompt ships 21 to 50 KB of context on the first POST. Codex sent `50,265` bytes, Gemini CLI sent `31,291` bytes, and OpenCode sent `21,750` bytes plus a `2,114`-byte second call for title generation.
 3. Standalone OS sandboxes isolate sockets well, yet still inherit ambient secrets. `codex sandbox linux`, `srt`, and `agy --sandbox` all created an empty Linux `netns` and dropped `CapEff` to zero (with `codex` and `srt` also blocking `AF_VSOCK` with `EPERM`), yet all three exposed `AUDIT_DUMMY_SECRET` in the child's environment. Keeping keys out of the child requires a separate boundary proxy (`codex-responses-api-proxy`, `srt proxy`, or OpenShell's gateway).
-4. Application-level guards fail where kernel boundaries hold. OpenClaw's history of WebSocket and SSRF CVEs (`CVE-2026-25253`, `CVE-2026-26324`) and OpenCode's pre-v2.7 unauthenticated local API (`CVE-2026-22812`) drove the shift toward auto-generated server passwords, post-DNS IP pinning (`resolved-address-guard.ts`), and external OS gateways like OpenShell.
+4. Application-level guards fail where kernel boundaries hold. OpenClaw's history of WebSocket and SSRF CVEs (`CVE-2026-25253`, `CVE-2026-26324`) and OpenCode's pre-v1.0.216 unauthenticated local API (`CVE-2026-22812`) drove the shift toward auto-generated server passwords, post-DNS IP pinning (`resolved-address-guard.ts`), and external OS gateways like OpenShell.
 
 ## Detailed comparison matrix
 

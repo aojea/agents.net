@@ -122,14 +122,65 @@ def check_html_links_and_ssr():
             if not href.startswith("/agents.net/"):
                 continue
             sub = href[len("/agents.net/"):].split("#")[0]
-            if any(sub.startswith(p) for p in ("_astro/", "casts/", "favicon", "pagefind/")):
+            if any(
+                sub.startswith(p)
+                for p in (
+                    "_astro/",
+                    "casts/",
+                    "favicon",
+                    "pagefind/",
+                    "llms.txt",
+                    "llms-full.txt",
+                    "og-card.png",
+                    "robots.txt",
+                )
+            ):
+                continue
+            if rel in ("404.html", "es/404.html"):
                 continue
             if is_es and not sub.startswith("es/"):
                 errors.append(f"[LOCALE] ES page {rel} links to EN path {href}")
             elif not is_es and sub.startswith("es/"):
                 errors.append(f"[LOCALE] EN page {rel} links to ES path {href}")
 
+        if 'class="tcast ' in html or "tcast-header" in html:
+            if 'class="tcast-header"' in html and 'tcast-header" data-pagefind-ignore' not in html and 'data-pagefind-ignore' not in html:
+                errors.append(f"[PAGEFIND] Missing data-pagefind-ignore on TerminalCast chrome in {rel}")
+
     print(f"[HTML] Checked {len(html_files)} pages, {tcast_count} SSR TerminalCasts")
+
+
+def check_discoverability():
+    if not DIST.is_dir():
+        return
+    required = [
+        ("og-card.png", 5000),
+        ("robots.txt", 20),
+        ("llms.txt", 500),
+        ("llms-full.txt", 20000),
+    ]
+    for name, min_bytes in required:
+        p = DIST / name
+        if not p.is_file():
+            errors.append(f"[DISCOVER] Missing site/dist/{name}")
+        elif p.stat().st_size < min_bytes:
+            errors.append(f"[DISCOVER] site/dist/{name} too small ({p.stat().st_size} < {min_bytes} bytes)")
+
+    for idx in ("index.html", "es/index.html"):
+        p = DIST / idx
+        if p.is_file():
+            html = p.read_text()
+            if 'property="og:image"' not in html:
+                errors.append(f"[DISCOVER] Missing og:image meta tag in {idx}")
+            if "og-card.png" not in html:
+                errors.append(f"[DISCOVER] Missing og-card.png reference in {idx}")
+
+    for f404 in ("404.html", "es/404.html"):
+        p = DIST / f404
+        if p.is_file() and "noindex" not in p.read_text():
+            errors.append(f"[DISCOVER] Missing noindex meta tag in {f404}")
+
+    print("[DISCOVER] Verified og-card.png, robots.txt, llms.txt, llms-full.txt, OG meta, and 404 noindex")
 
 
 def check_svgs():
@@ -197,6 +248,11 @@ def check_svgs():
                 txt = "".join(el.itertext()).strip()
                 if not txt:
                     continue
+                if "&amp;" in txt or "&lt;" in txt or "&gt;" in txt:
+                    key = (rel, "ENTITY", txt)
+                    if key not in seen_issues:
+                        seen_issues.add(key)
+                        errors.append(f"[SVG-ENTITY] Double-escaped XML entity in {rel}: {txt!r}")
                 try:
                     tx = ox + float(el.attrib.get("x", "0"))
                     ty = oy + float(el.attrib.get("y", "0"))
@@ -331,6 +387,7 @@ if __name__ == "__main__":
     check_parity()
     check_casts()
     check_html_links_and_ssr()
+    check_discoverability()
     check_svgs()
     check_prose_and_style()
     check_hygiene_and_secrets()

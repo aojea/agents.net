@@ -182,11 +182,15 @@ binds:
             metadata:
               workload: spiffe://corp/ns/ci/sa/review-bot
         authorization:
+          # Allowlist exact model path + client functionDeclarations / function_declarations keys so
+          # both snake_case (url_context, google_search) and proto3 camelCase (urlContext,
+          # googleSearch, codeExecution, fileSearch) and batch/files endpoints are blocked.
           rules:
           - |
             apiKey.workload == "spiffe://corp/ns/ci/sa/review-bot" &&
+            request.path.matches("^/gemini/v1beta/models/${MODEL}:(generateContent|streamGenerateContent)$") &&
             (!has(json(request.body).tools) ||
-             json(request.body).tools.all(t, !has(t.google_search) && !has(t.url_context)))
+             json(request.body).tools.all(t, t.all(k, k in ["functionDeclarations", "function_declarations"])))
         urlRewrite:
           authority:
             full: generativelanguage.googleapis.com

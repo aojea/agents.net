@@ -51,13 +51,13 @@ Functional trade-off: tools that ignore `HTTP_PROXY` fail closed (cannot connect
 
 On macOS, `sandbox-exec` (officially deprecated by Apple, though still used by Seatbelt-based CLIs) filters `network-outbound`, `network-inbound`, and `network-bind` by IP and port in the kernel without Linux namespaces. Because Seatbelt cannot filter DNS names, `*-proxied` profiles pin outbound connections to `localhost:<port>`.
 
-On Linux, Landlock (ABI v4+) restricts TCP `bind` and `connect` by port, but it is TCP-only: UDP port 53 (DNS exfiltration) and QUIC (UDP 443) stay open unless blocked by `netns` or `seccomp`. Likewise, intercepting `connect()` with `SECCOMP_RET_USER_NOTIF` and returning `CONTINUE` has a classic multithreaded Time-of-Check to Time-of-Use (TOCTOU) race:
+On Linux, Landlock ABI v4 to v9 (Linux `6.7+`) restricts TCP `bind` and `connect` by port only (leaving UDP 53 DNS exfiltration and UDP 443 QUIC open), while Landlock ABI v10 (Linux `7.2+`) added UDP port rules (`LANDLOCK_ACCESS_NET_BIND_UDP` and `LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP`). Even on ABI v10+, Landlock filters by port number only, never by IP address or DNS name, so allowing port 443 or 53 cannot restrict destination hosts without a proxy or `netns`. Likewise, intercepting `connect()` with `SECCOMP_RET_USER_NOTIF` and returning `CONTINUE` has a classic multithreaded Time-of-Check to Time-of-Use (TOCTOU) race:
 
 1. Thread 1 calls `connect()` with `sockaddr` pointing to an allowed public IP and pauses for the supervisor.
 2. The supervisor inspects `sockaddr`, approves it, and replies `CONTINUE`.
 3. Before the kernel copies `sockaddr`, Thread 2 overwrites that same memory buffer with `169.254.169.254` or `127.0.0.1`.
 
-Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD`.
+Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD`. Also note `io_uring`: on Linux `>= 5.19`, `IORING_OP_SOCKET` and `IORING_OP_CONNECT` execute in kernel async workers without calling `socket()` or `connect()`. Any `seccomp` filter blocking `AF_UNIX`, `AF_VSOCK`, or `connect()` in Model 2 or Model 3 must also block `io_uring_setup` (`425`), `io_uring_enter` (`426`), and `io_uring_register` (`427`) (or set `kernel.io_uring_disabled=2`).
 
 Security breaks when: a profile leaves UDP open, allows wildcard local binds, or exposes debug ports like `localhost:9229`.
 
@@ -65,7 +65,7 @@ Security breaks when: a profile leaves UDP open, allows wildcard local binds, or
 
 Docker and Podman setups (such as Gemini CLI's `--sandbox` with `GEMINI_SANDBOX_PROXY_COMMAND`) place the container on an `--internal` bridge network with no default route to the internet. Only a proxy container attached to both the internal bridge and the external network can forward traffic.
 
-Security breaks when: the runtime skips `--internal` and injects `--add-host host.docker.internal:host-gateway`, exposing host services to the container.
+Security breaks when: the runtime skips `--internal` and injects `--add-host host.docker.internal:host-gateway`, exposing host services to the container, or when multiple untrusted agent containers share one `--internal` bridge (creating a shared L2 domain with east-west reachability and ARP spoofing unless `CAP_NET_RAW` is dropped and containers are separated).
 
 ### Model 5. Isolated `netns` or microVM with a TUN userspace TCP stack
 
@@ -86,15 +86,17 @@ Linux network namespaces are not available natively on macOS or Windows laptops.
 | Windows (native) | AppContainer capabilities + Windows Filtering Platform (WFP) | AppContainer network rules are coarse (internet vs private network) with no per-domain filtering unless paired with WFP | Hyper-V / WSL2 VM boundary or WFP-backed enterprise firewall |
 | Windows WSL2 | Linux kernel inside Hyper-V utility VM | `networkingMode=mirrored` shares host `localhost` and corporate VPN routes directly; **WSL interop (`binfmt_misc` -> `/run/WSL/*_interop`) lets a process inside an empty Linux `netns` execute `/mnt/c/Windows/System32/curl.exe` on the Windows host network stack** | Disable WSL interop inside sandboxes (`binfmt_misc` / mount isolation) or run inside an isolated Linux VM without host interop |
 
-## Five bypass paths to check first
+## Seven bypass paths to check first
 
-When testing any sandbox on Linux (or WSL2), check these five paths before trusting the perimeter:
+When testing any sandbox on Linux (or WSL2), check these seven paths before trusting the perimeter (`python3 probes/codex/socket_probe.py` automates checks 1, 2, 3, and 6):
 
 1. Host loopback leakage: compare `readlink /proc/self/ns/net` inside and outside the sandbox. If both inode numbers match, host `127.0.0.1` is reachable.
 2. Mounted Unix sockets and abstract sockets: abstract sockets (`\0name`) stay inside the `netns`, while path-based Unix sockets cross `netns` boundaries whenever the mount namespace exposes the path.
-3. Alternate socket families: test `AF_VSOCK` (`40`), `AF_NETLINK` (`16`), and `AF_INET6`. Blocking IPv4 while leaving IPv6 open lets dual-stack tools connect out.
+3. Alternate socket families and `io_uring`: test `AF_VSOCK` (`40`), `AF_NETLINK` (`16`), `AF_INET6`, and `io_uring_setup` (`425`). Blocking IPv4 while leaving IPv6 open lets dual-stack tools connect out; leaving `io_uring` open lets a process bypass `seccomp` rules on `socket()` and `connect()`.
 4. Silent unsandboxed fallback: on Ubuntu 24.04 and newer Debian hosts, AppArmor often restricts unprivileged user namespaces for `bwrap`. If a harness catches the `bwrap` error and falls back to the host shell, the command runs unsandboxed on the host without failing.
 5. WSL2 Windows interop sockets: on WSL2, check whether `/run/WSL/*_interop` or `/mnt/c/Windows/System32/curl.exe` is reachable from inside `unshare -Urn`; executing a `.exe` hands the socket straight back to the Windows host stack.
+6. Inherited non-`O_CLOEXEC` file descriptors (`/proc/self/fd/*`): live host TCP, D-Bus, X11, or MCP sockets inherited across `fork()`/`execve()` remain usable via `read()`/`write()` inside an empty `netns` + `seccomp` sandbox without calling `socket()` or `connect()`.
+7. `TIOCSTI` PTY escape: sandboxed CLI commands sharing the user's controlling terminal without `bwrap --new-session` / `setsid` (on kernels with `dev.tty.legacy_tiocsti=1`) can inject commands back into the parent shell's input buffer.
 
 <details class="self-check">
   <summary>Check your understanding (2 quick questions)</summary>

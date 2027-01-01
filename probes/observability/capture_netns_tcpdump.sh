@@ -54,6 +54,10 @@ NAT_ADDED=0
 cleanup() {
   [[ -n "${TCPDUMP_PID}" ]] && kill "${TCPDUMP_PID}" 2>/dev/null || true
   if [[ "${NAT_ADDED}" -eq 1 && -n "${NAT_IF}" ]]; then
+    iptables -D INPUT -i "${VETH_HOST}" -j DROP 2>/dev/null || true
+    for cidr in 169.254.0.0/16 100.64.0.0/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+      iptables -D FORWARD -i "${VETH_HOST}" -d "${cidr}" -j DROP 2>/dev/null || true
+    done
     iptables -D FORWARD -i "${NAT_IF}" -o "${VETH_HOST}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
     iptables -D FORWARD -i "${VETH_HOST}" -o "${NAT_IF}" -j ACCEPT 2>/dev/null || true
     iptables -t nat -D POSTROUTING -s "${SUBNET}.0/24" -o "${NAT_IF}" -j MASQUERADE 2>/dev/null || true
@@ -79,7 +83,13 @@ if [[ -n "${NAT_IF}" ]]; then
   ORIG_FWD="$(sysctl -n net.ipv4.ip_forward)"
   sysctl -qw net.ipv4.ip_forward=1
   iptables -t nat -A POSTROUTING -s "${SUBNET}.0/24" -o "${NAT_IF}" -j MASQUERADE
+  # Block the audited netns from reaching host 0.0.0.0 listeners on the veth IP,
+  # and block RFC 1918 / CGNAT / link-local / IMDS destinations across FORWARD.
+  iptables -I INPUT 1 -i "${VETH_HOST}" -j DROP
   iptables -I FORWARD 1 -i "${VETH_HOST}" -o "${NAT_IF}" -j ACCEPT
+  for cidr in 169.254.0.0/16 100.64.0.0/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+    iptables -I FORWARD 1 -i "${VETH_HOST}" -d "${cidr}" -j DROP
+  done
   iptables -I FORWARD 1 -i "${NAT_IF}" -o "${VETH_HOST}" -m state --state RELATED,ESTABLISHED -j ACCEPT
   NAT_ADDED=1
   mkdir -p "/etc/netns/${NS}"

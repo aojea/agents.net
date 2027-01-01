@@ -26,62 +26,62 @@ const isEs = lang === 'es';
     </defs>
 
     <!-- LEFT: Isolated Agent / Harness -->
-    <rect x="14" y="24" width="224" height="332" rx="8" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-dasharray="6 4" stroke-width="1.3" />
-    <text x="26" y="46" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">
+    <rect x="14" y="24" width="212" height="332" rx="8" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-dasharray="6 4" stroke-width="1.3" />
+    <text x="24" y="46" fill="var(--diag-amber)" font-size="9.5" font-weight="700" class="mono">
       {isEs ? 'SANDBOX / EJECUTOR SIN CLAVES' : 'SECRETLESS SANDBOX / HARNESS'}
     </text>
 
-    <rect x="24" y="64" width="204" height="110" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.2" />
-    <text x="34" y="84" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Agente + herramientas' : 'Agent Harness + Tools'}</text>
-    <text x="34" y="102" fill="var(--diag-muted)" font-size="9.5" class="mono">OPENAI_BASE_URL=http://gw</text>
-    <text x="34" y="118" fill="var(--diag-muted)" font-size="9.5" class="mono">ANTHROPIC_BASE_URL=http://gw</text>
-    <text x="34" y="136" fill="var(--diag-emerald)" font-size="9.8">{isEs ? '• Sin claves MaaS reales en env' : '• Zero real MaaS keys in env'}</text>
-    <text x="34" y="152" fill="var(--diag-emerald)" font-size="9.8">{isEs ? '• Sin CA MITM que instalar' : '• Zero MITM CA cert needed'}</text>
-    <text x="34" y="166" fill="var(--diag-muted)" font-size="9.4">{isEs ? '• Envía ID SPIFFE / JWT / Biscuit' : '• Sends SPIFFE / JWT / Biscuit'}</text>
+    <rect x="24" y="64" width="192" height="110" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.2" />
+    <text x="33" y="84" fill="var(--diag-text)" font-size="11.5" font-weight="700">{isEs ? 'Agente + herramientas' : 'Agent Harness + Tools'}</text>
+    <text x="33" y="102" fill="var(--diag-muted)" font-size="9" class="mono">OPENAI_BASE_URL=http://gw</text>
+    <text x="33" y="118" fill="var(--diag-muted)" font-size="9" class="mono">ANTHROPIC_BASE_URL=http://gw</text>
+    <text x="33" y="136" fill="var(--diag-emerald)" font-size="9.4">{isEs ? '• Sin claves MaaS reales en env' : '• Zero real MaaS keys in env'}</text>
+    <text x="33" y="152" fill="var(--diag-emerald)" font-size="9.4">{isEs ? '• Sin CA MITM que instalar' : '• Zero MITM CA cert needed'}</text>
+    <text x="33" y="166" fill="var(--diag-muted)" font-size="9.1">{isEs ? '• Envía ID SPIFFE / JWT / Biscuit' : '• Sends SPIFFE / JWT / Biscuit'}</text>
 
-    <rect x="24" y="196" width="204" height="72" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" />
-    <text x="34" y="216" fill="var(--diag-text)" font-size="11" font-weight="600">{isEs ? 'Transporte local limpio' : 'Clean Local Channel'}</text>
-    <text x="34" y="233" fill="var(--diag-muted)" font-size="9.8">{isEs ? 'Origen virtual interno o' : 'Internal virtual origin or'}</text>
-    <text x="34" y="248" fill="var(--diag-muted)" font-size="9.8" class="mono">AF_UNIX / AF_VSOCK</text>
+    <rect x="24" y="196" width="192" height="72" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" />
+    <text x="33" y="216" fill="var(--diag-text)" font-size="11" font-weight="600">{isEs ? 'Transporte local limpio' : 'Clean Local Channel'}</text>
+    <text x="33" y="233" fill="var(--diag-muted)" font-size="9.6">{isEs ? 'Origen virtual interno o' : 'Internal virtual origin or'}</text>
+    <text x="33" y="248" fill="var(--diag-muted)" font-size="9.6" class="mono">AF_UNIX / AF_VSOCK</text>
 
-    <rect x="24" y="284" width="204" height="58" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1" />
-    <text x="34" y="303" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">{isEs ? 'SALIDA DIRECTA BLOQUEADA' : 'DIRECT EGRESS BLOCKED'}</text>
-    <text x="34" y="320" fill="var(--diag-muted)" font-size="9.6">{isEs ? 'netns vacío frena Flujo 2 y 6' : 'Empty netns stops Flow 2 & 6'}</text>
-    <text x="34" y="334" fill="var(--diag-muted)" font-size="9.6">{isEs ? 'fuera de la pasarela' : 'from bypassing the gateway'}</text>
+    <rect x="24" y="284" width="192" height="58" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1" />
+    <text x="33" y="303" fill="var(--diag-rose)" font-size="9.5" font-weight="700" class="mono">{isEs ? 'SALIDA DIRECTA BLOQUEADA' : 'DIRECT EGRESS BLOCKED'}</text>
+    <text x="33" y="320" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'netns vacío frena Flujo 2 y 6' : 'Empty netns stops Flow 2 & 6'}</text>
+    <text x="33" y="334" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'fuera de la pasarela' : 'from bypassing the gateway'}</text>
 
-    <!-- Arrow Sandbox -> Gateway -->
-    <line x1="238" y1="150" x2="284" y2="150" stroke="var(--diag-blue)" stroke-width="2" marker-end="url(#lg-blue)" />
-    <text x="261" y="137" text-anchor="middle" fill="var(--diag-blue)" font-size="9.5" class="mono">{isEs ? 'ID carga' : 'ID'}</text>
-    <text x="261" y="167" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5" class="mono">mTLS/UDS</text>
+    <!-- Arrow Sandbox -> Gateway (70px channel) -->
+    <line x1="226" y1="150" x2="290" y2="150" stroke="var(--diag-blue)" stroke-width="2" marker-end="url(#lg-blue)" />
+    <text x="261" y="138" text-anchor="middle" fill="var(--diag-blue)" font-size="9" class="mono">{isEs ? 'ID carga' : 'ID'}</text>
+    <text x="261" y="167" text-anchor="middle" fill="var(--diag-muted)" font-size="8.6" class="mono">mTLS/UDS</text>
 
     <!-- MIDDLE: LLM & Agent Gateway -->
-    <rect x="290" y="24" width="308" height="332" rx="8" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.5" />
-    <text x="302" y="46" fill="var(--diag-emerald)" font-size="10.2" font-weight="700" class="mono">
+    <rect x="296" y="24" width="302" height="332" rx="8" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.5" />
+    <text x="308" y="46" fill="var(--diag-emerald)" font-size="10" font-weight="700" class="mono">
       {isEs ? 'PASARELA LLM Y DE AGENTES (CAPA L7)' : 'LLM & AGENT GATEWAY (L7 CONTROL POINT)'}
     </text>
-    <text x="302" y="64" fill="var(--diag-text)" font-size="11.5" font-weight="700">
+    <text x="308" y="64" fill="var(--diag-text)" font-size="11.2" font-weight="700">
       Envoy AI GW · agentgateway · GAIA · LiteLLM
     </text>
 
     <!-- Pipeline steps inside gateway -->
-    <rect x="302" y="78" width="284" height="52" rx="5" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1" />
-    <text x="312" y="97" fill="var(--diag-emerald)" font-size="9.8" font-weight="700" class="mono">{isEs ? '1. AUTENTICACIÓN Y AUTORIZACIÓN' : '1. AUTHN & AUTHORIZATION'}</text>
-    <text x="312" y="114" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'SPIFFE / OIDC / Biscuit · XAccessPolicy · cuota' : 'SPIFFE / OIDC / Biscuit · model & spend policy'}</text>
+    <rect x="308" y="78" width="278" height="52" rx="5" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1" />
+    <text x="318" y="97" fill="var(--diag-emerald)" font-size="9.6" font-weight="700" class="mono">{isEs ? '1. AUTENTICACIÓN Y AUTORIZACIÓN' : '1. AUTHN & AUTHORIZATION'}</text>
+    <text x="318" y="114" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'SPIFFE / OIDC / Biscuit · XAccessPolicy · cuota' : 'SPIFFE / OIDC / Biscuit · model & spend policy'}</text>
 
-    <rect x="302" y="140" width="284" height="56" rx="5" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1" />
-    <text x="312" y="159" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">{isEs ? '2. FILTRO DE FLUJO 3 Y DLP' : '2. FLOW 3 TOOL STRIP & DLP'}</text>
-    <text x="312" y="176" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'Elimina web_search, web_fetch, url_context y' : 'Strips web_search, web_fetch, url_context &'}</text>
-    <text x="312" y="190" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'MCP remoto no aprobado; aplica DLP' : 'unapproved remote MCP; runs prompt DLP'}</text>
+    <rect x="308" y="140" width="278" height="56" rx="5" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1" />
+    <text x="318" y="159" fill="var(--diag-rose)" font-size="9.6" font-weight="700" class="mono">{isEs ? '2. FILTRO DE FLUJO 3 Y DLP' : '2. FLOW 3 TOOL STRIP & DLP'}</text>
+    <text x="318" y="176" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'Elimina web_search, web_fetch, url_context y' : 'Strips web_search, web_fetch, url_context &'}</text>
+    <text x="318" y="190" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'MCP remoto no aprobado; aplica DLP' : 'unapproved remote MCP; runs prompt DLP'}</text>
 
-    <rect x="302" y="206" width="284" height="62" rx="5" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1" />
-    <text x="312" y="225" fill="var(--diag-blue)" font-size="9.8" font-weight="700" class="mono">{isEs ? '3. TRADUCCIÓN Y FIRMA DE CREDENCIALES' : '3. CREDENTIAL TRANSLATION & SIGNING'}</text>
-    <text x="312" y="242" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'Inyecta Bearer / x-api-key / x-goog-api-key,' : 'Injects Bearer / x-api-key / x-goog-api-key,'}</text>
-    <text x="312" y="257" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'canjea OIDC→STS/WIF o re-firma AWS SigV4' : 'exchanges OIDC→STS/WIF or re-signs SigV4'}</text>
+    <rect x="308" y="206" width="278" height="62" rx="5" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1" />
+    <text x="318" y="225" fill="var(--diag-blue)" font-size="9.6" font-weight="700" class="mono">{isEs ? '3. TRADUCCIÓN Y FIRMA DE CREDENCIALES' : '3. CREDENTIAL TRANSLATION & SIGNING'}</text>
+    <text x="318" y="242" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'Inyecta Bearer / x-api-key / x-goog-api-key,' : 'Injects Bearer / x-api-key / x-goog-api-key,'}</text>
+    <text x="318" y="257" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'canjea OIDC→STS/WIF o re-firma AWS SigV4' : 'exchanges OIDC→STS/WIF or re-signs SigV4'}</text>
 
-    <rect x="302" y="278" width="284" height="64" rx="5" fill="var(--diag-surface)" stroke="var(--diag-teal)" stroke-width="1" />
-    <text x="312" y="297" fill="var(--diag-teal)" font-size="9.8" font-weight="700" class="mono">{isEs ? '4. ENRUTADO INTELIGENTE Y AUDITORÍA' : '4. SMART ROUTING & AUDIT LOGS'}</text>
-    <text x="312" y="314" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'InferencePool / EPP (KV-cache y LoRA) sin búfer' : 'InferencePool / EPP (KV-cache, LoRA), no buffer'}</text>
-    <text x="312" y="329" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'para SSE / EventStream · log por actor y tarea' : 'on SSE / EventStream · per-actor audit log'}</text>
+    <rect x="308" y="278" width="278" height="64" rx="5" fill="var(--diag-surface)" stroke="var(--diag-teal)" stroke-width="1" />
+    <text x="318" y="297" fill="var(--diag-teal)" font-size="9.6" font-weight="700" class="mono">{isEs ? '4. ENRUTADO INTELIGENTE Y AUDITORÍA' : '4. SMART ROUTING & AUDIT LOGS'}</text>
+    <text x="318" y="314" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'InferencePool / EPP (KV-cache y LoRA) sin búfer' : 'InferencePool / EPP (KV-cache, LoRA), no buffer'}</text>
+    <text x="318" y="329" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'para SSE / EventStream · log por actor y tarea' : 'on SSE / EventStream · per-actor audit log'}</text>
 
     <!-- Arrows Gateway -> Right targets -->
     <line x1="598" y1="90" x2="642" y2="90" stroke="var(--diag-blue)" stroke-width="1.8" marker-end="url(#lg-blue)" />

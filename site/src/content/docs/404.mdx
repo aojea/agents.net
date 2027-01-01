@@ -2,6 +2,11 @@
 title: Page Not Found
 template: splash
 editUrl: false
+head:
+  - tag: meta
+    attrs:
+      name: robots
+      content: noindex
 hero:
   title: '404'
   tagline: That path does not exist on agents.net. Jump straight to a core section below.
@@ -10,6 +15,9 @@ hero:
       link: /agents.net/
       icon: left-arrow
       variant: primary
+    - text: Versión en español
+      link: /agents.net/es/
+      variant: secondary
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';

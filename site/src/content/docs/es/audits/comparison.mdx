@@ -5,6 +5,8 @@ description: "Comparativa empírica directa de OpenAI Codex CLI, Claude Code / s
 
 import AuditScorecardDiagram from '../../../../components/diagrams/AuditScorecardDiagram.astro';
 
+<div class="layer-meta"><span>Probado dic. 2026</span><span>6 plataformas</span><span>Binarios Linux + código fijado</span><span><a href="/agents.net/es/audits/methodology/">Método de auditoría</a></span></div>
+
 Pasamos seis plataformas de agentes de IA por la misma batería de pruebas en Linux con `strace`, `ss`, API falsa, proxy y `/proc`. Seis binarios se ejecutaron en pruebas reales en Linux (`codex-cli 0.180.0`, `@anthropic-ai/sandbox-runtime 0.0.83`, `opencode 2.7.0`, `agy 1.6.7`, `gemini-cli 0.74.1` y `openshell 0.1.15`), combinados con revisión de código fuente en commits fijados para `claude-code v2.1.358`, `sandbox-runtime v0.0.84`, `openclaw v2026.12.25` y `NemoClaw v0.1.3`.
 
 Cómo leer las cinco columnas de la matriz (consulta el [Glosario](/agents.net/es/glossary/) para cualquier sigla):
@@ -21,7 +23,7 @@ Cómo leer las cinco columnas de la matriz (consulta el [Glosario](/agents.net/e
 
 Si gestionas la seguridad de portátiles corporativos y buscas reglas concretas basadas en nuestras pruebas:
 
-1. Permite Codex CLI únicamente con el sandbox por defecto (`network_access=false`) junto a `codex-responses-api-proxy`, y prohíbe `sandbox_workspace_write.network_access=true`. Permite Claude Code solo con `srt >= 0.0.84`, `allowUnsandboxedCommands: false`, `failIfUnavailable: true` y los rangos RFC 1918 añadidos a `deniedResolvedAddresses`. Permite Gemini CLI solo bajo `--sandbox` con `GEMINI_SANDBOX_PROXY_COMMAND`, vigilando en macOS la exposición del puerto `:9229`. Para Antigravity CLI (`agy`), exige `--sandbox` o un envoltorio externo del SO, define política para `--remote-control` y `--remote-agent`, y saca su tráfico `HTTPS_PROXY` por un proxy de salida.
+1. Permite Codex CLI únicamente con el sandbox por defecto (`network_access=false`) junto a `codex-responses-api-proxy`, y prohíbe `sandbox_workspace_write.network_access=true`. Permite Claude Code solo con `srt >= 0.0.84`, `allowUnsandboxedCommands: false`, `failIfUnavailable: true` y los rangos RFC 1918, `100.64.0.0/10` y `0.0.0.0/8` añadidos a `deniedResolvedAddresses`. Permite Gemini CLI solo bajo `--sandbox` con `GEMINI_SANDBOX_PROXY_COMMAND`, vigilando en macOS la exposición del puerto `:9229`. Para Antigravity CLI (`agy`), exige `--sandbox` o un envoltorio externo del SO, define política para `--remote-control` y `--remote-agent`, y saca su tráfico `HTTPS_PROXY` por un proxy de salida.
 2. Exige un envoltorio de kernel externo para cualquier cliente sin aislamiento propio. No permitas ejecutar OpenCode sin aislamiento en portátiles gestionados sin `srt`, contenedor u OpenShell; bloquea OpenClaw independiente salvo que se ejecute dentro de OpenShell o NemoClaw.
 3. Saca las credenciales estáticas de producción (`AWS_*`, `GITHUB_TOKEN`, claves de API) del entorno del shell del agente, y pásalas a un proxy de frontera fuera del proceso (`codex-responses-api-proxy`, `srt proxy` o proveedores de OpenShell).
 4. Desactiva en tu pasarela LLM las herramientas web del proveedor en el Flujo 3 (`web_search`, `web_fetch`, `url_context`, `mcp` remoto) salvo aprobación explícita, porque el cortafuegos del portátil nunca verá ese tráfico.

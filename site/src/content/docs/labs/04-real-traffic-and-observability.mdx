@@ -22,7 +22,7 @@ Background reading: [How to audit any agent](/agents.net/audits/methodology/) (f
 ## Requirements
 
 - Steps 1 to 3 (no root required): Linux with `python3`, `strace`, `readelf` (or `objdump`), and `curl` (~4 minutes)
-- Steps 4 and 5 (optional, for real authenticated Stage 2 capture): Linux with `sudo`, kernel `>= 5.1` (`CONFIG_IO_URING=y`), `linux-headers-$(uname -r)` installed on disk, `bpftrace >= 0.18` (for `bswap()`), `iptables` (for `--nat`), `ip`, and `tcpdump`
+- Steps 4 and 5 (optional, for real authenticated Stage 2 capture): Linux with `sudo`, kernel `>= 6.4` for `io_uring_submit_req` (kernels `5.1` to `6.3` used `io_uring_submit_sqe`), `linux-headers-$(uname -r)` installed on disk, `bpftrace >= 0.15` (for `bswap()`), `iptables` (for `--nat`), `ip`, and `tcpdump`
 
 <Aside type="tip" title="Checkout prerequisite">
   Labs 4 and 5 run checked-in scripts from `probes/` on the `site` branch:
@@ -113,7 +113,7 @@ OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent-stage2.pcap -- <agent-command>
 ```
 
-Because `tcpdump` listens on the host-side `veth` peer outside the agent's `netns` (or better yet, on a hypervisor TAP or external PEP when defending against a compromised guest kernel), no user-space evasion inside the agent can hide a packet from the PCAP.
+Because `tcpdump` listens on the host-side `veth` peer outside the agent's `netns`, no user-space IP socket evasion (`TracerPid`, `io_uring`, or `PR_SET_DUMPABLE=0`) can hide TCP or UDP packets routed through the namespace. Under `--nat`, `capture_netns_tcpdump.sh` also adds `iptables` `INPUT` and `FORWARD` drops blocking host wildcard listeners, RFC 1918 LANs, `100.64.0.0/10`, and `169.254.0.0/16`. Keep one boundary caveat in mind: `ip netns exec` alone shares the host mount namespace, so for adversarial binaries you must also isolate mounts (`AF_UNIX` paths such as `/var/run/docker.sock` or `/run/dbus/system_bus_socket`) or capture on a hypervisor TAP outside a VM.
 
 ## Verify
 

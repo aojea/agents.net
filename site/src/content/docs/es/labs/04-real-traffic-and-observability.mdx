@@ -22,7 +22,7 @@ Lectura previa: [Cómo auditar cualquier agente](/agents.net/es/audits/methodolo
 ## Requisitos
 
 - Pasos 1 a 3 (sin `root`): Linux con `python3`, `strace`, `readelf` (u `objdump`) y `curl` (~4 minutos)
-- Pasos 4 y 5 (opcionales, para capturar sesiones reales de Fase 2): Linux con `sudo`, kernel `>= 5.1` (`CONFIG_IO_URING=y`), `linux-headers-$(uname -r)` instalado en disco, `bpftrace >= 0.18` (por `bswap()`), `iptables` (para `--nat`), `ip` y `tcpdump`
+- Pasos 4 y 5 (opcionales, para capturar sesiones reales de Fase 2): Linux con `sudo`, kernel `>= 6.4` para `io_uring_submit_req` (los kernels `5.1` a `6.3` usaban `io_uring_submit_sqe`), `linux-headers-$(uname -r)` instalado en disco, `bpftrace >= 0.15` (por `bswap()`), `iptables` (para `--nat`), `ip` y `tcpdump`
 
 <Aside type="tip" title="Requisito del repositorio">
   Los Labs 4 y 5 ejecutan scripts en `probes/` dentro de la rama `site`:
@@ -113,7 +113,7 @@ OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent-stage2.pcap -- <comando-agente>
 ```
 
-Como `tcpdump` escucha en el extremo `veth` del host fuera del `netns` del agente (o mejor aún, en la interfaz TAP del hipervisor o en un PEP externo si te proteges frente a un kernel de la máquina virtual comprometido), ninguna evasión en espacio de usuario puede esconder un paquete del PCAP.
+Como `tcpdump` escucha en el extremo `veth` del host fuera del `netns` del agente, ninguna evasión en espacio de usuario (`TracerPid`, `io_uring` ni `PR_SET_DUMPABLE=0`) oculta paquetes TCP o UDP que atraviesen el namespace. Bajo `--nat`, `capture_netns_tcpdump.sh` añade además reglas `iptables` `INPUT` y `FORWARD` para bloquear puertos en `0.0.0.0` del host, redes RFC 1918, `100.64.0.0/10` y `169.254.0.0/16`. Ten en cuenta un límite importante: `ip netns exec` por sí solo hereda el namespace de montaje del host, así que frente a binarios hostiles hay que aislar también los montajes (sockets `AF_UNIX` como `/var/run/docker.sock` o `/run/dbus/system_bus_socket`) o capturar sobre la interfaz TAP fuera de una VM.
 
 ## Verificación
 

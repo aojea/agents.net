@@ -29,7 +29,7 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/aojea/agents.net',
+          href: 'https://github.com/aojea/agents.net/tree/site',
         },
       ],
       editLink: {
@@ -69,6 +69,11 @@ export default defineConfig({
               label: 'Six Traffic Flows',
               translations: { es: 'Seis flujos de tráfico' },
               slug: 'stack/overview',
+            },
+            {
+              label: 'Threat Model and Trust Boundaries',
+              translations: { es: 'Modelo de amenazas y fronteras' },
+              slug: 'stack/threat-model',
             },
             {
               label: 'Sockets and OS Isolation',
@@ -205,18 +210,90 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Part 5. Fixing the Stack',
-          translations: { es: 'Parte 5. Cómo resolverlo' },
+          label: 'Part 5. Reference Architectures and Operations',
+          translations: { es: 'Parte 5. Arquitecturas y operación' },
           items: [
             {
-              label: 'Server Isolation and Agent Mesh',
-              translations: { es: 'Aislamiento en servidor y Agent Mesh' },
+              label: 'Topologies, Ecosystem, and Ops',
+              translations: { es: 'Topologías, ecosistema y operación' },
+              slug: 'architecture/topologies-and-operations',
+            },
+            {
+              label: 'Two-Tier Isolation and Agent Mesh',
+              translations: { es: 'Aislamiento en dos niveles y Agent Mesh' },
               slug: 'architecture/overview',
+            },
+          ],
+        },
+        {
+          label: 'Quick Reference',
+          translations: { es: 'Referencia rápida' },
+          items: [
+            {
+              label: 'Security Checklist and Env Vars',
+              translations: { es: 'Checklist de seguridad y variables' },
+              slug: 'reference/security-checklist',
+            },
+            {
+              label: 'Standards, RFCs, and Specs Index',
+              translations: { es: 'Índice de estándares, RFCs y specs' },
+              slug: 'reference/standards-index',
             },
           ],
         },
       ],
       head: [
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image',
+            content: 'https://aojea.github.io/agents.net/og-card.png',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:width',
+            content: '1200',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:height',
+            content: '630',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:alt',
+            content: 'agents.net: How AI Agents Use the Network, tested on real Linux kernels',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            name: 'twitter:image',
+            content: 'https://aojea.github.io/agents.net/og-card.png',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            name: 'theme-color',
+            content: '#0b0f17',
+            media: '(prefers-color-scheme: dark)',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            name: 'theme-color',
+            content: '#ffffff',
+            media: '(prefers-color-scheme: light)',
+          },
+        },
         {
           tag: 'link',
           attrs: {

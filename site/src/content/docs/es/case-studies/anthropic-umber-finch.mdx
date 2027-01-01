@@ -6,6 +6,8 @@ description: "Por qué el módulo de huella digital activado en remoto por Anthr
 import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
+<div class="layer-meta"><span>Caso de estudio</span><span>Dic. 2026</span><span><a href="/agents.net/es/labs/04-real-traffic-and-observability/">Lab 4</a> · <a href="/agents.net/es/audits/methodology/">Cómo auditar cualquier agente</a></span></div>
+
 Entre el 15 y el 27 de diciembre de 2026, Anthropic incluyó sin aviso un módulo antifraude llamado Umber Finch en las instalaciones de Claude Desktop para Windows, macOS y Linux. Varios investigadores independientes descubrieron el binario cifrado (`umber-finch.bin`) durante el fin de semana de Navidad, lo que desató fuertes críticas (muchos usuarios lo tacharon de spyware o "rootkit") hasta que Anthropic desactivó el disparador remoto, eliminó el módulo y se comprometió a borrar los datos recogidos.
 
 Técnicamente, Umber Finch no era un rootkit de kernel: se ejecutaba con los privilegios normales de usuario dentro de la aplicación Electron, sin tocar el núcleo del sistema operativo. Aun así, desde el punto de vista de la auditoría de red de agentes, su forma de activarse desmonta una de las suposiciones más habituales al probar clientes de IA.
@@ -70,5 +72,6 @@ sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/flo
 1. Conserva los servidores de prueba de Fase 1 para validar rápidamente el cliente local sin gastar APIs, y complétalos siempre con capturas de Fase 2 durante sesiones autenticadas reales de varios minutos (consulta [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) y el [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/)).
 2. Asume que cualquier aplicación de escritorio de código cerrado puede activar telemetría latente del Flujo 6 desde el servidor mediante opciones remotas (feature flags). Una revisión única el día de la instalación caduca en cuanto el proveedor activa un indicador remoto.
 3. Aplica denegación por defecto en una frontera externa al proceso del agente (para que cualquier receptor de telemetría desconocido reciba `403` aunque se desbloquee en remoto) y mantén las credenciales sensibles, el acceso al TPM y la red corporativa separados del entorno donde se ejecuta el agente.
+4. Vigila la multiplexación del Flujo 6 en el mismo dominio: si un proveedor envía telemetría al mismo host que la inferencia del Flujo 1 (por ejemplo, `api.anthropic.com/v1/telemetry` junto a `/v1/messages`), una lista blanca L4/SNI por dominio no distingue ambos flujos. Cortar la telemetría sin romper la inferencia exige fijar rutas L7 en una [pasarela LLM](/agents.net/es/stack/llm-gateways/) de origen virtual.
 
-Siguiente: descubre cómo resolver estas brechas en servidores y entre redes en [Aislamiento en servidor y Agent Mesh](/agents.net/es/architecture/overview/).
+Siguiente: compara patrones neutrales de despliegue y operación en [Topologías de referencia, ecosistema y operación](/agents.net/es/architecture/topologies-and-operations/).

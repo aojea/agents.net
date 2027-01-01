@@ -51,13 +51,13 @@ Compromiso funcional: las herramientas que ignoran `HTTP_PROXY` se quedan sin sa
 
 En macOS, `sandbox-exec` (marcado como obsoleto por Apple, aunque sigue presente en clientes con perfiles Seatbelt) filtra `network-outbound`, `network-inbound` y `network-bind` por IP y puerto directamente en el kernel, sin namespaces de Linux. Como Seatbelt no filtra por nombres DNS, los perfiles `*-proxied` restringen la salida a `localhost:<puerto>`.
 
-En Linux, Landlock (desde ABI v4) permite acotar `bind` y `connect` de TCP por puerto, pero solo cubre TCP: UDP 53 (exfiltración DNS) y QUIC (UDP 443) siguen abiertos si no se combinan con `netns` o `seccomp`. Del mismo modo, interceptar `connect()` con `SECCOMP_RET_USER_NOTIF` y responder `CONTINUE` sufre una condición de carrera Time-of-Check to Time-of-Use (TOCTOU) en procesos multihilo:
+En Linux, Landlock ABI v4 a v9 (Linux `6.7+`) restringe `bind` y `connect` de TCP por puerto (dejando abiertos UDP 53 y QUIC en UDP 443), mientras que Landlock ABI v10 (Linux `7.2+`) añadió filtrado de puertos UDP (`LANDLOCK_ACCESS_NET_BIND_UDP` y `LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP`). Incluso en ABI v10+, Landlock filtra solo por número de puerto y nunca por IP o nombre DNS, de modo que permitir el puerto 443 o 53 no restringe el host destino sin un proxy o `netns`. Del mismo modo, interceptar `connect()` con `SECCOMP_RET_USER_NOTIF` y responder `CONTINUE` sufre una condición de carrera Time-of-Check to Time-of-Use (TOCTOU) en procesos multihilo:
 
 1. El hilo 1 llama a `connect()` con un `sockaddr` que apunta a una IP pública permitida y se detiene a esperar al supervisor.
 2. El supervisor revisa `sockaddr`, lo aprueba y responde `CONTINUE`.
 3. Antes de que el kernel lea `sockaddr`, el hilo 2 sobrescribe ese mismo búfer de memoria con `169.254.169.254` o `127.0.0.1`.
 
-Los supervisores seguros evitan `CONTINUE`: abren la conexión aprobada en el propio supervisor e inyectan el descriptor de socket ya listo en el hijo con `SECCOMP_IOCTL_NOTIF_ADDFD`.
+Los supervisores seguros evitan `CONTINUE`: abren la conexión aprobada en el propio supervisor e inyectan el descriptor de socket ya listo en el hijo con `SECCOMP_IOCTL_NOTIF_ADDFD`. Vigila además `io_uring`: desde Linux `5.19`, `IORING_OP_SOCKET` e `IORING_OP_CONNECT` se ejecutan en hilos asíncronos del kernel sin invocar `socket()` ni `connect()`. Todo filtro `seccomp` que bloquee `AF_UNIX`, `AF_VSOCK` o `connect()` en el Modelo 2 o 3 debe bloquear también `io_uring_setup` (`425`), `io_uring_enter` (`426`) e `io_uring_register` (`427`) (o fijar `kernel.io_uring_disabled=2`).
 
 La seguridad falla cuando: el perfil deja UDP abierto, permite `bind` en cualquier interfaz o deja puertos de depuración como `localhost:9229` expuestos.
 
@@ -65,7 +65,7 @@ La seguridad falla cuando: el perfil deja UDP abierto, permite `bind` en cualqui
 
 Las configuraciones con Docker o Podman (como el modo `--sandbox` de Gemini CLI junto a `GEMINI_SANDBOX_PROXY_COMMAND`) colocan el contenedor en una red puente `--internal` sin ruta por defecto a internet. Solo un contenedor proxy conectado a ambas redes puede sacar tráfico al exterior.
 
-La seguridad falla cuando: el entorno omite `--internal` e inyecta `--add-host host.docker.internal:host-gateway`, abriendo los servicios del host al contenedor.
+La seguridad falla cuando: el entorno omite `--internal` e inyecta `--add-host host.docker.internal:host-gateway`, abriendo los servicios del host al contenedor, o cuando varios contenedores de agentes no fiables comparten un mismo puente `--internal` (creando un dominio L2 común con acceso lateral y riesgo de suplantación ARP salvo que se elimine `CAP_NET_RAW` y se separen las redes).
 
 ### Modelo 5. `netns` aislado o microVM con pila TCP/IP en espacio de usuario
 
@@ -86,15 +86,17 @@ Los namespaces de red de Linux no existen de forma nativa en portátiles macOS o
 | Windows (nativo) | Capacidades AppContainer + Windows Filtering Platform (WFP) | Las reglas de AppContainer son gruesas (internet frente a red privada) y no filtran dominios sin WFP | Límite de máquina virtual Hyper-V / WSL2 o cortafuegos empresarial sobre WFP |
 | Windows WSL2 | Kernel Linux dentro de una VM Hyper-V | `networkingMode=mirrored` comparte `localhost` y las rutas VPN del host; **la interoperabilidad WSL (`binfmt_misc` -> `/run/WSL/*_interop`) permite a un proceso en un `netns` Linux vacío ejecutar `/mnt/c/Windows/System32/curl.exe` sobre la red del host Windows** | Desactivar la interoperabilidad WSL dentro del sandbox o usar una VM Linux aislada sin puente al host |
 
-## Cinco vías de escape que conviene probar primero
+## Siete vías de escape que conviene probar primero
 
-Antes de fiarte de cualquier sandbox en Linux (o WSL2), comprueba estos cinco puntos:
+Antes de fiarte de cualquier sandbox en Linux (o WSL2), comprueba estos siete puntos (`python3 probes/codex/socket_probe.py` automatiza los puntos 1, 2, 3 y 6):
 
 1. Fuga hacia el `loopback` del host: compara `readlink /proc/self/ns/net` dentro y fuera del sandbox. Si el número de inodo coincide, el hijo llega a `127.0.0.1` del host.
 2. Sockets Unix montados frente a sockets abstractos: los sockets abstractos (`\0nombre`) se quedan dentro del `netns`, pero los sockets en ruta de fichero cruzan namespaces siempre que el montaje los deje visibles.
-3. Familias de sockets alternativas: prueba `AF_VSOCK` (`40`), `AF_NETLINK` (`16`) y `AF_INET6`. Cortar IPv4 dejando IPv6 abierto permite salir sin obstáculo en redes duales.
+3. Familias de sockets alternativas e `io_uring`: prueba `AF_VSOCK` (`40`), `AF_NETLINK` (`16`), `AF_INET6` e `io_uring_setup` (`425`). Cortar IPv4 dejando IPv6 abierto permite salir en redes duales; dejar `io_uring` abierto permite esquivar filtros `seccomp` sobre `socket()` y `connect()`.
 4. Caída silenciosa sin sandbox: en Ubuntu 24.04 y Debian recientes, AppArmor restringe a menudo los user namespaces sin privilegios para `bwrap`. Si el cliente captura el error y recurre al shell normal, el comando se ejecuta sin aislamiento y sin avisar.
 5. Interoperabilidad Windows en WSL2: en WSL2, comprueba si `/run/WSL/*_interop` o `/mnt/c/Windows/System32/curl.exe` siguen accesibles desde `unshare -Urn`; lanzar un `.exe` devuelve el socket a la pila de red de Windows.
+6. Descriptores de archivo heredados sin `O_CLOEXEC` (`/proc/self/fd/*`): los sockets TCP, D-Bus, X11 o MCP heredados al hacer `fork()`/`execve()` siguen utilizándose con `read()`/`write()` dentro de un `netns` vacío con `seccomp` sin volver a invocar `socket()` ni `connect()`.
+7. Escape de terminal por `TIOCSTI`: los comandos aislados que comparten la PTY del usuario sin `bwrap --new-session` ni `setsid` (en kernels con `dev.tty.legacy_tiocsti=1`) pueden inyectar comandos de vuelta en la entrada del shell padre.
 
 <details class="self-check">
   <summary>Comprueba lo aprendido (2 preguntas rápidas)</summary>

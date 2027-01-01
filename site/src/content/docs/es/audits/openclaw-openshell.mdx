@@ -6,7 +6,9 @@ description: "Por qué las empresas envuelven agentes con controles en JS como O
 import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-<div class="layer-meta"><span>CLI real + código</span><span>OpenShell 0.1.15</span><span>OpenClaw v2026.12.25</span></div>
+<div class="layer-meta"><span>CLI real + código</span><span>OpenShell 0.1.15</span><span>OpenClaw v2026.12.25</span><span>Linux</span><span>Fase 1</span><span>Probado dic. 2026</span></div>
+
+Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Método: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/)
 
 ## Tres hallazgos principales (`OpenShell 0.1.15` y `OpenClaw v2026.12.25`)
 
@@ -73,7 +75,7 @@ Error: network policy 'broken_tls': endpoint 0: unknown tls value 'terminate';
 Policy is valid (offline): url-in-host.yaml
 ```
 
-El segundo resultado deja claro por qué conviene validar las políticas contra una pasarela real o con `openshell-prover`: la validación sin conexión todavía no rechaza nombres de host mal formados que incluyan esquema y ruta.
+El segundo resultado deja claro por qué conviene validar las políticas contra una pasarela real o con `openshell-prover`: la validación sin conexión todavía no rechaza nombres de host mal formados que incluyan esquema y ruta. En producción conviene aplicar además dos ajustes al YAML anterior: usa `landlock.compatibility: hard_requirement` en vez de `best_effort` para fallar cerrado en kernels sin Landlock, y ten presente que las reglas ligadas a la ruta del binario (`/usr/bin/curl`) solo aguantan si el sandbox bloquea `LD_PRELOAD`, enlazadores dinámicos alternativos y rutas de binarios escribibles.
 
 ## Prueba 2. Exigencia de mTLS en `openshell status`
 
@@ -114,4 +116,4 @@ Un apunte sobre `NVIDIA/NemoClaw` (`v0.1.3`, HEAD `c03c439c`, que empaqueta Open
 OPENSHELL_BIN=/ruta/a/openshell bash probes/openshell/run_audit.sh
 ```
 
-Siguiente: [La DGT y el asistente ARTEX](/agents.net/es/case-studies/dgt-artex/).
+Siguiente: [La DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/).

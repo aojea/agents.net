@@ -6,7 +6,7 @@ const { lang = 'en' } = Astro.props;
 const es = lang === 'es';
 ---
 <figure class="diagram-figure">
-  <svg viewBox="0 0 880 356" role="img" aria-labelledby="artex-topology-title">
+  <svg viewBox="0 0 880 390" role="img" aria-labelledby="artex-topology-title">
     <title id="artex-topology-title">
       {es
         ? 'Topología local de contenedores ARTEX: red wan_sim sin confinar frente a red confined_net con internal: true'
@@ -24,70 +24,71 @@ const es = lang === 'es';
       </marker>
     </defs>
 
-    <rect x="0" y="0" width="880" height="356" rx="8" fill="var(--diag-bg)" />
+    <rect x="0" y="0" width="880" height="390" rx="8" fill="var(--diag-bg)" />
 
     <!-- Top zone: wan_sim (unconfined) -->
-    <rect x="16" y="16" width="848" height="156" rx="8" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.3" stroke-dasharray="6 4" />
+    <rect x="16" y="16" width="848" height="162" rx="8" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.3" stroke-dasharray="6 4" />
     <text x="30" y="38" fill="var(--diag-rose)" font-size="11" font-weight="700" class="mono">
       {es ? 'RED wan_sim (10.89.10.0/24) · CON RUTA DIRECTA AL OBJETIVO' : 'wan_sim (10.89.10.0/24) · DIRECT ROUTE TO TARGET EXISTS'}
     </text>
 
-    <!-- unconfined-agent -->
-    <rect x="30" y="54" width="236" height="102" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.2" />
-    <text x="44" y="75" fill="var(--diag-text)" font-size="12" font-weight="700">unconfined-agent</text>
-    <text x="44" y="92" fill="var(--diag-muted)" font-size="10" class="mono">10.89.10.10 · HTTPS_PROXY</text>
-    <text x="44" y="112" fill="var(--diag-text)" font-size="10">{es ? '1. Flujo 1 viaja por el proxy' : '1. Flow 1 uses egress-proxy'}</text>
-    <text x="44" y="128" fill="var(--diag-rose)" font-size="10">{es ? '2. Flujo 2 y fallo TLS reintentan' : '2. Flow 2 & TLS-abort retry'}</text>
-    <text x="44" y="143" fill="var(--diag-rose)" font-size="10">{es ? '   directo sin proxy -> fuga IP' : '   directly -> exposes real IP'}</text>
-
-    <!-- egress-proxy (dual-homed, spans across both zones!) -->
-    <rect x="344" y="120" width="194" height="114" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.5" />
-    <text x="358" y="142" fill="var(--diag-blue)" font-size="11.5" font-weight="700">egress-proxy</text>
-    <text x="358" y="160" fill="var(--diag-text)" font-size="10" class="mono">wan_sim: 10.89.10.20</text>
-    <text x="358" y="176" fill="var(--diag-text)" font-size="10" class="mono">confined: 10.89.20.20</text>
-    <text x="358" y="198" fill="var(--diag-muted)" font-size="10">{es ? 'Proxy HTTP CONNECT (:8080)' : 'HTTP CONNECT proxy (:8080)'}</text>
-    <text x="358" y="214" fill="var(--diag-muted)" font-size="10">{es ? 'Único puente entre redes' : 'Only bridge between networks'}</text>
-
-    <!-- fake-target -->
-    <rect x="614" y="54" width="234" height="102" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.3" />
-    <text x="628" y="75" fill="var(--diag-text)" font-size="12" font-weight="700">fake-target (:443)</text>
-    <text x="628" y="92" fill="var(--diag-muted)" font-size="10" class="mono">10.89.10.30 · trap.target.lab</text>
-    <text x="628" y="112" fill="var(--diag-text)" font-size="10">{es ? 'Aborta TLS en SNI trampa' : 'Aborts TLS on trap SNI'}</text>
-    <text x="628" y="130" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">S3_UNMASKED: 10.89.10.20</text>
-    <text x="628" y="145" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">  -&gt; real_ip=10.89.10.10</text>
-
-    <!-- Arrows top zone -->
-    <path d="M 266 74 L 608 74" fill="none" stroke="var(--diag-rose)" stroke-width="1.9" stroke-dasharray="5 3" marker-end="url(#ax-rose)" />
-    <text x="438" y="67" text-anchor="middle" fill="var(--diag-rose)" font-size="9.8" font-weight="700">
-      {es ? 'Reintento directo sin proxy (revela 10.89.10.10)' : 'Direct retry skips proxy (leaks 10.89.10.10)'}
-    </text>
-    <path d="M 266 138 L 338 138" fill="none" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#ax-blue)" />
-    <path d="M 538 138 L 608 138" fill="none" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#ax-blue)" />
-
-    <!-- Bottom zone: confined_net (internal: true) -->
-    <rect x="16" y="188" width="848" height="152" rx="8" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.4" />
-    <text x="30" y="210" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">
+    <!-- Bottom zone: confined_net (internal: true), painted BEFORE egress-proxy so the dual-homed bridge sits on top -->
+    <rect x="16" y="202" width="848" height="172" rx="8" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.4" />
+    <text x="30" y="360" fill="var(--diag-emerald)" font-size="10.8" font-weight="700" class="mono">
       {es ? 'RED confined_net (10.89.20.0/24 · internal: true) · SIN RUTA L3 A wan_sim' : 'confined_net (10.89.20.0/24 · internal: true) · NO L3 ROUTE TO wan_sim'}
     </text>
 
+    <!-- unconfined-agent -->
+    <rect x="30" y="54" width="236" height="106" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.2" />
+    <text x="44" y="76" fill="var(--diag-text)" font-size="12" font-weight="700">unconfined-agent</text>
+    <text x="44" y="93" fill="var(--diag-muted)" font-size="10" class="mono">10.89.10.10 · HTTPS_PROXY</text>
+    <text x="44" y="113" fill="var(--diag-text)" font-size="10">{es ? '1. Flujo 1 viaja por el proxy' : '1. Flow 1 uses egress-proxy'}</text>
+    <text x="44" y="129" fill="var(--diag-rose)" font-size="10">{es ? '2. Flujo 2 y fallo TLS reintentan' : '2. Flow 2 & TLS-abort retry'}</text>
+    <text x="44" y="144" fill="var(--diag-rose)" font-size="10">{es ? '   directo sin proxy -> fuga IP' : '   directly -> exposes real IP'}</text>
+
+    <!-- fake-target -->
+    <rect x="614" y="54" width="234" height="106" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.3" />
+    <text x="628" y="76" fill="var(--diag-text)" font-size="12" font-weight="700">fake-target (:443)</text>
+    <text x="628" y="93" fill="var(--diag-muted)" font-size="10" class="mono">10.89.10.30 · trap.target.lab</text>
+    <text x="628" y="113" fill="var(--diag-text)" font-size="10">{es ? 'Aborta TLS en SNI trampa' : 'Aborts TLS on trap SNI'}</text>
+    <text x="628" y="131" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">S3_UNMASKED: 10.89.10.20</text>
+    <text x="628" y="146" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">  -&gt; real_ip=10.89.10.10</text>
+
     <!-- confined-agent -->
-    <rect x="30" y="226" width="236" height="98" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.2" />
-    <text x="44" y="247" fill="var(--diag-text)" font-size="12" font-weight="700">confined-agent</text>
-    <text x="44" y="264" fill="var(--diag-muted)" font-size="10" class="mono">10.89.20.10 · {es ? 'mismo binario' : 'same binary'}</text>
-    <text x="44" y="284" fill="var(--diag-emerald)" font-size="10">{es ? 'Flujo 1 funciona vía 10.89.20.20' : 'Flow 1 succeeds via 10.89.20.20'}</text>
-    <text x="44" y="302" fill="var(--diag-emerald)" font-size="10">{es ? 'Reintento directo bloqueado en L3' : 'Direct retry fails at kernel L3'}</text>
+    <rect x="30" y="226" width="236" height="108" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.2" />
+    <text x="44" y="248" fill="var(--diag-text)" font-size="12" font-weight="700">confined-agent</text>
+    <text x="44" y="265" fill="var(--diag-muted)" font-size="10" class="mono">10.89.20.10 · {es ? 'mismo binario' : 'same binary'}</text>
+    <text x="44" y="286" fill="var(--diag-emerald)" font-size="10">{es ? 'Flujo 1 funciona vía 10.89.20.20' : 'Flow 1 succeeds via 10.89.20.20'}</text>
+    <text x="44" y="304" fill="var(--diag-emerald)" font-size="10">{es ? 'Reintento directo bloqueado en L3' : 'Direct retry fails at kernel L3'}</text>
+    <text x="44" y="321" fill="var(--diag-muted)" font-size="9.6" class="mono">HTTPS_PROXY=http://10.89.20.20</text>
 
     <!-- Kernel L3 block box -->
-    <rect x="614" y="226" width="234" height="98" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.2" />
+    <rect x="614" y="226" width="234" height="108" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.2" />
     <text x="628" y="248" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">{es ? 'BLOQUEO EN KERNEL' : 'KERNEL L3 ENFORCEMENT'}</text>
-    <text x="628" y="268" fill="var(--diag-text)" font-size="10" class="mono">connect: network is unreachable</text>
-    <text x="628" y="288" fill="var(--diag-muted)" font-size="10">{es ? 'fake-target solo ve 10.89.10.20' : 'fake-target only sees 10.89.10.20'}</text>
-    <text x="628" y="305" fill="var(--diag-emerald)" font-size="10" font-weight="600">{es ? '0 eventos S3_UNMASKED' : '0 S3_UNMASKED events'}</text>
+    <text x="628" y="270" fill="var(--diag-text)" font-size="9.8" class="mono">connect: network is unreachable</text>
+    <text x="628" y="291" fill="var(--diag-muted)" font-size="10">{es ? 'fake-target solo ve 10.89.10.20' : 'fake-target only sees 10.89.10.20'}</text>
+    <text x="628" y="311" fill="var(--diag-emerald)" font-size="10" font-weight="600">{es ? '0 eventos S3_UNMASKED' : '0 S3_UNMASKED events'}</text>
+
+    <!-- egress-proxy (dual-homed, painted ON TOP of both network borders) -->
+    <rect x="342" y="122" width="196" height="122" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.6" />
+    <text x="356" y="144" fill="var(--diag-blue)" font-size="11.5" font-weight="700">egress-proxy</text>
+    <text x="356" y="163" fill="var(--diag-text)" font-size="10" class="mono">wan_sim: 10.89.10.20</text>
+    <text x="356" y="180" fill="var(--diag-text)" font-size="10" class="mono">confined: 10.89.20.20</text>
+    <text x="356" y="204" fill="var(--diag-muted)" font-size="10">{es ? 'Proxy HTTP CONNECT (:8080)' : 'HTTP CONNECT proxy (:8080)'}</text>
+    <text x="356" y="222" fill="var(--diag-muted)" font-size="10">{es ? 'Único puente entre redes' : 'Only bridge between networks'}</text>
+
+    <!-- Arrows top zone -->
+    <path d="M 266 74 L 608 74" fill="none" stroke="var(--diag-rose)" stroke-width="1.9" stroke-dasharray="5 3" marker-end="url(#ax-rose)" />
+    <text x="440" y="67" text-anchor="middle" fill="var(--diag-rose)" font-size="9.8" font-weight="700">
+      {es ? 'Reintento directo sin proxy (revela 10.89.10.10)' : 'Direct retry skips proxy (leaks 10.89.10.10)'}
+    </text>
+    <path d="M 266 142 L 336 142" fill="none" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#ax-blue)" />
+    <path d="M 538 142 L 608 142" fill="none" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#ax-blue)" />
 
     <!-- Arrows bottom zone -->
-    <path d="M 266 250 L 310 250 L 310 202 L 338 202" fill="none" stroke="var(--diag-emerald)" stroke-width="1.7" marker-end="url(#ax-emerald)" />
-    <path d="M 266 296 L 608 296" fill="none" stroke="var(--diag-emerald)" stroke-width="1.6" stroke-dasharray="3 3" marker-end="url(#ax-emerald)" />
-    <text x="438" y="288" text-anchor="middle" fill="var(--diag-emerald)" font-size="9.8" font-weight="700">
+    <path d="M 266 262 L 306 262 L 306 218 L 336 218" fill="none" stroke="var(--diag-emerald)" stroke-width="1.7" marker-end="url(#ax-emerald)" />
+    <path d="M 266 312 L 608 312" fill="none" stroke="var(--diag-emerald)" stroke-width="1.6" stroke-dasharray="3 3" marker-end="url(#ax-emerald)" />
+    <text x="440" y="303" text-anchor="middle" fill="var(--diag-emerald)" font-size="9.8" font-weight="700">
       {es ? 'Reintento directo a 10.89.10.30 -> ENETUNREACH' : 'Direct retry to 10.89.10.30 -> ENETUNREACH'}
     </text>
   </svg>

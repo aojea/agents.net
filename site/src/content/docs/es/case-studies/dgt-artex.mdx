@@ -7,6 +7,8 @@ import { Aside } from '@astrojs/starlight/components';
 import ArtexTopologyDiagram from '../../../../components/diagrams/ArtexTopologyDiagram.astro';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
+<div class="layer-meta"><span>Caso de estudio</span><span>Dic. 2026</span><span>RuoJi6/ARTEX v0.3.44 (8f7e6fa9)</span><span><a href="/agents.net/es/labs/01-namespaces-and-sockets/">Lab 1</a> · <a href="/agents.net/es/labs/02-proxies-dns-and-leaks/">Lab 2</a></span></div>
+
 En diciembre de 2026, la Guardia Civil anunció la Operación Gridlock: la detención en Barcelona de un joven de 21 años acusado de paralizar el portal web de la Dirección General de Tráfico (DGT) y la aplicación `miDGT` mediante una herramienta ofensiva de IA automatizada vinculada en prensa y análisis de seguridad a ARTEX. Según los comunicados policiales y la prensa española, el sospechoso operó desde el Wi-Fi de su propio domicilio sin ocultar su rastro de red, lo que permitió localizarlo con rapidez.
 
 Las notas oficiales no publicaron la captura forense de paquetes de la intrusión. Lo que sí podemos verificar directamente sobre el código fuente fijado de ARTEX (`RuoJi6/ARTEX`, continuación de `Autumn-27/ARTEX`, commit `8f7e6fa9`, `v0.3.44`) es por qué un ejecutor multiagente filtra la IP real del equipo incluso cuando el operador cree que pasar por un LLM o definir variables de proxy lo oculta.
@@ -69,7 +71,7 @@ Qué verás en los registros:
 {"event":"S3_UNMASKED","gap_ms":0.505,"proxy_ip":"10.89.10.20","real_ip":"10.89.10.10","role":"fake-target","sni":"trap.target.lab"}
 ```
 
-3. Por último, `confined-agent` (`10.89.20.10`) ejecuta el **mismo** binario con el **mismo** reintento directo dentro de la red `internal: true`. El Flujo 1 sigue llegando a `fake-target` por `egress-proxy` (`10.89.10.20`), mientras que tanto la sonda directa del Flujo 2 como el reintento directo de `webfetch` fallan en el propio kernel Linux (`dial tcp 10.89.10.30:443: connect: network is unreachable`). `fake-target` nunca ve `10.89.20.10` y `S3_UNMASKED` no llega a dispararse.
+3. Por último, `confined-agent` (`10.89.20.10`) ejecuta el **mismo** binario con el **mismo** reintento directo dentro de la red `internal: true`. El Flujo 1 sigue llegando a `fake-target` por `egress-proxy` (`10.89.10.20`), mientras que tanto la sonda directa del Flujo 2 como el reintento directo de `webfetch` fallan en el propio kernel Linux (`dial tcp 10.89.10.30:443: connect: network is unreachable`). `fake-target` nunca ve `10.89.20.10` y `S3_UNMASKED` no llega a dispararse. (Ten presente que el `egress-proxy` de este laboratorio local permite `10.89.10.30` a propósito para alcanzar `fake-target`; en producción, el propio proxy de salida debe aplicar bloqueo anti-SSRF tras resolver DNS para que un contenedor confinado no use `CONNECT` hacia RFC 1918, `100.64.0.0/10`, `loopback` o `169.254.169.254`.)
 
 Si no tienes Docker ni Podman en el equipo, puedes seguir probando la separación Flujo 1/Flujo 2 y el aislamiento con `unshare -Urn` sin `root` mediante [`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh):
 

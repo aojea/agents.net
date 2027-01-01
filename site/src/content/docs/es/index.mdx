@@ -2,9 +2,14 @@
 title: Redes para agentes al detalle
 description: "Cómo tocan los agentes de IA los sockets de Linux, el DNS, los proxies y las credenciales, verificado con capturas reales de strace, laboratorios ejecutables, auditorías de plataformas y casos de estudio."
 template: splash
+head:
+  - tag: meta
+    attrs:
+      property: og:type
+      content: website
 hero:
   title: Cómo usan la red los agentes de IA
-  tagline: Capturas reales de strace, laboratorios ejecutables en Linux, auditorías empíricas de seis plataformas de agentes y análisis de incidentes reales.
+  tagline: Probado en kernels Linux reales, sin diapositivas. Capturas reales de strace, laboratorios ejecutables, auditorías empíricas de seis plataformas y análisis de incidentes reales.
   actions:
     - text: Empezar por los seis flujos
       link: /agents.net/es/stack/overview/
@@ -13,8 +18,8 @@ hero:
     - text: Ver la comparativa de plataformas
       link: /agents.net/es/audits/comparison/
       variant: secondary
-    - text: Glosario y mapa conceptual
-      link: /agents.net/es/glossary/
+    - text: Lista de seguridad
+      link: /agents.net/es/reference/security-checklist/
       variant: minimal
 ---
 
@@ -45,16 +50,17 @@ Un prompt nunca es una sola petición HTTPS. Un agente abre sockets por seis rut
 
 ## Elige tu punto de entrada
 
+<div class="persona-grid">
 <CardGrid>
   <Card title="CISO o responsable de seguridad" icon="approve-check-circle">
     <Badge text="~5 min" variant="note" />
 
-    Empieza por la [comparativa de plataformas y política para portátiles](/agents.net/es/audits/comparison/), los [casos de estudio reales](/agents.net/es/case-studies/dgt-artex/) y la [arquitectura de servidor y malla](/agents.net/es/architecture/overview/).
+    Empieza por la [comparativa de plataformas](/agents.net/es/audits/comparison/), la [lista de seguridad](/agents.net/es/reference/security-checklist/), los [casos de estudio](/agents.net/es/case-studies/dgt-artex/) y las [topologías de referencia](/agents.net/es/architecture/topologies-and-operations/).
   </Card>
   <Card title="Ingeniería de plataforma" icon="laptop">
     <Badge text="~15 min" variant="tip" />
 
-    Lee [Seis flujos de tráfico](/agents.net/es/stack/overview/), ten a mano el [glosario](/agents.net/es/glossary/) y ejecuta del [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) al [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) en Linux.
+    Lee [Seis flujos de tráfico](/agents.net/es/stack/overview/) y el [Modelo de amenazas](/agents.net/es/stack/threat-model/), y ejecuta del [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) al [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) en Linux.
   </Card>
   <Card title="AppSec o auditoría de red" icon="magnifier">
     <Badge text="~10 min" variant="caution" />
@@ -62,6 +68,7 @@ Un prompt nunca es una sola petición HTTPS. Un agente abre sockets por seis rut
     Usa el servidor local y las sondas con eBPF/`tcpdump` de [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) y revisa los seis informes individuales de la Parte 3.
   </Card>
 </CardGrid>
+</div>
 
 <Aside type="tip" title="Entorno de laboratorio y repositorio de sondas">
   Los Labs 1 a 3 usan comandos directos en Linux y no requieren `root`. Los Labs 4 y 5 y las sondas de las Partes 1, 3 y 4 viven en `probes/` dentro de la rama `site` (en macOS o Windows, ejecútalos en una máquina virtual Linux como Lima, OrbStack o WSL2):
@@ -83,6 +90,11 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
     title="Seis flujos de tráfico"
     description="Por qué un prompt dispara APIs de modelos, herramientas locales, peticiones en nube, protocolos remotos, callbacks y telemetría."
     href="/agents.net/es/stack/overview/"
+  />
+  <LinkCard
+    title="Modelo de amenazas y confianza"
+    description="Capacidades del adversario, fronteras de confianza, cadenas de inyección de prompt y fallos concretos mapeados a controles de kernel y pasarela."
+    href="/agents.net/es/stack/threat-model/"
   />
   <LinkCard
     title="Sockets y aislamiento del SO"
@@ -164,7 +176,7 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
 | [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node con clave API: en ejecución autenticada contacta `play.googleapis.com` 95 ms antes que `generativelanguage.googleapis.com`; Seatbelt deja abierto `:9229` |
 | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes de capa de aplicación en pasarelas del SO; `openshell policy lint` corre sin red pero acepta una URL entera en `host:` |
 
-### Parte 4. Casos de estudio y Parte 5. Cómo resolverlo
+### Parte 4. Casos de estudio y Parte 5. Arquitecturas de referencia
 
 <CardGrid>
   <LinkCard
@@ -178,14 +190,39 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
     href="/agents.net/es/case-studies/anthropic-umber-finch/"
   />
   <LinkCard
+    title="Topologías de referencia y operación"
+    description="Patrones neutrales desde portátiles hasta flotas multirregión en Kubernetes, con SLOs, dimensionado y guías de respuesta ante incidentes."
+    href="/agents.net/es/architecture/topologies-and-operations/"
+  />
+  <LinkCard
     title="Aislamiento en servidor y Agent Mesh"
-    description="Separar el confinamiento de kernel en Kubernetes (aojea/agents.net) de la identidad entre redes, cruce de NAT y atenuación Biscuit (google/agentmesh)."
+    description="Implementación abierta de referencia que combina confinamiento de kernel en Kubernetes (aojea/agents.net) con identidad entre redes y Biscuit (google/agentmesh)."
     href="/agents.net/es/architecture/overview/"
+  />
+</CardGrid>
+
+### Referencia rápida
+
+<CardGrid>
+  <LinkCard
+    title="Lista de seguridad y variables de entorno"
+    description="Listas de endurecimiento para portátiles, CI y Kubernetes, además de la matriz de variables de proxy, CA TLS y URL base en seis motores."
+    href="/agents.net/es/reference/security-checklist/"
+  />
+  <LinkCard
+    title="Índice de estándares, RFCs y especificaciones"
+    description="Índice completo de cada RFC del IETF, ABI del kernel Linux, especificación W3C/WICG, KEP de Kubernetes y protocolo de agentes citado en la guía."
+    href="/agents.net/es/reference/standards-index/"
   />
   <LinkCard
     title="Glosario y mapa conceptual"
     description="Referencia rápida para los seis flujos de tráfico, el modelo de auditoría en dos fases y las siglas de kernel, TLS y protocolos."
     href="/agents.net/es/glossary/"
+  />
+  <LinkCard
+    title="Índice legible para modelos (llms.txt)"
+    description="Directorio en Markdown (/llms.txt) y corpus completo en un fichero (/llms-full.txt) para herramientas de IA e indexación local."
+    href="/agents.net/llms.txt"
   />
 </CardGrid>
 

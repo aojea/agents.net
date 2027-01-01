@@ -6,7 +6,9 @@ description: "Live black-box strace, proxy-obedience, Stage 2 API-key, --sandbox
 import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
-<div class="layer-meta"><span>Live black-box</span><span>agy v1.6.7</span><span>Linux amd64</span><span>Stage 1 + Stage 2</span></div>
+<div class="layer-meta"><span>Live black-box</span><span>agy v1.6.7</span><span>Linux amd64</span><span>Stage 1 + Stage 2</span><span>Tested Dec 2026</span></div>
+
+Part of: [Cross-platform comparison](/agents.net/audits/comparison/) · Method: [How to audit any agent](/agents.net/audits/methodology/)
 
 In May and June 2026, Google moved free, Google AI Pro, and Ultra users from Node.js [Gemini CLI](/agents.net/audits/gemini-cli/) to **Antigravity CLI (`agy`)**, while keeping `@google/gemini-cli` active for enterprise Gemini Code Assist and standalone API-key deployments. Unlike open-source `gemini-cli`, `agy` ships as a `362 MB` stripped `linux/amd64` Go PIE binary (`https://antigravity.google/cli/install.sh`), making it a strong test of black-box network auditing without source code.
 
@@ -67,7 +69,7 @@ seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, {len=114, ...
 execve("/usr/bin/bash", ["bash", "-c", "..."], ...) = 0
 ```
 
-This puts `agy --sandbox` in the same kernel class as Codex CLI and OpenShell (self-re-exec plus empty `netns` plus a `seccomp_unotify` supervisor listener on FD `14`, with no external `bwrap` binary dependency). The operational catch is identical to standalone `codex sandbox linux` and `srt`: network sockets are cleanly cut off, yet ambient environment variables (`AUDIT_DUMMY_SECRET`, `GEMINI_API_KEY`) still pass into the sandboxed child `bash` process unless stripped outside the CLI or moved behind a boundary proxy.
+This puts `agy --sandbox` in the same kernel class as Codex CLI and OpenShell (self-re-exec plus empty `netns` plus a `seccomp_unotify` supervisor listener on FD `14`, with no external `bwrap` binary dependency). The operational catch is identical to standalone `codex sandbox linux` and `srt`: network sockets are cleanly cut off, yet ambient environment variables (`AUDIT_DUMMY_SECRET`, `GEMINI_API_KEY`) still pass into the sandboxed child `bash` process unless stripped outside the CLI or moved behind a boundary proxy. Because this was a black-box run without source code, we verified `netns`, `CapEff=0`, and filter installation via `strace`, while whether the seccomp policy blocks `AF_VSOCK`, `AF_UNIX`, and `io_uring` (or uses `SECCOMP_IOCTL_NOTIF_ADDFD` instead of TOCTOU-prone `CONTINUE`) remains unverified.
 
 ## Experiment 3. ELF and TLS inspection (`elfscan`)
 

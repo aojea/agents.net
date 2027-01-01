@@ -3,14 +3,17 @@ title: Fixing the Stack on Servers and Across Networks
 description: "The Two-Tier Kubernetes architecture in aojea/agents.net (KEP-6313, Warm-Pool vs Envelope Pods, zero-MITM gateways, Unified PEP DoH, IP-less inbound, and GAIA) paired with google/agentmesh offline Biscuit delegation."
 ---
 
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 import TwoTierArchitectureDiagram from '../../../components/diagrams/TwoTierArchitectureDiagram.astro';
+
+<div class="layer-meta"><span>Reference implementation</span><span>Pairs with <a href="/agents.net/architecture/topologies-and-operations/">Reference Topologies and Operations</a></span></div>
 
 Every audit in this guide points to two structural problems:
 
 1. Inside a single machine or pod, environment variables and application-level `fetch` guards fail whenever a tool opens a raw socket, ignores `HTTP_PROXY`, abuses UDP 53, or reaches host `127.0.0.1` and cloud IMDS.
 2. Across services and networks, static API keys and broad human OAuth tokens hand every compromised child shell or downstream agent the full blast radius of the caller.
 
-Separating node-level confinement from off-host L7 policy and cross-network task delegation keeps each layer simple, swappable, and auditable. The full Kubernetes architecture draft lives in [`docs/architecture.md`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) on the `main` branch of `aojea/agents.net`.
+Separating node-level confinement from off-host L7 policy and cross-network task delegation keeps each layer simple, swappable, and auditable. For a vendor-neutral view of deployment topologies, ecosystem alternatives, SLOs, and incident response, read [Reference topologies, ecosystem, and operations](/agents.net/architecture/topologies-and-operations/) first. This chapter walks through one concrete open-source reference implementation combining [`aojea/agents.net`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) (Kubernetes two-tier confinement) and [`google/agentmesh`](https://github.com/google/agentmesh) (cross-network identity and offline Biscuit delegation).
 
 ## What to build next quarter on servers
 
@@ -109,6 +112,14 @@ Supporting suspend/freeze and Pod checkpoint/restore (KEP-5823) adds three sharp
 
 `aojea/agents.net` validates this two-tier model in working Go code across four end-to-end test suites: `runc` containers (`test/smoke.sh`), unmodified stock Envoy (`test/envoy/run.sh`), `gVisor` sandboxes (`test/gvisor/run.sh`), and KVM microVMs covering both zero-agent QEMU L2 `virtio-net` and zero-NIC Firecracker over `AF_VSOCK` (`test/microvm/run.sh`).
 
+### Current prototype status and open gaps
+
+Teams evaluating this design for production should note three honest boundaries documented in `docs/architecture.md` (§A.9):
+
+- Runtime availability of `KEP-6313`: `spec.podNetwork: Isolated` is Alpha in Kubernetes v1.38 and not yet generally available across managed `containerd`/`CRI-O` distributions. Until direct TUN/netstack integration lands in `gVisor`, the `gVisor` test suite relies on an interim `veth` bridge.
+- Model B (`Envelope Pod` / `KEP-5972`) is a design blueprint rather than a shipped runtime implementation; production deployments today typically start with Warm-Pool Pods (`agent-sandbox`, Kata, or Firecracker pools) paired with a Tier 2 PEP.
+- Checkpoint/restore (`KEP-5823`) networking hooks remain in design: beyond CRI/NRI suspend/resume teardown and CSPRNG re-seeding, restoring paused sessions requires handling guest clock skew against short-lived token TTLs and disabling TLS 1.3 0-RTT early data replay.
+
 ## Part B. Cross-network identity and offline delegation (`google/agentmesh`)
 
 Tier 1 confinement and Tier 2 PEPs stop unauthorized packets from leaving a cluster, yet they do not by themselves govern what happens when an agent on a developer laptop calls an MCP server in one VPC, which delegates a narrow sub-task over A2A to a worker in another cluster.
@@ -136,13 +147,36 @@ Connecting multiple agents across clusters, VPCs, and developer laptops brings t
 
 ## Putting both layers together
 
-| Failure observed in our audits | Layer that stops it | Concrete mechanism |
-| --- | --- | --- |
-| Child tool dials `127.0.0.1` or `169.254.169.254` | Tier 1 confinement (`agents.net` / `srt` / OpenShell) | `spec.podNetwork: Isolated` (KEP-6313), no host `veth`, post-DNS anti-SSRF |
-| Tool bypasses `HTTP_PROXY` or leaks via UDP 53 | Tier 1 + Tier 2 PEP (`agents.net`) | Drop direct UDP/TCP 53, policy-before-DNS, Unified PEP DoH (`NXDOMAIN` + `EDE 15`) |
-| Unrequested Flow 6 telemetry (`ab.chatgpt.com`, `play.googleapis.com`, auto-updater) | Tier 2 boundary PEP | Default-deny hostname allowlist outside the harness |
-| Prompt injection steals API keys from `env` or `/proc` | Tier 2 virtual-origin gateway / capability socket | Zero secrets in sandbox; credential injected or SigV4-signed out of process without MITM |
-| Delegated sub-agent or A2A/MCP hop abuses broad user OAuth token | Cross-network identity (`agentmesh`) | RFC 8693 token exchange + offline Eclipse Biscuit task attenuation |
-| Remote provider-side `web_fetch` or `url_context` bypasses local firewall | Tier 2 LLM Gateway (`agentgateway` / GAIA) | Strip or policy-gate Flow 3 provider tools before upstream forwarding |
+| Failure observed in our audits | Layer that stops it | Concrete mechanism | Deep dive |
+| --- | --- | --- | --- |
+| Child tool dials `127.0.0.1` or `169.254.169.254` | Tier 1 confinement (`agents.net` / `srt` / OpenShell) | `spec.podNetwork: Isolated` (KEP-6313), no host `veth`, post-DNS anti-SSRF | [OS isolation](/agents.net/stack/sockets-and-isolation/), [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) |
+| Tool bypasses `HTTP_PROXY` or leaks via UDP 53 | Tier 1 + Tier 2 PEP (`agents.net`) | Drop direct UDP/TCP 53, policy-before-DNS, Unified PEP DoH (`NXDOMAIN` + `EDE 15`) | [DNS, TLS, proxies](/agents.net/stack/dns-tls-and-proxies/), [Lab 2](/agents.net/labs/02-proxies-dns-and-leaks/) |
+| Unrequested Flow 6 telemetry (`ab.chatgpt.com`, `play.googleapis.com`, auto-updater) | Tier 2 boundary PEP | Default-deny hostname allowlist outside the harness | [Platform Scorecard](/agents.net/audits/comparison/), [Umber Finch](/agents.net/case-studies/anthropic-umber-finch/) |
+| Prompt injection steals API keys from `env` or `/proc` | Tier 2 virtual-origin gateway / capability socket | Zero secrets in sandbox; credential injected or SigV4-signed out of process without MITM | [Identity](/agents.net/stack/identity-and-credentials/), [Lab 3](/agents.net/labs/03-credential-boundaries/) |
+| Delegated sub-agent or A2A/MCP hop abuses broad user OAuth token | Cross-network identity (`agentmesh`) | RFC 8693 token exchange + offline Eclipse Biscuit task attenuation | [Identity](/agents.net/stack/identity-and-credentials/), [Protocols](/agents.net/stack/agent-protocols/) |
+| Remote provider-side `web_fetch` or `url_context` bypasses local firewall | Tier 2 LLM Gateway (`agentgateway` / GAIA) | Allowlist-only Flow 3 filtering before upstream forwarding | [LLM gateways](/agents.net/stack/llm-gateways/), [MaaS providers](/agents.net/stack/maas-providers/) |
 
-If you want to verify these boundaries on your own Linux machine before adopting a full platform, start with [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) and run the checked-in verification scripts under [`probes/`](https://github.com/aojea/agents.net/tree/site/probes).
+## Next steps
+
+<CardGrid>
+  <LinkCard
+    title="Reference topologies and operations"
+    description="Compare deployment tiers from laptops to multi-region clusters, plus SLOs, capacity planning, and incident playbooks."
+    href="/agents.net/architecture/topologies-and-operations/"
+  />
+  <LinkCard
+    title="Security checklist and env-var matrix"
+    description="Apply the laptop, CI, and Kubernetes checklists and verify proxy, CA, and base-URL env vars across runtimes."
+    href="/agents.net/reference/security-checklist/"
+  />
+  <LinkCard
+    title="Standards, RFCs, and specs index"
+    description="Look up every RFC, Linux kernel ABI, Kubernetes KEP, and agent protocol referenced in this architecture."
+    href="/agents.net/reference/standards-index/"
+  />
+  <LinkCard
+    title="Lab 1. Empty namespaces and bridges"
+    description="Verify empty network namespaces and AF_UNIX capability sockets on your own Linux machine with no root."
+    href="/agents.net/labs/01-namespaces-and-sockets/"
+  />
+</CardGrid>

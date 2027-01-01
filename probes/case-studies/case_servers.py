@@ -12,12 +12,19 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Return 3xx responses directly instead of following redirects past the allowlist."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def run_server(mode: str, port_file: str, log_file: str, unlock: bool, allow_port: int):
     def log(obj):
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(obj, sort_keys=True) + "\n")
 
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 
     class Handler(BaseHTTPRequestHandler):
         def _handle(self):

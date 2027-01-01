@@ -6,7 +6,9 @@ description: "Auditoría de caja negra con strace, obediencia a proxies, Fase 2 
 import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-<div class="layer-meta"><span>Caja negra real</span><span>agy v1.6.7</span><span>Linux amd64</span><span>Fase 1 + Fase 2</span></div>
+<div class="layer-meta"><span>Caja negra real</span><span>agy v1.6.7</span><span>Linux amd64</span><span>Fase 1 + Fase 2</span><span>Probado dic. 2026</span></div>
+
+Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Método: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/)
 
 Entre mayo y junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde [Gemini CLI](/agents.net/es/audits/gemini-cli/) en Node.js hacia **Antigravity CLI (`agy`)**, manteniendo `@google/gemini-cli` activo para entornos empresariales con Gemini Code Assist y claves de API independientes. A diferencia de `gemini-cli`, que es de código abierto, `agy` se distribuye como un binario PIE en Go sin símbolos de `362 MB` para `linux/amd64` (`https://antigravity.google/cli/install.sh`), lo que lo convierte en un ejemplo excelente de auditoría de red en caja negra sin código fuente.
 
@@ -67,7 +69,7 @@ seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, {len=114, ...
 execve("/usr/bin/bash", ["bash", "-c", "..."], ...) = 0
 ```
 
-Esto sitúa a `agy --sandbox` en la misma categoría de kernel que Codex CLI y OpenShell (autorrelanzado más `netns` vacío y supervisor `seccomp_unotify` en el descriptor `14`, sin depender del binario externo `bwrap`). El límite operativo coincide con `codex sandbox linux` y `srt`: los sockets de red quedan cortados, pero las variables de entorno del proceso padre (`AUDIT_DUMMY_SECRET`, `GEMINI_API_KEY`) siguen pasando al hijo `bash` salvo que se limpien fuera del CLI o se saquen a un proxy de frontera.
+Esto sitúa a `agy --sandbox` en la misma categoría de kernel que Codex CLI y OpenShell (autorrelanzado más `netns` vacío y supervisor `seccomp_unotify` en el descriptor `14`, sin depender del binario externo `bwrap`). El límite operativo coincide con `codex sandbox linux` y `srt`: los sockets de red quedan cortados, pero las variables de entorno del proceso padre (`AUDIT_DUMMY_SECRET`, `GEMINI_API_KEY`) siguen pasando al hijo `bash` salvo que se limpien fuera del CLI o se saquen a un proxy de frontera. Al tratarse de una auditoría de caja negra sin código fuente, verificamos `netns`, `CapEff=0` y la instalación de filtros con `strace`, pero queda sin comprobar si el filtro bloquea `AF_VSOCK`, `AF_UNIX` e `io_uring` o si el supervisor usa `SECCOMP_IOCTL_NOTIF_ADDFD` en lugar de `CONTINUE` (expuesto a TOCTOU).
 
 ## Prueba 3. Análisis ELF y de pila TLS (`elfscan`)
 

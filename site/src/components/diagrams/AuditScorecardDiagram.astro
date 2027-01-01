@@ -25,11 +25,11 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
   },
   {
     name: 'Claude Code / srt',
-    ver: 'srt 0.0.83',
+    ver: 'srt 0.0.83 / 0.0.84',
     cells: [
       { s: 'pass', t: 'bwrap + socat' },
       { s: 'pass', t: 'EPERM' },
-      { s: 'warn', t: es ? 'Solo proxy srt' : 'srt proxy only' },
+      { s: 'warn', t: es ? 'Proxy srt*' : 'srt proxy*' },
       { s: 'warn', t: es ? 'CLI llama API*' : 'CLI dials API*' },
       { s: 'pass', t: es ? 'Sin servidor' : 'No server' },
     ],
@@ -50,7 +50,7 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     ver: 'agy v1.6.7',
     cells: [
       { s: 'warn', t: es ? 'Opcional (sbx)' : 'Opt-in (sandbox)' },
-      { s: 'warn', t: es ? 'Seccomp opcional' : 'Opt-in seccomp' },
+      { s: 'warn', t: es ? 'Seccomp opc.*' : 'Opt-in seccomp*' },
       { s: 'fail', t: es ? 'Hereda env' : 'Inherits env' },
       { s: 'fail', t: 'play + updater' },
       { s: 'warn', t: es ? 'Solo 127.0.0.1' : '127.0.0.1 only' },
@@ -60,8 +60,8 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     name: 'Google Gemini CLI',
     ver: 'v0.74.1',
     cells: [
-      { s: 'warn', t: es ? 'Opcional (bwrap)' : 'Opt-in (bwrap)' },
-      { s: 'warn', t: es ? 'Solo contenedor' : 'Container only' },
+      { s: 'warn', t: es ? 'Opcional bwrap*' : 'Opt-in bwrap*' },
+      { s: 'warn', t: es ? 'Contenedor*' : 'Container only*' },
       { s: 'fail', t: es ? 'En proceso' : 'In process' },
       { s: 'fail', t: 'play.googleapis' },
       { s: 'warn', t: es ? '9229 en Seatbelt' : '9229 in Seatbelt' },
@@ -103,6 +103,10 @@ const colorMap: Record<Status, { fill: string; stroke: string; text: string; gly
       {es ? 'Matriz comparativa de controles de red en las plataformas auditadas' : 'Visual matrix comparing network controls across audited agent platforms'}
     </title>
     <rect x="0" y="0" width="880" height="426" rx="8" fill="var(--diag-bg)" />
+
+    <text x="20" y="28" fill="var(--diag-muted)" font-size="10.2" font-weight="600" class="mono">
+      {es ? 'MATRIZ EMPÍRICA DE AUDITORÍA · DIC 2026' : 'EMPIRICAL AUDIT SCORECARD · DEC 2026'}
+    </text>
 
     <!-- Status legend (WCAG 1.4.1 non-color cues) -->
     <g transform="translate(530, 12)">

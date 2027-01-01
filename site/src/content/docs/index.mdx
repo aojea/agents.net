@@ -2,9 +2,14 @@
 title: Agent Networking the Hard Way
 description: "How AI agents touch Linux sockets, DNS, proxies, and credentials, verified with live strace captures, runnable labs, platform audits, and real-world case studies."
 template: splash
+head:
+  - tag: meta
+    attrs:
+      property: og:type
+      content: website
 hero:
   title: How AI Agents Use the Network
-  tagline: Real strace captures, runnable Linux labs, empirical audits of six agent platforms, and real-world incident analyses.
+  tagline: Tested on real Linux kernels, not slideware. Live strace captures, runnable labs, empirical audits of six agent platforms, and real-world incident analyses.
   actions:
     - text: Start with the Six Flows
       link: /agents.net/stack/overview/
@@ -13,8 +18,8 @@ hero:
     - text: Read the Platform Scorecard
       link: /agents.net/audits/comparison/
       variant: secondary
-    - text: Glossary and Concept Map
-      link: /agents.net/glossary/
+    - text: Security Checklist
+      link: /agents.net/reference/security-checklist/
       variant: minimal
 ---
 
@@ -45,16 +50,17 @@ One prompt never equals one HTTPS request. An agent opens sockets across six pat
 
 ## Pick your starting point
 
+<div class="persona-grid">
 <CardGrid>
   <Card title="Security lead or CISO" icon="approve-check-circle">
     <Badge text="~5 min" variant="note" />
 
-    Start with the [Platform Scorecard and laptop policy](/agents.net/audits/comparison/), then read the [real-world incident case studies](/agents.net/case-studies/dgt-artex/) and the [server and mesh roadmap](/agents.net/architecture/overview/).
+    Start with the [Platform Scorecard](/agents.net/audits/comparison/), the [Security Checklist](/agents.net/reference/security-checklist/), the [incident case studies](/agents.net/case-studies/dgt-artex/), and [Reference Topologies](/agents.net/architecture/topologies-and-operations/).
   </Card>
   <Card title="Platform engineer" icon="laptop">
     <Badge text="~15 min" variant="tip" />
 
-    Read [Six traffic flows](/agents.net/stack/overview/), keep the [Glossary](/agents.net/glossary/) handy, and run [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) through [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) on Linux.
+    Read [Six traffic flows](/agents.net/stack/overview/) and the [Threat model](/agents.net/stack/threat-model/), then run [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) through [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) on Linux.
   </Card>
   <Card title="AppSec or network auditor" icon="magnifier">
     <Badge text="~10 min" variant="caution" />
@@ -62,6 +68,7 @@ One prompt never equals one HTTPS request. An agent opens sockets across six pat
     Grab the local mock and live eBPF/`tcpdump` audit harness in [How to audit any agent](/agents.net/audits/methodology/), then check the six individual platform reports in Part 3.
   </Card>
 </CardGrid>
+</div>
 
 <Aside type="tip" title="Lab environment and probe repository">
   Labs 1 to 3 use inline copy-paste commands on Linux and need no `root`. Labs 4 and 5 and the verification scripts in Parts 1, 3, and 4 live in the `probes/` directory on the `site` branch (on macOS or Windows, run them inside a Linux VM such as Lima, OrbStack, or WSL2):
@@ -83,6 +90,11 @@ Each Part 1 concept pairs with a hands-on lab or live probe in Parts 2 to 4, lea
     title="Six traffic flows"
     description="Why one prompt triggers model APIs, local tools, cloud fetches, remote protocols, callbacks, and background telemetry."
     href="/agents.net/stack/overview/"
+  />
+  <LinkCard
+    title="Threat model and trust boundaries"
+    description="Adversary capabilities, trust boundaries, prompt-injection chains, and concrete failure modes mapped to kernel and gateway controls."
+    href="/agents.net/stack/threat-model/"
   />
   <LinkCard
     title="Sockets and OS isolation"
@@ -164,7 +176,7 @@ Each Part 1 concept pairs with a hands-on lab or live probe in Parts 2 to 4, lea
 | [Google Gemini CLI](/agents.net/audits/gemini-cli/) | `v0.74.1` | Enterprise/API-key Node CLI: live authenticated run dials `play.googleapis.com` 95 ms before `generativelanguage.googleapis.com`; macOS Seatbelt leaves `:9229` inbound open |
 | [OpenClaw and OpenShell](/agents.net/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Why enterprises wrap app-level agents in OS gateways; `openshell policy lint` runs strictly offline yet accepts a full URL in `host:` |
 
-### Part 4. Case studies and Part 5. Fixing the stack
+### Part 4. Case studies and Part 5. Reference architectures
 
 <CardGrid>
   <LinkCard
@@ -178,14 +190,39 @@ Each Part 1 concept pairs with a hands-on lab or live probe in Parts 2 to 4, lea
     href="/agents.net/case-studies/anthropic-umber-finch/"
   />
   <LinkCard
+    title="Reference topologies and operations"
+    description="Vendor-neutral deployment patterns from developer laptops to multi-region Kubernetes fleets, plus SLOs, capacity planning, and incident playbooks."
+    href="/agents.net/architecture/topologies-and-operations/"
+  />
+  <LinkCard
     title="Server isolation and Agent Mesh"
-    description="Separating two-tier Kubernetes kernel isolation (aojea/agents.net) from cross-network identity, NAT traversal, and offline Biscuit delegation (google/agentmesh)."
+    description="Open reference implementation pairing two-tier Kubernetes kernel isolation (aojea/agents.net) with cross-network identity and offline Biscuit delegation (google/agentmesh)."
     href="/agents.net/architecture/overview/"
+  />
+</CardGrid>
+
+### Quick reference
+
+<CardGrid>
+  <LinkCard
+    title="Security checklist and env-var matrix"
+    description="Copy-paste hardening checklists for laptops, CI runners, and Kubernetes, plus proxy, TLS CA, and base-URL environment variables across six runtimes."
+    href="/agents.net/reference/security-checklist/"
+  />
+  <LinkCard
+    title="Standards, RFCs, and specs index"
+    description="Canonical index of every IETF RFC, Linux kernel ABI, W3C/WICG spec, Kubernetes KEP, and agent protocol cited across this guide."
+    href="/agents.net/reference/standards-index/"
   />
   <LinkCard
     title="Glossary and concept map"
-    description="Quick reference for the six traffic flows, two-stage audit model, and recurring Linux kernel, TLS, and protocol terms."
+    description="Plain-English reference for the six traffic flows, two-stage audit model, and recurring Linux kernel, TLS, and protocol acronyms."
     href="/agents.net/glossary/"
+  />
+  <LinkCard
+    title="Machine-readable index (llms.txt)"
+    description="Structured Markdown directory (/llms.txt) and single-file corpus (/llms-full.txt) for LLM coding tools and offline indexing."
+    href="/agents.net/llms.txt"
   />
 </CardGrid>
 

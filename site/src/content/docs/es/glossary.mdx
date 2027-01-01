@@ -29,39 +29,56 @@ En las Partes 3 y 4, las auditorías distinguen dos entornos de prueba (detallad
 
 ## Términos y siglas principales
 
-| Término | Desarrollo | Significado práctico en esta guía |
-| --- | --- | --- |
-| `ACP` | Agent Client Protocol | Protocolo JSON-RPC sobre `stdio` entre un editor/IDE y un ejecutor de agente, incluidos callbacks al host como `fs/*` y `terminal/create`. |
-| `A2A` | Agent-to-Agent Protocol | Protocolo HTTP/JSON-RPC/gRPC para que un agente descubra y delegue tareas a otro mediante `/.well-known/agent-card.json`. |
-| `ARN` | Amazon Resource Name | Identificador único de un recurso en AWS (por ejemplo un modelo de Bedrock) usado en reglas de autorización IAM. |
-| `bwrap` | Bubblewrap | Herramienta de aislamiento sin privilegios en Linux que crea namespaces de montaje, PID y red sin necesitar `root`. |
-| `CDP` | Chrome DevTools Protocol | Interfaz de control HTTP y WebSocket de Chromium (por defecto en TCP `9222` o sobre una tubería de descriptores). |
-| `CEL` | Common Expression Language | Lenguaje de expresiones seguro usado por pasarelas como `agentgateway` para evaluar políticas JSON por petición. |
-| `CORS` | Cross-Origin Resource Sharing | Regla del navegador que controla si JavaScript de una web puede leer respuestas de otro origen, incluido `http://127.0.0.1`. |
-| `CRI` | Container Runtime Interface | Interfaz gRPC de Kubernetes entre `kubelet` y el motor de contenedores (`containerd`, `CRI-O`). |
-| `DLP` | Data Loss Prevention | Inspección de contenido que detecta y bloquea secretos o datos regulados antes de que salgan por una pasarela. |
-| `DPoP` | Demonstrating Proof-of-Possession (RFC 9449) | Mecanismo OAuth que vincula un token de acceso a la clave privada del cliente para impedir su reutilización si se roba. |
-| `DRA` | Dynamic Resource Allocation | API de Kubernetes para adjuntar dispositivos o recursos locales del nodo (como un socket de capacidad o una interfaz TUN) a un Pod. |
-| `ECH` | Encrypted Client Hello | Extensión TLS 1.3 que cifra el nombre SNI dentro del `ClientHello`, ocultando el dominio a cortafuegos pasivos L4. |
-| `EDE 15` | Extended DNS Error 15 (RFC 8914) | Código DNS que indica "Bloqueado por política" para distinguir un bloqueo de un dominio inexistente. |
-| `IMDS` | Instance Metadata Service | Servicio HTTP de enlace local en máquinas virtuales cloud (`169.254.169.254` o `fd00:ec2::254`) que emite credenciales IAM temporales. |
-| `JA4` | Huella de cliente TLS JA4 | Huella estructurada sacada del `ClientHello` TLS (protocolo, versión, SNI, ALPN y hashes ordenados) que identifica clientes sin MITM. |
-| `KEP` | Kubernetes Enhancement Proposal | Documento de diseño de una función de Kubernetes (`KEP-6313` Pods sin IP, `KEP-4317` PodCertificate, `KEP-5823` Checkpoint/Restore, `KEP-5972` Envelope Pods). |
-| `LNA` | Local Network Access | Política del navegador que impide a páginas públicas descargar subrecursos en redes privadas (RFC 1918, `100.64.0.0/10`, `loopback`). |
-| `MAC` | Mandatory Access Control | Marco de políticas del sistema operativo (AppArmor, SELinux, Landlock o Seatbelt) que restringe procesos más allá de los permisos Unix clásicos. No es una dirección MAC Ethernet de Capa 2. |
-| `MCP` | Model Context Protocol | Protocolo JSON-RPC que conecta un ejecutor de agente con servidores de herramientas locales (`stdio`) o remotos (`Streamable HTTP`). |
-| `netns` | Linux Network Namespace | Unidad de aislamiento del kernel con sus propias interfaces, IPs, `loopback` (`127.0.0.1`) y tabla de rutas. Un `netns` vacío no tiene ruta fuera del host. |
-| `NRI` | Node Resource Interface | Gancho de plugin en `containerd` y `CRI-O` que permite a un demonio del nodo intervenir en el ciclo de vida del contenedor (como cortar sockets al suspender). |
-| `PAP` | Personal Agent Protocol (Poppy) | Protocolo abierto para que agentes personales descubran empresas en `/.well-known/poppy.json` y se autentiquen con sesiones delegadas. |
-| `PEP` | Policy Enforcement Point | Componente en la frontera de red (proxy de salida, pasarela IA o cortafuegos) que aplica listas blancas, anti-SSRF e inyección de claves fuera del sandbox. |
-| `PKCE` | Proof Key for Code Exchange | Protección de OAuth 2.1 (`S256`) que impide a otro proceso local robar el código de autorización en el callback de `loopback`. |
-| `RCE` | Remote Code Execution | Vulnerabilidad que permite a un atacante externo (o a una página web) ejecutar comandos arbitrarios en el equipo. |
-| `SNI` | Server Name Indication | Nombre de dominio enviado en claro en el `ClientHello` TLS (salvo con ECH) para que el servidor elija el certificado correcto. |
-| `SSE` | Server-Sent Events | Formato de flujo HTTP unidireccional (`text/event-stream`) usado por los proveedores LLM y MCP para enviar tokens y eventos en vivo. |
-| `SSRF` | Server-Side Request Forgery | Ataque en el que un atacante engaña a un servidor o proxy para que conecte a una IP interna como `127.0.0.1`, LAN RFC 1918 o `169.254.169.254`. |
-| `STS` | Security Token Service | Servicio cloud (como AWS STS) que cambia una identidad federada (OIDC/SVID) por credenciales temporales de nube. |
-| `SVID` | SPIFFE Verifiable Identity Document | Credencial criptográfica de corta vida (certificado mTLS X.509 o JWT) que demuestra qué carga de trabajo llama. |
-| `TOCTOU` | Time-of-Check to Time-of-Use | Condición de carrera donde un valor (como una IP DNS o una dirección de socket en memoria) cambia entre la comprobación y el `connect()` del kernel. |
-| `UCP` | Universal Commerce Protocol | Protocolo de descubrimiento comercial (`/.well-known/ucp`) y pago acompañado de mandatos criptográficos AP2. |
+| Término | Desarrollo | Significado práctico en esta guía | Dónde se trata |
+| --- | --- | --- | --- |
+| `ACP` | Agent Client Protocol | Protocolo JSON-RPC sobre `stdio` entre un editor/IDE y un ejecutor de agente, incluidos callbacks al host como `fs/*` y `terminal/create`. | [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| `A2A` | Agent-to-Agent Protocol | Protocolo HTTP/JSON-RPC/gRPC para que un agente descubra y delegue tareas a otro mediante `/.well-known/agent-card.json`. | [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| `AP2` | Agent Payments Protocol | Extensión de UCP con ofertas firmadas por el comercio (`merchant_authorization`) y mandatos criptográficos firmados por el usuario. | [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| `ARN` | Amazon Resource Name | Identificador único de un recurso en AWS (por ejemplo un modelo de Bedrock) usado en reglas de autorización IAM. | [Proveedores MaaS](/agents.net/es/stack/maas-providers/) |
+| `Biscuit` | Eclipse Biscuit | Token criptográfico de capacidades (Ed25519 + reglas Datalog) que el llamante puede atenuar en memoria sin red ni consultar al emisor. | [Identidad](/agents.net/es/stack/identity-and-credentials/) |
+| `bwrap` | Bubblewrap | Herramienta de aislamiento sin privilegios en Linux que crea namespaces de montaje, PID y red sin necesitar `root`. | [Aislamiento SO](/agents.net/es/stack/sockets-and-isolation/) |
+| `CDP` | Chrome DevTools Protocol | Interfaz de control HTTP y WebSocket de Chromium (por defecto en TCP `9222` o sobre una tubería de descriptores). | [Navegador](/agents.net/es/stack/browser-and-computer-use/) |
+| `CEL` | Common Expression Language | Lenguaje de expresiones seguro usado por pasarelas como `agentgateway` para evaluar políticas JSON por petición. | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/) |
+| `CIMD` | Client ID Metadata Document | URL HTTPS usada como `client_id` OAuth 2.1 para descargar metadatos del cliente sin prerregistro manual. | [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| `CORS` | Cross-Origin Resource Sharing | Regla del navegador que controla si JavaScript de una web puede leer respuestas de otro origen, incluido `http://127.0.0.1`. | [Navegador](/agents.net/es/stack/browser-and-computer-use/) |
+| `CRI` | Container Runtime Interface | Interfaz gRPC de Kubernetes entre `kubelet` y el motor de contenedores (`containerd`, `CRI-O`). | [Arquitectura](/agents.net/es/architecture/overview/) |
+| `CSWSH` | Cross-Site WebSocket Hijacking | Ataque en el que una web maliciosa abre un WebSocket autenticado a un servicio local o interno porque los navegadores omiten `preflight` CORS en WebSocket. | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/) |
+| `DLP` | Data Loss Prevention | Inspección de contenido que detecta y bloquea secretos o datos regulados antes de que salgan por una pasarela. | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/) |
+| `DoH` | DNS over HTTPS (RFC 8484) | Consultas DNS dentro de peticiones HTTPS; lo usan navegadores para saltar el puerto 53 o los PEP Nivel 1/2 para DNS con política. | [DNS, TLS, proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| `DPoP` | Demonstrating Proof-of-Possession (RFC 9449) | Mecanismo OAuth que vincula un token de acceso a la clave privada del cliente para impedir su reutilización si se roba. | [Identidad](/agents.net/es/stack/identity-and-credentials/) |
+| `DRA` | Dynamic Resource Allocation | API de Kubernetes para adjuntar dispositivos o recursos locales del nodo (como un socket de capacidad o una interfaz TUN) a un Pod. | [Arquitectura](/agents.net/es/architecture/overview/) |
+| `ECH` | Encrypted Client Hello | Extensión TLS 1.3 que cifra el nombre SNI dentro del `ClientHello`, ocultando el dominio a cortafuegos pasivos L4. | [DNS, TLS, proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| `EDE 15` | Extended DNS Error 15 (RFC 8914) | Código DNS que indica "Bloqueado por política" para distinguir un bloqueo de un dominio inexistente. | [Arquitectura](/agents.net/es/architecture/overview/) |
+| `GAIA / GAIE` | Gateway for AI and Agents / Gateway API Inference Extension | Extensiones de Kubernetes Gateway API (`InferencePool`, `EPP`, `XAccessPolicy`) para enrutado con caché KV y políticas de agentes. | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/) |
+| `Happy Eyeballs` | Carrera de conexiones doble pila (RFC 8305) | Algoritmo que compite con IPv6 (`AAAA`) e IPv4 (`A`) en paralelo; provoca fugas silenciosas si el proxy solo filtra IPv4. | [DNS, TLS, proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| `HTTPoxy` | Colisión CGI `HTTP_PROXY` (CVE-2016-5385) | Vulnerabilidad clásica donde la cabecera entrante `Proxy:` sobrescribía `HTTP_PROXY`, motivo por el que `curl` ignora `HTTP_PROXY` en mayúsculas. | [Lab 2](/agents.net/es/labs/02-proxies-dns-and-leaks/) |
+| `IMDS` | Instance Metadata Service | Servicio HTTP de enlace local en máquinas virtuales cloud (`169.254.169.254` o `fd00:ec2::254`) que emite credenciales IAM temporales. | [Identidad](/agents.net/es/stack/identity-and-credentials/) |
+| `JA4` | Huella de cliente TLS JA4 | Huella estructurada sacada del `ClientHello` TLS (protocolo, versión, SNI, ALPN y hashes ordenados) que identifica clientes sin MITM. | [Metodología](/agents.net/es/audits/methodology/) |
+| `KEP` | Kubernetes Enhancement Proposal | Documento de diseño de una función de Kubernetes (`KEP-6313` Pods sin IP, `KEP-4317` PodCertificate, `KEP-5823` Checkpoint/Restore, `KEP-5972` Envelope Pods). | [Arquitectura](/agents.net/es/architecture/overview/) |
+| `Landlock` | Módulo LSM Landlock de Linux | Módulo de seguridad Linux sin privilegios para limitar rutas de ficheros y puertos TCP/UDP (`ABI v4`+ TCP, `ABI v10`+ UDP, solo puertos). | [Aislamiento SO](/agents.net/es/stack/sockets-and-isolation/) |
+| `LNA` | Local Network Access | Política del navegador que impide a páginas públicas descargar subrecursos en redes privadas (RFC 1918, `100.64.0.0/10`, `loopback`). | [Navegador](/agents.net/es/stack/browser-and-computer-use/) |
+| `MAC` | Mandatory Access Control | Marco de políticas del sistema operativo (AppArmor, SELinux, Landlock o Seatbelt) que restringe procesos más allá de los permisos Unix clásicos. No es una dirección MAC Ethernet de Capa 2. | [Aislamiento SO](/agents.net/es/stack/sockets-and-isolation/) |
+| `MASQUE` | Multiplexed Application Substrate over QUIC (RFC 9298) | Proxying UDP (`connect-udp`) e IP sobre HTTP/3 y QUIC a través de pasarelas autenticadas. | [Arquitectura](/agents.net/es/architecture/overview/) |
+| `MCP` | Model Context Protocol | Protocolo JSON-RPC que conecta un ejecutor de agente con servidores de herramientas locales (`stdio`) o remotos (`Streamable HTTP`). | [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| `mTLS` | Mutual TLS | Negociación TLS donde cliente y servidor presentan certificados X.509 verificados para autenticar cargas en la capa de transporte. | [Identidad](/agents.net/es/stack/identity-and-credentials/) |
+| `netns` | Linux Network Namespace | Unidad de aislamiento del kernel con sus propias interfaces, IPs, `loopback` (`127.0.0.1`) y tabla de rutas. Un `netns` vacío no tiene ruta fuera del host. | [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) |
+| `NRI` | Node Resource Interface | Gancho de plugin en `containerd` y `CRI-O` que permite a un demonio del nodo intervenir en el ciclo de vida del contenedor (como cortar sockets al suspender). | [Arquitectura](/agents.net/es/architecture/overview/) |
+| `PAP` | Personal Agent Protocol (Poppy) | Protocolo abierto para que agentes personales descubran empresas en `/.well-known/poppy.json` y se autentiquen con sesiones delegadas. | [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| `PEP` | Policy Enforcement Point | Componente en la frontera de red (proxy de salida, pasarela IA o cortafuegos) que aplica listas blancas, anti-SSRF e inyección de claves fuera del sandbox. | [Topologías](/agents.net/es/architecture/topologies-and-operations/) |
+| `PKCE` | Proof Key for Code Exchange (RFC 7636) | Protección de OAuth 2.1 (`S256`) que impide a otro proceso local canjear un código de autorización robado sin el `code_verifier` correspondiente. | [Identidad](/agents.net/es/stack/identity-and-credentials/) |
+| `PR_SET_DUMPABLE` | Bandera `prctl` de volcado en Linux | Bandera de proceso (`0`) que impide a otros procesos con el mismo UID adjuntar `ptrace` o leer `/proc/<pid>/environ` y memoria. | [Lab 3](/agents.net/es/labs/03-credential-boundaries/) |
+| `RCE` | Remote Code Execution | Vulnerabilidad que permite a un atacante externo (o a una página web) ejecutar comandos arbitrarios en el equipo. | [Amenazas](/agents.net/es/stack/threat-model/) |
+| `Seatbelt` | Motor `sandbox-exec` de macOS | Motor de aislamiento de macOS (marcado como obsoleto pero muy usado) que restringe ficheros y sockets mediante perfiles `.sb` en Scheme. | [Aislamiento SO](/agents.net/es/stack/sockets-and-isolation/) |
+| `seccomp_unotify` | Notificación de espacio de usuario `seccomp` | Modo de `seccomp` en Linux que pausa una llamada al sistema (como `connect()`) y delega la decisión o inyección de FD (`ADDFD`) a un supervisor. | [Aislamiento SO](/agents.net/es/stack/sockets-and-isolation/) |
+| `SigV4` | AWS Signature Version 4 | Esquema de firma HMAC-SHA256 sobre método, ruta, cabeceras y hash SHA-256 del cuerpo; obligatorio en AWS Bedrock Runtime. | [Proveedores MaaS](/agents.net/es/stack/maas-providers/) |
+| `SNI` | Server Name Indication | Nombre de dominio enviado en claro en el `ClientHello` TLS (salvo con ECH) para que el servidor elija el certificado correcto. | [DNS, TLS, proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| `SSE` | Server-Sent Events | Formato de flujo HTTP unidireccional (`text/event-stream`) usado por los proveedores LLM y MCP para enviar tokens y eventos en vivo. | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/) |
+| `SSRF` | Server-Side Request Forgery | Ataque en el que un atacante engaña a un servidor o proxy para que conecte a una IP interna como `127.0.0.1`, LAN RFC 1918, `100.64.0.0/10` o `169.254.169.254`. | [DNS, TLS, proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| `STS` | Security Token Service | Servicio cloud (como AWS STS) que cambia una identidad federada (OIDC/SVID) por credenciales temporales de nube. | [Proveedores MaaS](/agents.net/es/stack/maas-providers/) |
+| `SVID` | SPIFFE Verifiable Identity Document | Credencial criptográfica de corta vida (certificado mTLS X.509 o JWT) que demuestra qué carga de trabajo llama. | [Identidad](/agents.net/es/stack/identity-and-credentials/) |
+| `TOCTOU` | Time-of-Check to Time-of-Use | Condición de carrera donde un valor (como una IP DNS o una dirección de socket en memoria) cambia entre la comprobación y el `connect()` del kernel. | [Aislamiento SO](/agents.net/es/stack/sockets-and-isolation/) |
+| `UCP` | Universal Commerce Protocol | Protocolo de descubrimiento comercial (`/.well-known/ucp`) y pago acompañado de mandatos criptográficos AP2. | [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| `WIF / IRSA` | Workload Identity Federation / IAM Roles for Service Accounts | Patrones de federación con credenciales temporales (GCP WIF, AWS IRSA / EKS Pod Identity, Azure Managed Identity) que sustituyen claves estáticas. | [Proveedores MaaS](/agents.net/es/stack/maas-providers/) |
+| `ZTNA / SWG` | Zero Trust Network Access / Secure Web Gateway | Proxy corporativo en equipo o nube (como Zscaler, Netskope o Cloudflare Zero Trust) que inspecciona la salida corporativa, a menudo con CA raíz propia. | [DNS, TLS, proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
 
-Siguiente: lee [Seis flujos de tráfico](/agents.net/es/stack/overview/) para ver cómo interactúan estas piezas en red.
+Siguiente: lee [Seis flujos de tráfico](/agents.net/es/stack/overview/) o consulta el [Índice de estándares, RFCs y especificaciones](/agents.net/es/reference/standards-index/).

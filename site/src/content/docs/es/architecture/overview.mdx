@@ -3,14 +3,17 @@ title: Cómo resolverlo en servidores y entre redes
 description: "La arquitectura de Kubernetes en dos niveles de aojea/agents.net (KEP-6313, Warm-Pool frente a Envelope Pods, pasarelas sin MITM, DoH en PEP, entrada sin IP y GAIA) junto a la delegación offline con Biscuit de google/agentmesh."
 ---
 
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 import TwoTierArchitectureDiagram from '../../../../components/diagrams/TwoTierArchitectureDiagram.astro';
+
+<div class="layer-meta"><span>Implementación de referencia</span><span>Complementa a <a href="/agents.net/es/architecture/topologies-and-operations/">Topologías de referencia y operación</a></span></div>
 
 Todas las auditorías de esta guía desembocan en los mismos dos problemas de fondo:
 
 1. Dentro de una máquina o un pod, las variables de entorno y los filtros `fetch` fallan en cuanto una herramienta abre un socket directo, ignora `HTTP_PROXY`, usa UDP 53 o toca `127.0.0.1` y el servidor de metadatos de la nube.
 2. Entre servicios y redes, las claves de API estáticas y los tokens OAuth amplios de usuario entregan a cualquier shell comprometido o subagente todo el radio de impacto del llamante.
 
-Separar el confinamiento en el nodo de la política L7 fuera del host y de la delegación por tarea entre redes mantiene cada pieza sencilla, intercambiable y auditable. El borrador completo de arquitectura para Kubernetes está publicado en [`docs/architecture.md`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) en la rama `main` de `aojea/agents.net`.
+Separar el confinamiento en el nodo de la política L7 fuera del host y de la delegación por tarea entre redes mantiene cada pieza sencilla, intercambiable y auditable. Si prefieres ver primero los patrones neutrales de despliegue, alternativas del ecosistema, SLOs y respuesta a incidentes, lee [Topologías de referencia, ecosistema y operación](/agents.net/es/architecture/topologies-and-operations/). Este capítulo recorre una implementación abierta de referencia que combina [`aojea/agents.net`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) (confinamiento en dos niveles en Kubernetes) y [`google/agentmesh`](https://github.com/google/agentmesh) (identidad entre redes y atenuación offline con Biscuit).
 
 ## Qué desplegar en servidores el próximo trimestre
 
@@ -109,6 +112,14 @@ Soportar pausa y checkpoint/restore de Pods (KEP-5823) introduce tres casos lím
 
 `aojea/agents.net` valida este modelo en dos niveles con código Go real en cuatro baterías de pruebas de extremo a extremo: contenedores `runc` (`test/smoke.sh`), Envoy sin modificar (`test/envoy/run.sh`), sandboxes `gVisor` (`test/gvisor/run.sh`) y microVMs KVM cubriendo tanto QEMU L2 `virtio-net` sin agente interno como Firecracker sin NIC de host sobre `AF_VSOCK` (`test/microvm/run.sh`).
 
+### Estado actual del prototipo y brechas abiertas
+
+Quien evalúe este diseño para producción debe tener en cuenta tres límites honestos documentados en `docs/architecture.md` (§A.9):
+
+- Disponibilidad real de `KEP-6313`: `spec.podNetwork: Isolated` entra como Alpha en Kubernetes v1.38 y todavía no está disponible de forma general en distribuciones `containerd`/`CRI-O`. Mientras llega la integración directa TUN/netstack en `gVisor`, su suite de pruebas usa un puente `veth` provisional.
+- El Modelo B (`Envelope Pod` / `KEP-5972`) es hoy un plano de diseño y no una implementación en producción; los despliegues reales suelen comenzar por Warm-Pool Pods (`agent-sandbox`, Kata o pools Firecracker) junto a un PEP de Nivel 2.
+- Los ganchos de red de checkpoint/restore (`KEP-5823`) siguen en diseño: además del cierre en CRI/NRI y el resembrado del CSPRNG, restaurar sesiones pausadas exige gestionar el desfase de reloj frente a TTLs cortos de tokens y desactivar la repetición 0-RTT en TLS 1.3.
+
 ## Parte B. Identidad entre redes y delegación local (`google/agentmesh`)
 
 El confinamiento del Nivel 1 y los PEP del Nivel 2 impiden que salgan paquetes no autorizados de un clúster, pero por sí solos no gobiernan qué ocurre cuando un agente en un portátil llama a un servidor MCP en una VPC y este delega una subtarea por A2A en un worker de otro clúster.
@@ -136,13 +147,36 @@ Conectar varios agentes entre clústeres, VPCs y portátiles introduce tres prob
 
 ## Cómo encajan ambas capas frente a lo medido
 
-| Fallo detectado en nuestras auditorías | Capa que lo frena | Mecanismo concreto |
-| --- | --- | --- |
-| Una herramienta hija conecta a `127.0.0.1` o `169.254.169.254` | Confinamiento Nivel 1 (`agents.net` / `srt` / OpenShell) | `spec.podNetwork: Isolated` (KEP-6313), sin `veth` de host y anti-SSRF tras DNS |
-| Una herramienta esquiva `HTTP_PROXY` o filtra por UDP 53 | Nivel 1 + PEP Nivel 2 (`agents.net`) | Bloqueo de UDP/TCP 53 directo, política antes del DNS y DoH unificado (`NXDOMAIN` + `EDE 15`) |
-| Telemetría no solicitada del Flujo 6 (`ab.chatgpt.com`, `play.googleapis.com`, autoactualizador) | PEP de frontera Nivel 2 | Lista blanca por nombre con denegación por defecto fuera del cliente |
-| Una inyección de prompt lee claves de API en `env` o `/proc` | Pasarela Nivel 2 de origen virtual o socket de capacidad | Cero secretos en el sandbox; credencial inyectada o firmada con SigV4 fuera del proceso sin MITM |
-| Un subagente o salto A2A/MCP abusa de un token OAuth amplio de usuario | Identidad entre redes (`agentmesh`) | Intercambio RFC 8693 + atenuación local offline con Eclipse Biscuit por tarea |
-| Un `web_fetch` o `url_context` en la nube del proveedor esquiva el cortafuegos local | Pasarela LLM Nivel 2 (`agentgateway` / GAIA) | Filtrar o gobernar las herramientas del Flujo 3 antes de reenviar al proveedor |
+| Fallo detectado en nuestras auditorías | Capa que lo frena | Mecanismo concreto | Detalle |
+| --- | --- | --- | --- |
+| Una herramienta hija conecta a `127.0.0.1` o `169.254.169.254` | Confinamiento Nivel 1 (`agents.net` / `srt` / OpenShell) | `spec.podNetwork: Isolated` (KEP-6313), sin `veth` de host y anti-SSRF tras DNS | [Aislamiento SO](/agents.net/es/stack/sockets-and-isolation/), [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) |
+| Una herramienta esquiva `HTTP_PROXY` o filtra por UDP 53 | Nivel 1 + PEP Nivel 2 (`agents.net`) | Bloqueo de UDP/TCP 53 directo, política antes del DNS y DoH unificado (`NXDOMAIN` + `EDE 15`) | [DNS, TLS, proxies](/agents.net/es/stack/dns-tls-and-proxies/), [Lab 2](/agents.net/es/labs/02-proxies-dns-and-leaks/) |
+| Telemetría no solicitada del Flujo 6 (`ab.chatgpt.com`, `play.googleapis.com`, autoactualizador) | PEP de frontera Nivel 2 | Lista blanca por nombre con denegación por defecto fuera del cliente | [Comparativa](/agents.net/es/audits/comparison/), [Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/) |
+| Una inyección de prompt lee claves de API en `env` o `/proc` | Pasarela Nivel 2 de origen virtual o socket de capacidad | Cero secretos en el sandbox; credencial inyectada o firmada con SigV4 fuera del proceso sin MITM | [Identidad](/agents.net/es/stack/identity-and-credentials/), [Lab 3](/agents.net/es/labs/03-credential-boundaries/) |
+| Un subagente o salto A2A/MCP abusa de un token OAuth amplio de usuario | Identidad entre redes (`agentmesh`) | Intercambio RFC 8693 + atenuación local offline con Eclipse Biscuit por tarea | [Identidad](/agents.net/es/stack/identity-and-credentials/), [Protocolos](/agents.net/es/stack/agent-protocols/) |
+| Un `web_fetch` o `url_context` en la nube del proveedor esquiva el cortafuegos local | Pasarela LLM Nivel 2 (`agentgateway` / GAIA) | Filtrado con lista blanca del Flujo 3 antes de reenviar al proveedor | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/), [Proveedores MaaS](/agents.net/es/stack/maas-providers/) |
 
-Si quieres validar estas fronteras en tu propio equipo Linux antes de adoptar una plataforma completa, empieza por el [Lab 1](/agents.net/es/labs/01-namespaces-and-sockets/) y ejecuta los scripts publicados en [`probes/`](https://github.com/aojea/agents.net/tree/site/probes).
+## Siguientes pasos
+
+<CardGrid>
+  <LinkCard
+    title="Topologías de referencia y operación"
+    description="Compara modelos desde portátiles hasta clústeres multirregión, junto con SLOs, capacidad y respuesta ante incidentes."
+    href="/agents.net/es/architecture/topologies-and-operations/"
+  />
+  <LinkCard
+    title="Lista de seguridad y variables de entorno"
+    description="Aplica las listas para portátiles, CI y Kubernetes y revisa las variables de proxy, CA y URL base en cada motor."
+    href="/agents.net/es/reference/security-checklist/"
+  />
+  <LinkCard
+    title="Índice de estándares, RFCs y especificaciones"
+    description="Consulta cada RFC, ABI del kernel Linux, KEP de Kubernetes y protocolo de agentes citado en esta arquitectura."
+    href="/agents.net/es/reference/standards-index/"
+  />
+  <LinkCard
+    title="Lab 1. Namespaces vacíos y puentes"
+    description="Comprueba namespaces de red vacíos y sockets de capacidad AF_UNIX en tu propio Linux sin root."
+    href="/agents.net/es/labs/01-namespaces-and-sockets/"
+  />
+</CardGrid>

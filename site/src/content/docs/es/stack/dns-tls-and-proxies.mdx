@@ -43,7 +43,14 @@ Lo comprobamos en la práctica en `@anthropic-ai/sandbox-runtime 0.0.83`: cuando
 
 En un túnel HTTPS `CONNECT` sin descifrado, el proxy solo ve el nombre en `CONNECT host:443` y, si inspecciona el ClientHello, el Server Name Indication (SNI) de TLS. Nunca ve la ruta HTTP, el método ni la cabecera `Authorization`.
 
-Un cliente malicioso puede pedir `CONNECT permitido.example:443` y enviar un SNI o una cabecera `Host:` distintos (domain fronting en CDNs compartidas), o tunelizar otro protocolo TCP por el puerto `443` si el proxy no inspecciona la negociación TLS.
+Un cliente malicioso puede pedir `CONNECT permitido.example:443`, enviar un SNI o una cabecera HTTP/2 `:authority` / `Host:` distintos (domain fronting en certificados comodín compartidos como `*.run.app`, `*.cloudfront.net` o `*.workers.dev`), tunelizar DNS-over-HTTPS a través de `HTTPS_PROXY` si `dns.google`, `cloudflare-dns.com` o `CONNECT 1.1.1.1:443` siguen abiertos, o subir una conexión permitida a un túnel WebSocket o `CONNECT` extendido (RFC 8441) sin inspección posterior.
+
+### SSRF por redirecciones HTTP `3xx` y fuga de claves fuera de `Authorization`
+
+Dos comportamientos de redirección rompen proxies ingenuos y clientes HTTP de agentes:
+
+- Las redirecciones automáticas en el proxy burlan las listas blancas: un proxy o cliente MCP que siga `301`/`302`/`307`/`308` automáticamente perseguirá `Location: http://169.254.169.254/` o `http://127.0.0.1:<puerto>/` saltándose su propia comprobación de host. Las pasarelas y proxies deben devolver `3xx` sin seguirlo; los clientes que sigan redirecciones deben repetir la política de nombre y el bloqueo anti-SSRF en cada salto.
+- Las cabeceras MaaS distintas de `Authorization` sobreviven entre dominios: la mayoría de clientes HTTP borran `Authorization` al redirigir a otro host, pero mantienen `x-api-key`, `x-goog-api-key` o `api-key`. Elimina todas las cabeceras de credenciales en cada redirección entre orígenes.
 
 ### QUIC (`UDP/443`), registros DNS `HTTPS`, ECH y DNS rebinding entrante en Flujo 5
 
@@ -53,15 +60,17 @@ Tres mecanismos modernos de transporte rompen cortafuegos pensados solo para TCP
 - Encrypted Client Hello (ECH): cifra el SNI real dentro de `ClientHello` y expone un nombre exterior público. Las listas blancas pasivas por SNI L4 dejan de ver el dominio real salvo que el Policy Enforcement Point (PEP) DNS elimine los parámetros ECH de los registros `HTTPS` o exija `CONNECT` explícito.
 - DNS rebinding entrante contra servidores locales del Flujo 5: antes vimos el DNS rebinding saliente en proxies. El ataque inverso apunta a demonios locales en `127.0.0.1` (`opencode :4096`, `agy :4400/:4713`, `codex :1455`, Ollama `:11434`, Chromium CDP `:9222`). Una web atacante puede reasignar `rebind.attacker.example` a `127.0.0.1` y burlar CORS salvo que el demonio local valide la cabecera `Host` y la autenticación en cada petición.
 
-### IPv6, Happy Eyeballs (RFC 8305) y trampas SSRF entre familias de direcciones
+### IPv6, Happy Eyeballs (RFC 8305) y bloqueo canónico anti-SSRF tras DNS
 
-Bloquear IPv4 saliente (con `iptables` o una VPN corporativa solo IPv4) dejando IPv6 nativo abierto permite que Go, Node (`autoSelectFamily`), `curl` y Chromium salten en silencio a registros `AAAA` en ~250 ms mediante Happy Eyeballs (RFC 8305). Puedes verlo directamente en el `strace` de nuestra [auditoría de OpenCode](/agents.net/es/audits/opencode/), donde `opencode` intenta tanto IPv4 como IPv6 contra `models.opencode.ai`.
+Según Happy Eyeballs v2 (RFC 8305), los clientes de doble pila como Go, Node (`autoSelectFamily`), `curl` y Chromium prefieren `AAAA` (IPv6) primero e intercalan familias en ~250 ms si intentan IPv4 antes. Bloquear IPv4 saliente (con `iptables` o una VPN solo IPv4) dejando IPv6 nativo abierto permite que los agentes conecten por `AAAA` al instante sin mostrar error. Puedes verlo directamente en el `strace` de nuestra [auditoría de OpenCode](/agents.net/es/audits/opencode/), donde `opencode` intenta tanto IPv4 como IPv6 contra `models.opencode.ai`.
 
-Las defensas anti-SSRF tras DNS en proxies deben comprobar también todas las variantes IPv6, no solo `127.0.0.0/8` y `169.254.169.254`:
+Las defensas anti-SSRF tras DNS en proxies deben **permitir solo IPs públicas unicast globales** (denegar por defecto todo lo no público) en lugar de mantener listas negras incompletas. Como mínimo, comprueba que tu defensa al conectar bloquea todos estos rangos:
 
-- IPv6 con IPv4 embebida (`::ffff:127.0.0.1`, `::ffff:169.254.169.254`)
-- Prefijo estándar NAT64 (`64:ff9b::/96`), que traduce de vuelta a destinos IPv4 internos en pasarelas duales
-- Servicio de metadatos IPv6 de AWS (`fd00:ec2::254`) y direcciones locales únicas ULA (`fc00::/7`)
+- Direcciones sin especificar (`0.0.0.0/8` y `::/128`), que Linux enruta directamente al `loopback` local en `connect()`
+- `loopback` y redes privadas RFC 1918 (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)
+- Carrier-Grade NAT (`100.64.0.0/10`, RFC 6598), que abarca nodos Tailscale/Headscale, ENIs de pods EKS y el IMDS de Alibaba Cloud (`100.100.100.200`)
+- Enlace local, metadatos cloud/contenedores y multicast (`169.254.0.0/16` incluidos AWS ECS `169.254.170.2` y EKS Pod Identity `169.254.170.23`, `fe80::/10`, `fd00:ec2::254`, `fd00:ec2::23`, `fc00::/7`, `224.0.0.0/4`, `ff00::/8`)
+- IPv6 con IPv4 embebida (`::ffff:0:0/96`), prefijos NAT64 (`64:ff9b::/96` y RFC 8215 `64:ff9b:1::/48`), 6to4 (`2002::/16`) y Teredo (`2001::/32`)
 - Proxies DNS sintéticos solo IPv4 que olvidan interceptar consultas `AAAA` y devuelven direcciones IPv6 reales al sandbox
 
 ## Redes corporativas, ZTNA, almacenes de CA y VPN
@@ -71,9 +80,9 @@ En portátiles corporativos detrás de inspección TLS en Zero Trust Network Acc
 | Runtime / herramienta | Almacén CA por defecto | Variable o opción de ajuste | Fallo frecuente bajo ZTNA |
 | --- | --- | --- | --- |
 | Node.js (`claude`, `gemini`, MCP JS) | Lista Mozilla empotrada | `NODE_EXTRA_CA_CERTS` (o `--use-system-ca`) | Ignora el almacén del SO y `SSL_CERT_FILE` si no se configura |
-| Python (`requests`, `pip`, `uv`) | Paquete `certifi` (`requests`), SO (`uv` opcional) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `UV_NATIVE_TLS=1` | `requests` ignora `SSL_CERT_FILE` si falta `REQUESTS_CA_BUNDLE` |
+| Python (`requests`, `pip`, `uv`) | `certifi` (`requests`), `webpki-roots` (`uv`) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `UV_SYSTEM_CERTS=true` (heredada `UV_NATIVE_TLS=1`) | `requests` ignora `SSL_CERT_FILE` si falta `REQUESTS_CA_BUNDLE` |
 | Rust (`codex`, `openshell`, `reqwest`) | `webpki-roots` o verificador del SO | Compilar con `rustls-platform-verifier` o `native-tls` | `webpki-roots` estático ignora el almacén del SO y `SSL_CERT_FILE` |
-| Go (`agy`, herramientas Kubernetes) | Almacén del SO | `SSL_CERT_FILE` (Linux); en macOS/Windows se ignora `SSL_CERT_FILE` | Usa la CA del SO en macOS/Windows y requiere `SSL_CERT_FILE` en contenedores mínimos |
+| Go (`agy`, herramientas Kubernetes) | Almacén del SO | `SSL_CERT_FILE` (Linux; macOS/Windows la ignoraban en Go `<= 1.26`, respetada en Go `1.27+`) | Usa la CA del SO en macOS/Windows y requiere `SSL_CERT_FILE` en contenedores mínimos |
 | Bun (`opencode`), `git` y CLIs cloud | BoringSSL empotrado (`bun`), SO (`git`) | `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE`, `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` | Fallan subprocesos del agente mientras `curl` funciona, empujando a desactivar TLS |
 
 Las redes corporativas suman otros dos escollos: los ficheros PAC (`proxy.pac`) y la autenticación NTLM/Kerberos casi nunca funcionan en CLIs sin un puente local (`px` o `cntlm`), y las VPN de túnel dividido exponen servicios internos RFC 1918 y `.corp` a cualquier agente sin aislar en el `netns` del host (mientras la MTU reducida de la VPN puede bloquear negociaciones TLS grandes dentro de contenedores).
@@ -96,7 +105,7 @@ Las reglas de cortafuegos por IP caducan en horas porque `api.openai.com`, `gith
 Hay dos formas limpias de unir ambos mundos:
 
 1. Obligar a todo el tráfico a pasar por un proxy explícito del host desde un `netns` vacío (el modelo `bwrap` + `socat`). El sandbox ni siquiera necesita DNS: el proxy del host resuelve el nombre una vez, comprueba que la IP no sea privada ni local y conecta contra esa misma IP resuelta.
-2. Combinar DNS sintético (`198.18.0.0/15` del RFC 2544 en IPv4 y `100::/64` del RFC 6666 en IPv6) con una pila TCP transparente en la frontera. Usar estos prefijos reservados en lugar de `10.0.0.0/8` evita colisiones con redes corporativas RFC 1918 y evita disparar Local Network Access en Chromium. Un servidor DNS local entrega una IP sintética distinta por cada dominio consultado y guarda el mapeo. Cuando el sandbox conecta a `198.18.x.y:443`, la frontera recupera el nombre original, aplica la política y abre la conexión real. Cualquier conexión directa a una IP sin consulta DNS previa falla automáticamente.
+2. Combinar DNS sintético (`198.18.0.0/15` del RFC 2544 en IPv4 y `100::/64` del RFC 6666 en IPv6) con una pila TCP transparente en la frontera. Usar estos prefijos reservados en lugar de `10.0.0.0/8` evita colisiones con redes corporativas RFC 1918 y evita el filtro actual `kNonPublicIPv4AddressSpaces` de Chromium (ten en cuenta que el borrador WICG Local Network Access clasifica `198.18.0.0/15` como `loopback`, por lo que futuras versiones del navegador podrían endurecerlo). Un servidor DNS local entrega una IP sintética distinta por cada dominio consultado y guarda el mapeo. Cuando el sandbox conecta a `198.18.x.y:443`, la frontera recupera el nombre original, aplica la política y abre la conexión real. Cualquier conexión directa a una IP sin consulta DNS previa falla automáticamente. Para evitar agotamiento del rango y carreras por reutilización de IP (si un cliente ignora `TTL=0` y reconecta a una IP sintética reciclada), impón cuotas de nombres únicos por sandbox, bloquea la expulsión mientras haya sockets activos y aplica política antes del DNS en todos los tipos de registro (`TXT`, `SRV`, `HTTPS`, `CNAME`), no solo en `A`/`AAAA`.
 
 Ten presente un límite importante: las listas blancas basadas solo en dominio no frenan la exfiltración hacia plataformas multiusuario necesarias para programar, como `github.com`, `raw.githubusercontent.com`, `registry.npmjs.org` o `pypi.org`. Un agente comprometido puede hacer `git push` a un repositorio público atacante o codificar secretos en una URL `GET` salvo que combines la lista de dominios con reglas L7 por organización/ruta (por ejemplo permitir solo `GET /repos/mi-org/**`) o réplicas internas de solo lectura.
 

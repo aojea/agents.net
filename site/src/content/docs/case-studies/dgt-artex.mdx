@@ -7,6 +7,8 @@ import { Aside } from '@astrojs/starlight/components';
 import ArtexTopologyDiagram from '../../../components/diagrams/ArtexTopologyDiagram.astro';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
+<div class="layer-meta"><span>Case study</span><span>Dec 2026</span><span>RuoJi6/ARTEX v0.3.44 (8f7e6fa9)</span><span><a href="/agents.net/labs/01-namespaces-and-sockets/">Lab 1</a> · <a href="/agents.net/labs/02-proxies-dns-and-leaks/">Lab 2</a></span></div>
+
 In December 2026, Spain's Guardia Civil announced Operation Gridlock: the arrest in Barcelona of a 21-year-old suspect accused of disrupting Spain's traffic authority (DGT) online portal and `miDGT` services using an automated offensive AI framework widely linked in reporting to ARTEX. According to Spanish police statements and press coverage, the suspect operated from his home Wi-Fi connection without hiding his network trail, which allowed investigators to trace the intrusion back to his residence.
 
 Public police statements did not publish the forensic packet capture of the intrusion. What we can verify directly from pinned ARTEX source code (`RuoJi6/ARTEX`, continuation of `Autumn-27/ARTEX`, commit `8f7e6fa9`, `v0.3.44`) is why multi-agent harnesses routinely leak the operator's host IP even when users think an LLM or a proxy environment variable hides their workstation.
@@ -69,7 +71,7 @@ What you will observe in the logs:
 {"event":"S3_UNMASKED","gap_ms":0.505,"proxy_ip":"10.89.10.20","real_ip":"10.89.10.10","role":"fake-target","sni":"trap.target.lab"}
 ```
 
-3. Finally, `confined-agent` (`10.89.20.10`) runs the **same** binary with the **same** `webfetch` direct-retry bug inside the `internal: true` network. Flow 1 still reaches `fake-target` through `egress-proxy` (`10.89.10.20`), while both the Flow 2 direct probe and the `webfetch` direct retry fail inside the Linux kernel (`dial tcp 10.89.10.30:443: connect: network is unreachable`). `fake-target` never sees `10.89.20.10`, and `S3_UNMASKED` never fires.
+3. Finally, `confined-agent` (`10.89.20.10`) runs the **same** binary with the **same** `webfetch` direct-retry bug inside the `internal: true` network. Flow 1 still reaches `fake-target` through `egress-proxy` (`10.89.10.20`), while both the Flow 2 direct probe and the `webfetch` direct retry fail inside the Linux kernel (`dial tcp 10.89.10.30:443: connect: network is unreachable`). `fake-target` never sees `10.89.20.10`, and `S3_UNMASKED` never fires. (Note that this offline lab's `egress-proxy` intentionally permits `10.89.10.30` so it can reach `fake-target`; in production, the egress proxy itself must enforce post-DNS anti-SSRF blocking so a confined container cannot abuse `CONNECT` to reach RFC 1918, `100.64.0.0/10`, loopback, or `169.254.169.254`.)
 
 If you do not have Docker or Podman available, you can still reproduce the Flow 1/Flow 2 split and empty `unshare -Urn` confinement without root or containers using [`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh):
 

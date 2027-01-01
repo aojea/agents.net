@@ -65,6 +65,13 @@ When you audit a harness, map every observed `connect()` syscall into one of six
 
 When an incident happens, the first question is always which flow carried the packet. Blocking Flow 2 inside a sandbox does nothing if the attacker triggers Flow 3 on the provider's cloud, or walks through Flow 5 from a browser tab.
 
+## IDE-embedded agents and remote workspaces
+
+Agents embedded inside desktop editors (such as VS Code, Cursor, Windsurf, or JetBrains plugins) add two network seams that CLI-only audits miss:
+
+- Split TLS trust stores: the Electron UI renderer uses the OS certificate store while the Extension Host runs on Node.js (`NODE_EXTRA_CA_CERTS`). Corporate proxy certificates often work in one process and fail in the other.
+- Codebase indexing and remote forwarding: background semantic indexers hash and upload repository chunks (Merkle tree syncs) to vendor indexing services as part of Flow 6. Over Remote-SSH or devcontainers, Flow 2 commands execute on the remote host, while forwarded `SSH_AUTH_SOCK`, IDE localhost ports, and client-side MCP `stdio` bridges still reach back onto the developer laptop.
+
 <details class="self-check">
   <summary>Check your understanding (2 quick questions)</summary>
 
@@ -78,4 +85,4 @@ When an incident happens, the first question is always which flow carried the pa
 
 Before reading further, watch what a single child command opens on your host when you run it under `strace -f`, and then lock it inside an empty network namespace.
 
-Next: [Lab 1. Empty namespaces and bridges](/agents.net/labs/01-namespaces-and-sockets/) or continue reading [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/).
+Next: read the [Threat model and trust boundaries](/agents.net/stack/threat-model/), jump straight to [Lab 1. Empty namespaces and bridges](/agents.net/labs/01-namespaces-and-sockets/), or continue with [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/).

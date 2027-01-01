@@ -77,7 +77,7 @@
 [2.55, "o", "elf_type=ET_DYN machine=EM_X86_64 has_symtab=false has_gopclntab=false\r\n"]
 [2.69, "o", "keylog_label_strings=2\r\n"]
 [2.83, "o", "\u001b[32mcode_xref kind=LEA label=CLIENT_HANDSHAKE_TRAFFIC_SECRET vaddr=0xa70a62a file_offset=0xa70a62a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780\u001b[0m\r\n"]
-[2.97, "o", "go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780\r\n"]
+[2.97, "o", "go_bpftrace_cmd=sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780\r\n"]
 [3.11, "o", "\u001b[32mcode_xref kind=LEA label=CLIENT_TRAFFIC_SECRET_0 vaddr=0xa70ba0a file_offset=0xa70ba0a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780\u001b[0m\r\n"]
 [3.25, "o", "\u001b[32mcode_xref kind=LEA label=CLIENT_HANDSHAKE_TRAFFIC_SECRET vaddr=0xa722faa file_offset=0xa722faa pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780\u001b[0m\r\n"]
 [3.39, "o", "\u001b[32mcode_xref kind=LEA label=CLIENT_TRAFFIC_SECRET_0 vaddr=0xa7240f4 file_offset=0xa7240f4 pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780\u001b[0m\r\n"]

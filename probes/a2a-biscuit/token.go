@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -17,7 +18,19 @@ var (
 	ErrInvalidToken = errors.New("invalid or tampered biscuit token")
 	// ErrPolicyDenied indicates a cryptographically valid token failed Datalog authorization.
 	ErrPolicyDenied = errors.New("biscuit authorization denied")
+	// ErrTokenRevoked indicates one of the token's block revocation IDs is on the denylist.
+	ErrTokenRevoked = errors.New("biscuit token revoked")
 )
+
+// VerifyOptions specifies the ambient request facts and optional revocation list
+// checked when verifying a Biscuit token.
+type VerifyOptions struct {
+	Audience   string
+	Skill      string
+	Repo       string
+	Now        time.Time
+	RevokedIDs map[string]bool
+}
 
 // MintRootToken creates a signed Block 0 authority Biscuit for an orchestrator agent.
 func MintRootToken(rootPriv ed25519.PrivateKey, agentID string, allowedSkills []string, exp time.Time) ([]byte, error) {
@@ -72,21 +85,33 @@ func MintRootToken(rootPriv ed25519.PrivateKey, agentID string, allowedSkills []
 // AttenuateOffline narrows an existing Biscuit in memory with zero network round trips
 // and without access to the root signing key.
 func AttenuateOffline(parentRaw []byte, skill, repo string, exp time.Time) ([]byte, error) {
+	return AttenuateOfflineWithAudience(parentRaw, "", skill, repo, exp)
+}
+
+// AttenuateOfflineWithAudience narrows an existing Biscuit offline and optionally pins
+// a target service audience (aud) so the delegated token cannot be replayed at another service.
+func AttenuateOfflineWithAudience(parentRaw []byte, aud, skill, repo string, exp time.Time) ([]byte, error) {
 	parent, err := biscuit.Unmarshal(parentRaw)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal parent biscuit: %w", err)
 	}
 
 	blockBuilder := parent.CreateBlock()
-	attenuation, err := parser.FromStringBlockWithParams(`
+	src := `
 		check if skill({skill});
 		check if repo({repo});
 		check if time($t), $t <= {exp};
-	`, map[string]biscuit.Term{
+	`
+	params := map[string]biscuit.Term{
 		"skill": biscuit.String(skill),
 		"repo":  biscuit.String(repo),
 		"exp":   biscuit.Date(exp.UTC()),
-	})
+	}
+	if aud != "" {
+		src += "\n\t\tcheck if aud({aud});\n"
+		params["aud"] = biscuit.String(aud)
+	}
+	attenuation, err := parser.FromStringBlockWithParams(src, params)
 	if err != nil {
 		return nil, fmt.Errorf("parse attenuation block: %w", err)
 	}
@@ -105,9 +130,34 @@ func AttenuateOffline(parentRaw []byte, skill, repo string, exp time.Time) ([]by
 	return raw, nil
 }
 
+// RevocationIDs returns the lowercase hex revocation identifier of every block in the Biscuit
+// (index 0 is the root authority block; index >= 1 are appended attenuation blocks).
+func RevocationIDs(rawToken []byte) ([]string, error) {
+	tok, err := biscuit.Unmarshal(rawToken)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+	rawIDs := tok.RevocationIds()
+	out := make([]string, len(rawIDs))
+	for i, id := range rawIDs {
+		out[i] = hex.EncodeToString(id)
+	}
+	return out, nil
+}
+
 // VerifyAndAuthorize checks the Ed25519 signature chain against rootPub and evaluates
 // the Biscuit Datalog policy against the requested A2A skill, repo, and current time.
 func VerifyAndAuthorize(rawToken []byte, rootPub ed25519.PublicKey, skill, repo string, now time.Time) (string, error) {
+	return VerifyAndAuthorizeWithOptions(rawToken, rootPub, VerifyOptions{
+		Skill: skill,
+		Repo:  repo,
+		Now:   now,
+	})
+}
+
+// VerifyAndAuthorizeWithOptions checks the Ed25519 signature chain, rejects tokens matching any
+// revoked block ID (root or delegated), and evaluates Datalog policy including optional aud pinning.
+func VerifyAndAuthorizeWithOptions(rawToken []byte, rootPub ed25519.PublicKey, opts VerifyOptions) (string, error) {
 	tok, err := biscuit.Unmarshal(rawToken)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidToken, err)
@@ -118,16 +168,31 @@ func VerifyAndAuthorize(rawToken []byte, rootPub ed25519.PublicKey, skill, repo 
 		return "", fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 
-	policy, err := parser.FromStringAuthorizerWithParams(`
+	if len(opts.RevokedIDs) > 0 {
+		for _, id := range tok.RevocationIds() {
+			hexID := hex.EncodeToString(id)
+			if opts.RevokedIDs[hexID] {
+				return "", fmt.Errorf("%w: revocation_id=%s", ErrTokenRevoked, hexID)
+			}
+		}
+	}
+
+	policySrc := `
 		skill({skill});
 		repo({repo});
 		time({now});
 		allow if agent($a), allow_skill({skill});
-	`, map[string]biscuit.Term{
-		"skill": biscuit.String(skill),
-		"repo":  biscuit.String(repo),
-		"now":   biscuit.Date(now.UTC()),
-	})
+	`
+	params := map[string]biscuit.Term{
+		"skill": biscuit.String(opts.Skill),
+		"repo":  biscuit.String(opts.Repo),
+		"now":   biscuit.Date(opts.Now.UTC()),
+	}
+	if opts.Audience != "" {
+		policySrc = "aud({aud});\n" + policySrc
+		params["aud"] = biscuit.String(opts.Audience)
+	}
+	policy, err := parser.FromStringAuthorizerWithParams(policySrc, params)
 	if err != nil {
 		return "", fmt.Errorf("parse authorizer policy: %w", err)
 	}

@@ -32,7 +32,9 @@ const es = lang === 'es';
 
     <rect x="30" y="68" width="388" height="62" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
     <text x="44" y="88" fill="var(--diag-text)" font-size="11.5" font-weight="700">Chromium / Playwright / MCP</text>
-    <text x="44" y="106" fill="var(--diag-rose)" font-size="10" class="mono">--remote-debugging-port=9222  (HTTP/WS sin auth)</text>
+    <text x="44" y="106" fill="var(--diag-rose)" font-size="9.8" class="mono">
+      {es ? '--remote-debugging-port=9222 (HTTP/WS sin auth)' : '--remote-debugging-port=9222 (unauth HTTP/WS)'}
+    </text>
     <text x="44" y="121" fill="var(--diag-muted)" font-size="9.8">{es ? 'Perfil del usuario con cookies SSO, IndexedDB y mTLS' : 'Shared user profile with live SSO cookies & mTLS certs'}</text>
 
     <g transform="translate(30, 144)">
@@ -68,7 +70,9 @@ const es = lang === 'es';
 
     <rect x="464" y="68" width="384" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.1" />
     <text x="478" y="88" fill="var(--diag-emerald)" font-size="10.8" font-weight="700" class="mono">{es ? 'CONTROL SIN PUERTO TCP' : 'NO-PORT CONTROL CHANNEL'}</text>
-    <text x="478" y="107" fill="var(--diag-text)" font-size="10.2" class="mono">--remote-debugging-pipe (FD 3/4, 0 bind TCP)</text>
+    <text x="478" y="107" fill="var(--diag-text)" font-size="10" class="mono">
+      {es ? '--remote-debugging-pipe (FD 3/4, sin puerto TCP)' : '--remote-debugging-pipe (FD 3/4, no TCP bind)'}
+    </text>
     <text x="478" y="125" fill="var(--diag-muted)" font-size="10">{es ? 'Perfil temporal limpio (--user-data-dir=/tmp/...)' : 'Fresh ephemeral profile (--user-data-dir=/tmp/...)'}</text>
 
     <line x1="656" y1="142" x2="656" y2="168" stroke="var(--diag-emerald)" stroke-width="1.7" marker-end="url(#bu-emerald)" />

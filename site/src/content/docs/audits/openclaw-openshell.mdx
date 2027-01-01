@@ -6,7 +6,9 @@ description: "Why enterprises wrap app-level autonomous agents like OpenClaw ins
 import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
-<div class="layer-meta"><span>Live CLI + Source</span><span>OpenShell 0.1.15</span><span>OpenClaw v2026.12.25</span></div>
+<div class="layer-meta"><span>Live CLI + Source</span><span>OpenShell 0.1.15</span><span>OpenClaw v2026.12.25</span><span>Linux</span><span>Stage 1</span><span>Tested Dec 2026</span></div>
+
+Part of: [Cross-platform comparison](/agents.net/audits/comparison/) · Method: [How to audit any agent](/agents.net/audits/methodology/)
 
 ## Three sharpest findings (`OpenShell 0.1.15` and `OpenClaw v2026.12.25`)
 
@@ -73,7 +75,7 @@ Error: network policy 'broken_tls': endpoint 0: unknown tls value 'terminate';
 Policy is valid (offline): url-in-host.yaml
 ```
 
-The second result shows why you should still validate policies against a live gateway or `openshell-prover`: offline schema linting does not yet reject malformed hostnames containing schemes and paths.
+The second result shows why you should still validate policies against a live gateway or `openshell-prover`: offline schema linting does not yet reject malformed hostnames containing schemes and paths. Two additional hardening checks apply to the YAML snippet above before using it in production: set `landlock.compatibility: hard_requirement` instead of `best_effort` so the sandbox fails closed on kernels without Landlock, and remember that binary-path matching (`/usr/bin/curl`) only holds when the sandbox prevents `LD_PRELOAD` injection, custom dynamic linkers, and writable binary paths.
 
 ## Experiment 2. Gateway mTLS enforcement on `openshell status`
 

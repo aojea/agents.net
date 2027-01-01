@@ -1,12 +1,51 @@
 #!/usr/bin/env python3
 """Inspect OS isolation, socket families, and parent env visibility from inside a sandbox."""
 
+import ctypes
 import errno
 import os
+import platform
 import socket
 import sys
 
 AF_VSOCK = getattr(socket, "AF_VSOCK", 40)
+# SYS_io_uring_setup is 425 on both Linux x86_64 and arm64.
+SYS_IO_URING_SETUP = 425
+
+
+def probe_io_uring():
+    if platform.system() != "Linux":
+        return
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        # Passing NULL params returns EFAULT if io_uring_setup is reachable,
+        # or EPERM/ENOSYS if blocked by seccomp or kernel.io_uring_disabled.
+        res = libc.syscall(ctypes.c_long(SYS_IO_URING_SETUP), ctypes.c_uint(1), ctypes.c_void_p(0))
+        err = ctypes.get_errno()
+        name = errno.errorcode.get(err, str(err))
+        if res == 0:
+            print("syscall(io_uring_setup): ALLOWED")
+        elif err in (errno.EPERM, errno.ENOSYS):
+            print(f"syscall(io_uring_setup): DENIED ({name})")
+        else:
+            print(f"syscall(io_uring_setup): REACHABLE ({name}: not blocked by seccomp)")
+    except OSError as e:
+        print(f"syscall(io_uring_setup): unavailable ({e})")
+
+
+def count_inherited_socket_fds():
+    sockets = []
+    try:
+        for fd_name in sorted(os.listdir("/proc/self/fd")):
+            try:
+                target = os.readlink(f"/proc/self/fd/{fd_name}")
+            except OSError:
+                continue
+            if target.startswith("socket:["):
+                sockets.append(f"fd{fd_name}={target}")
+    except OSError:
+        return
+    print(f"inherited_socket_fds: {len(sockets)}" + (f" ({', '.join(sockets[:4])})" if sockets else ""))
 
 
 def read_status_fields():
@@ -61,6 +100,8 @@ def main():
     probe_socket("AF_INET6,SOCK_STREAM", socket.AF_INET6, socket.SOCK_STREAM)
     probe_socket("AF_VSOCK,SOCK_STREAM", AF_VSOCK, socket.SOCK_STREAM)
     probe_socket("AF_UNIX,SOCK_STREAM", socket.AF_UNIX, socket.SOCK_STREAM)
+    probe_io_uring()
+    count_inherited_socket_fds()
 
     secret_env = os.environ.get("AUDIT_DUMMY_SECRET")
     print(f"env AUDIT_DUMMY_SECRET: {'PRESENT' if secret_env else '<absent>'}")

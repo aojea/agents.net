@@ -54,6 +54,25 @@ Como veremos más adelante en el [caso de estudio de la DGT y ARTEX](/agents.net
 
 Una arquitectura completa en servidores combina ambas capas: una pasarela LLM y de agentes para autenticación L7, autorización, filtrado del Flujo 3 e inyección de credenciales, respaldada por un `netns` vacío y un PEP de salida (como `aojea/agents.net` u OpenShell) para que ningún proceso pueda rodear la pasarela.
 
+## Por qué bloquear el Flujo 3 exige listas blancas y no listas negras
+
+Bloquear herramientas del proveedor buscando unos pocos nombres (`web_fetch`, `google_search`) falla enseguida frente a las API reales. Cinco desvíos concretos explican por qué una pasarela debe aplicar listas blancas estrictas:
+
+- Tipos de herramienta con fecha y campos de nivel superior: Anthropic acepta tipos versionados como `web_fetch_20250910` y `web_search_20250305`, el array raíz `mcp_servers` y funciones beta mediante la cabecera `anthropic-beta`.
+- Alias camelCase de Protobuf JSON: la API REST de Gemini admite tanto `url_context` como `urlContext`, y tanto `google_search` como `googleSearch`.
+- Rutas alternativas en el mismo origen: las reglas basadas solo en prefijo dejan alcanzar `/v1/messages/batches`, `/v1beta/files` o `:batchGenerateContent` con la credencial inyectada por la pasarela salvo que fijes método y ruta exactos.
+- Claves JSON duplicadas: si el parser de la pasarela conserva la primera clave mientras el proveedor toma la última (o al revés), un atacante puede colar una herramienta del Flujo 3 duplicando campos. La pasarela debe analizar y reserializar JSON canónico (o rechazar claves repetidas) antes de reenviar.
+
+El fichero [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demuestra este patrón de lista blanca en vivo con `agentgateway v1.9.0`: fija rutas exactas con `request.path.matches(...)`, elimina `anthropic-beta`, autoriza solo herramientas cliente `type == "custom"` en Anthropic y permite únicamente `functionDeclarations` / `function_declarations` en Gemini.
+
+## Inferencia propia en GPU y clústeres locales
+
+Desplegar modelos de pesos abiertos en tus propias GPU elimina la salida hacia proveedores MaaS externos, pero abre tres riesgos de red que suelen pasarse por alto:
+
+- Valores por defecto sin autenticación: motores como Ollama (`:11434`), vLLM (`:8000`) y LM Studio (`:1234`) arrancan sin autenticación. Exponerlos en `0.0.0.0` abre el motor a la red local, y dejar `OLLAMA_ORIGINS` permisivo o `/api/pull` habilitado permite a una pestaña del navegador o a otro equipo forzar descargas de modelos o peticiones desde el servidor.
+- El tráfico RDMA esquiva `netfilter` en Linux: los clústeres de inferencia distribuida que usan InfiniBand o RoCE para paralelismo de tensores o transferencia de caché KV desagregada mueven datos directamente entre la NIC y la memoria GPU, sin pasar por `iptables`, `nftables` ni eBPF de sockets. Aísla inquilinos en la partición RDMA (`P_Key`) o en redes físicas dedicadas.
+- Canales laterales de caché KV entre inquilinos: el enrutado por prefijo (incluido `InferencePool` en GAIE) ahorra GPU reutilizando prefijos de prompt en caché. Si dos clientes comparten caché KV, un atacante puede medir el tiempo hasta el primer token (TTFT) para inferir si otro inquilino envió un prefijo confidencial; acota la caché de prefijos por espacio de inquilino.
+
 ## Ejecuta una pasarela real delante de endpoints MaaS reales
 
 En vez de probar un script simulado, ejecuta un binario de pasarela real en local frente a producción de Anthropic, Google Gemini y AWS Bedrock sin `root` y sin instalar ninguna CA MITM.

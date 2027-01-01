@@ -28,7 +28,7 @@ Three wire details jump out when you scan the matrix below: only OpenAI uses `Au
 | --- | --- | --- | --- | --- |
 | OpenAI (`api.openai.com/v1/responses`) | HTTP/2 + SSE (`alt-svc: h3` advertised); optional WebSocket Realtime; stateful `previous_response_id` | `Authorization: Bearer <key>` (or OAuth PKCE token on CLI) | Organization and project keys (`OpenAI-Project`), model allowlists, spend budgets | Public HTTPS; Zero Data Retention (ZDR) endpoints by agreement |
 | Anthropic (`api.anthropic.com/v1/messages`) | HTTP/2 + SSE; beta flags in `anthropic-beta` header | `x-api-key` + `anthropic-version` for API keys (or OAuth `Authorization: Bearer` token) | Workspace-scoped keys, per-workspace rate and spend limits | Public HTTPS / ZDR; private VPC via Bedrock or Vertex AI |
-| Google Gemini API vs. Vertex AI (`generativelanguage.googleapis.com` vs. `*-aiplatform.googleapis.com`) | REST `:streamGenerateContent?alt=sse` or gRPC (Vertex) | Developer API uses `x-goog-api-key`; Vertex AI rejects API keys and requires `Authorization: Bearer <OAuth2/ADC>` | GCP IAM roles (`aiplatform.endpoints.predict`), VPC Service Controls perimeters, regional pinning | Private Service Connect (PSC) and Private Google Access |
+| Google Gemini API vs. Vertex AI (`generativelanguage.googleapis.com` vs. `*-aiplatform.googleapis.com`) | REST `:streamGenerateContent?alt=sse` or gRPC (Vertex) | Developer API uses `x-goog-api-key`; Vertex AI rejects API keys and requires `Authorization: Bearer <OAuth2/ADC>` | GCP IAM permissions (`aiplatform.endpoints.predict`, e.g., `roles/aiplatform.user`), VPC Service Controls perimeters, regional pinning | Private Service Connect (PSC) and Private Google Access |
 | AWS Bedrock (`bedrock-runtime.<region>.amazonaws.com`) | `ConverseStream` binary `application/vnd.amazon.eventstream` over HTTP/2 or chunked HTTP/1.1 | AWS SigV4 (`Authorization: AWS4-HMAC-SHA256 ...`, `X-Amz-Date`, `X-Amz-Content-Sha256`) backed by STS/IAM, or prefixed Bedrock API keys | IAM policies pinned to specific model or inference-profile ARNs, SCPs, VPC Endpoint policies, Bedrock Guardrails | AWS PrivateLink (`com.amazonaws.<region>.bedrock-runtime`) |
 | Azure OpenAI / AI Foundry (`<res>.openai.azure.com/openai/deployments/<id>/...`) | HTTPS + SSE | Entra ID `Authorization: Bearer` (Managed Identity) or `api-key` header | Azure RBAC per resource or deployment; Azure Policy can disable local `api-key` auth completely | Azure Private Link + VNet integration |
 
@@ -55,6 +55,14 @@ Private endpoints do not fix Flow 3 (provider-side tools) or hosted cloud sandbo
 
 - If a request over a private or ZDR endpoint enables provider-side `web_search`, `web_fetch`, `url_context`, or remote `mcp_servers`, the outbound fetch starts from the vendor's cloud egress pool outside your VPC firewall. Conversely, those vendor fetchers cannot reach internal corporate services unless you explicitly wire a reverse connector.
 - Managed cloud execution runtimes (such as OpenAI Responses containers, Anthropic code execution, AWS Bedrock AgentCore, Vertex AI Agent Engine, or external sandboxes like E2B and Modal) move Flow 2 off your host into a vendor-managed microVM. Always check whether that hosted sandbox has default public internet egress, whether it routes through your VPC, and where credentials live inside it.
+
+## Wire-level data residency and zero data retention
+
+Compliance frameworks (GDPR, HIPAA, SOC 2, PCI-DSS, FedRAMP) often come down to three concrete wire settings rather than policy documents:
+
+- Pin regional endpoints on the wire: global endpoints (such as `global` Vertex AI routes or cross-region Bedrock inference profiles) can dispatch prompt payloads outside your chosen geography during capacity shifts. Enforce exact regional hosts (for example, `europe-west4-aiplatform.googleapis.com` or `bedrock-runtime.eu-central-1.amazonaws.com`) at the gateway and VPC endpoint policy.
+- Disable server-side state when Zero Data Retention (ZDR) applies: stateful features such as `previous_response_id`, stored threads, `/files` uploads, and `/batches` persist prompts on vendor storage. Under ZDR, enforce stateless flags (`store: false` where supported) and block file or batch routes at the gateway.
+- Remember Flow 3 and Flow 6 bypass ZDR contracts: a vendor ZDR addendum covers Flow 1 inference logs, yet enabling Flow 3 (`web_search`, `url_context`) sends prompt-derived queries to third-party sites, and unblocked Flow 6 telemetry or crash reporters inside a local CLI can ship traces to separate analytics endpoints.
 
 ## Probe real production MaaS endpoints on the wire
 

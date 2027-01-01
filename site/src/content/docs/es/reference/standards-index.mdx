@@ -1,0 +1,71 @@
+---
+title: Índice de estándares, RFCs y especificaciones
+description: "Directorio enlazado de RFCs y borradores del IETF, KEPs de Kubernetes y CNCF, especificaciones de la Linux Foundation, estándares W3C y CVEs citados en agents.net."
+---
+
+<div class="layer-meta"><span>Fuentes primarias</span><span>Nivel de madurez</span><span>RFCs · KEPs · CVEs</span></div>
+
+Cada especificación, grupo de trabajo, propuesta de mejora y CVE citado en `agents.net` aparece indexado aquí con su estado de madurez y enlace primario.
+
+## Identidad, OAuth y autenticación HTTP en el IETF
+
+| Especificación | Madurez | Qué regula para agentes de IA | Dónde se trata |
+| --- | --- | --- | --- |
+| [OAuth 2.1](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/) | Borrador WG | Consolida PKCE (`S256`) y redirección exacta exigidos por MCP | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [RFC 7523](https://datatracker.ietf.org/doc/html/rfc7523) | RFC publicado | Autenticación de cliente `private_key_jwt` (usada por PAP/Poppy y OAuth empresarial) | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591) | RFC publicado | Registro dinámico de clientes OAuth 2.0 (DCR) en clientes MCP | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414) | RFC publicado | Metadatos del servidor de autorización OAuth 2.0 (`/.well-known/oauth-authorization-server`) | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693) | RFC publicado | Intercambio de tokens OAuth 2.0 con cadenas `act` entre agentes | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| [RFC 8705](https://datatracker.ietf.org/doc/html/rfc8705) | RFC publicado | Autenticación de cliente mTLS y tokens ligados a certificado | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707) | RFC publicado | Indicadores de recurso (`resource`/`aud` para impedir reenvío de tokens) | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [RFC 9396](https://datatracker.ietf.org/doc/html/rfc9396) | RFC publicado | Peticiones de autorización detalladas (RAR) para aprobaciones finas | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| [RFC 9421](https://datatracker.ietf.org/doc/html/rfc9421) | RFC publicado | Firmas de mensajes HTTP (usadas en comercio UCP y Web Bot Auth) | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [RFC 9449](https://datatracker.ietf.org/doc/html/rfc9449) | RFC publicado | Tokens ligados a clave del emisor mediante prueba de posesión (DPoP) | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| [RFC 9474](https://datatracker.ietf.org/doc/html/rfc9474) | RFC publicado | Firmas ciegas RSA (`PS384`), usadas por PAP para atestiguación con privacidad | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) | RFC publicado | Metadatos de recurso protegido OAuth 2.0 (`/.well-known/oauth-protected-resource`) | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [IETF WIMSE WG](https://datatracker.ietf.org/wg/wimse/about/) / [`draft-ietf-wimse-aims`](https://datatracker.ietf.org/doc/draft-ietf-wimse-aims/) | Borrador WG | Identidad de cargas en entornos multisistema (WIT/WPT e identidad de agentes) | [Protocolos](/agents.net/es/stack/agent-protocols/), [Identidad](/agents.net/es/stack/identity-and-credentials/) |
+| [`draft-ietf-oauth-transaction-tokens`](https://datatracker.ietf.org/doc/draft-ietf-oauth-transaction-tokens/) | Borrador WG | Contexto de transacción inmutable y breve a través de cadenas de microservicios/agentes | [Topologías y operación](/agents.net/es/architecture/topologies-and-operations/) |
+| [`draft-ietf-oauth-client-id-metadata-document`](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) | Borrador WG | Documentos de metadatos por URL de `client_id` (CIMD) en lugar de DCR | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [`draft-meunier-web-bot-auth-architecture`](https://datatracker.ietf.org/doc/draft-meunier-web-bot-auth-architecture/) | Borrador individual | Identidad criptográfica de agentes web (RFC 9421) ante CDNs y WAFs sin suplantar navegadores | [Navegador y escritorio](/agents.net/es/stack/browser-and-computer-use/) |
+| [IETF `aipref` WG](https://datatracker.ietf.org/wg/aipref/about/) | Grupo de trabajo | Preferencias legibles por máquina sobre rastreo y uso de contenido por IA | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+
+## Túneles, DNS, direccionamiento y diagnóstico en el IETF
+
+| Especificación | Madurez | Qué regula para agentes de IA | Dónde se trata |
+| --- | --- | --- | --- |
+| [RFC 1918](https://datatracker.ietf.org/doc/html/rfc1918) y [RFC 6598](https://datatracker.ietf.org/doc/html/rfc6598) | RFC publicado | Rangos privados IPv4 (`10/8`, `172.16/12`, `192.168/16`) y CGNAT (`100.64.0.0/10`) a bloquear en anti-SSRF | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| [RFC 2544](https://datatracker.ietf.org/doc/html/rfc2544) y [RFC 6666](https://datatracker.ietf.org/doc/html/rfc6666) | RFC publicado | Prefijos de pruebas (`198.18.0.0/15`) y descarte (`100::/64`) usados en DNS sintético | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| [RFC 8305](https://datatracker.ietf.org/doc/html/rfc8305) | RFC publicado | Happy Eyeballs v2 (prefiere `AAAA` primero, ~250 ms de intercalado doble pila) | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| [RFC 8441](https://datatracker.ietf.org/doc/html/rfc8441) y [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) | RFC publicado | Semántica de túneles HTTP `CONNECT` y `CONNECT` extendido (`:protocol`) | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) |
+| [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) | RFC publicado | Derivación de claves efímeras TLS 1.3 (ECDHE + HKDF, `KeyUpdate`, `0-RTT`) | [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) |
+| [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) | RFC publicado | DNS sobre HTTPS (`POST /dns-query`) para pasarelas de política antes del DNS | [Arquitectura en dos niveles](/agents.net/es/architecture/overview/) |
+| [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) | RFC publicado | Errores DNS extendidos (EDE 15 `Blocked`) para denegaciones auditables | [Arquitectura en dos niveles](/agents.net/es/architecture/overview/) |
+| [RFC 9209](https://datatracker.ietf.org/doc/html/rfc9209) | RFC publicado | Cabecera HTTP `Proxy-Status` con motivos estructurados de bloqueo en el PEP | [Topologías y operación](/agents.net/es/architecture/topologies-and-operations/) |
+| [RFC 9297](https://datatracker.ietf.org/doc/html/rfc9297), [RFC 9298](https://datatracker.ietf.org/doc/html/rfc9298), [RFC 9484](https://datatracker.ietf.org/doc/html/rfc9484) | RFC publicado | Datagramas HTTP MASQUE, `connect-udp` y `connect-ip` | [Arquitectura en dos niveles](/agents.net/es/architecture/overview/) |
+
+## CNCF, Kubernetes, Linux Foundation y W3C
+
+| Especificación o proyecto | Organismo / Madurez | Papel en la pila agéntica | Dónde se trata |
+| --- | --- | --- | --- |
+| [KEP-6313 (`spec.podNetwork: Isolated`)](https://github.com/kubernetes/enhancements/issues/6313) | Kubernetes SIG Network (Alfa / En curso) | Pods solo con `loopback`, sin CNI ni IP de Pod | [Arquitectura en dos niveles](/agents.net/es/architecture/overview/) |
+| [KEP-4317 (`PodCertificate`)](https://github.com/kubernetes/enhancements/issues/4317) | Kubernetes (Beta) | Identidad mTLS X.509 efímera nativa para Pods | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| [KEP-5823 (`Checkpoint/Restore`)](https://github.com/kubernetes/enhancements/issues/5823) y [KEP-5972 (`Dynamic Containers`)](https://github.com/kubernetes/enhancements/issues/5972) | Kubernetes (Propuesta / Alfa) | Reanudación rápida desde pool y aislamiento de varios actores en un Pod | [Arquitectura en dos niveles](/agents.net/es/architecture/overview/) |
+| [Gateway API Inference Extension (GAIE)](https://gateway-api-inference-extension.sigs.k8s.io/) y [Gateway API (GAIA)](https://gateway-api.sigs.k8s.io/) | Kubernetes SIG Network | `InferencePool`, enrutado KV-cache en EPP y `XAccessPolicy` para tráfico L7 de agentes | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/), [Arquitectura en dos niveles](/agents.net/es/architecture/overview/) |
+| [SPIFFE / SPIRE](https://spiffe.io/) | CNCF Graduado | Identidad criptográfica de cargas (`spiffe://...`) entre clústeres y pasarelas | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| [OpenTelemetry GenAI Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) | CNCF (Desarrollo) | Esquema de telemetría `gen_ai.conversation.id`, `gen_ai.agent.id`, `gen_ai.tool.call.id` | [Metodología](/agents.net/es/audits/methodology/), [Topologías y operación](/agents.net/es/architecture/topologies-and-operations/) |
+| [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) y [Agent2Agent (A2A)](https://a2a-protocol.org/) | Linux Foundation / AAIF (Activos) | Protocolos de herramientas (`stdio`/Streamable HTTP) y entre agentes (`agent-card.json`) | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) | Especificación de industria (Activa) | JSON-RPC local sobre `stdio` entre editor y ejecutor | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [Personal Agent Protocol (PAP / Poppy)](https://github.com/google/pap) y [Universal Commerce Protocol (UCP)](https://ucp.dev/) | Especificaciones emergentes | Delegación de agente personal (`poppy.json`) y pagos firmados (`/.well-known/ucp`, AP2) | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
+| [Eclipse Biscuit](https://www.biscuitsec.org/) | Fundación Eclipse | Capacidades portadoras Ed25519 + Datalog con atenuación offline | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| [WICG Local Network Access (LNA)](https://wicg.github.io/local-network-access/) | Borrador W3C WICG | Restricciones de navegador sobre subrecursos hacia redes privadas o locales | [Navegador y escritorio](/agents.net/es/stack/browser-and-computer-use/) |
+| [JA4+ Network Fingerprinting](https://github.com/FoxIO-LLC/ja4) | Especificación abierta | Huellas TLS de cliente resistentes a GREASE sin descifrado MITM | [Metodología](/agents.net/es/audits/methodology/) |
+
+## CVEs referenciados
+
+| CVE | Componente | Patrón de vulnerabilidad de red | Dónde se trata |
+| --- | --- | --- | --- |
+| [CVE-2016-5385](https://nvd.nist.gov/vuln/detail/CVE-2016-5385) .. `5388` | Runtimes CGI / HTTP (HTTPoxy) | La cabecera entrante `Proxy:` se copiaba a `HTTP_PROXY` (motivo por el que `curl` la ignora en mayúsculas) | [Lab 2](/agents.net/es/labs/02-proxies-dns-and-leaks/) |
+| [CVE-2026-22812](https://nvd.nist.gov/vuln/detail/CVE-2026-22812) | OpenCode (`< v1.0.216`) | API HTTP local sin autenticación en `127.0.0.1` | [Auditoría OpenCode](/agents.net/es/audits/opencode/) |
+| [CVE-2026-25253](https://nvd.nist.gov/vuln/detail/CVE-2026-25253) | OpenClaw | Conexión automática WebSocket a `gatewayUrl` filtrando tokens locales | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) |
+| [CVE-2026-26324](https://nvd.nist.gov/vuln/detail/CVE-2026-26324) | OpenClaw | Evasión IPv4-en-IPv6 (`::ffff:127.0.0.1`) en el filtro SSRF en JS | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) |
+| [CVE-2026-100567](https://nvd.nist.gov/vuln/detail/CVE-2026-100567) | OpenClaw | Brecha de fijación DNS que permitía rebinding SSRF en el proxy de aplicación | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) |

@@ -17,8 +17,8 @@ La mayoría de ejecutores de navegador controlan Chromium con el Chrome DevTools
 
 - Cualquier proceso local puede llamar a `GET http://127.0.0.1:9222/json/version`, obtener `webSocketDebuggerUrl`, abrir pestañas, leer cookies o ejecutar JavaScript en cualquier sitio con sesión iniciada.
 - Añadir `--remote-allow-origins=*` convierte ese puerto local en una vulnerabilidad de secuestro de WebSocket entre sitios (CSWSH): cualquier web maliciosa abierta en otra pestaña puede abrir `ws://127.0.0.1:9222/...` porque las actualizaciones WebSocket no disparan comprobación `preflight` de CORS. El DNS rebinding contra `127.0.0.1:9222` también burla filtros basados solo en `Origin` si no se valida la cabecera `Host`.
-- Desde Chrome 136, Chromium rechaza `--remote-debugging-port` sobre el directorio de perfil por defecto del usuario para frenar el robo de sesiones reales.
-- Usa `--remote-debugging-pipe` siempre que el ejecutor lance el navegador directamente. Habla CDP por descriptores de archivo heredados (`FD 3` y `FD 4`) y no abre ningún puerto TCP, cerrando a la vez el secuestro local y el CSWSH desde pestañas del navegador.
+- Desde Chrome 136, Chromium rechaza tanto `--remote-debugging-port` como `--remote-debugging-pipe` sobre el directorio de perfil por defecto del usuario para frenar el robo de sesiones reales. Pasa siempre un `--user-data-dir` temporal limpio.
+- Usa `--remote-debugging-pipe` siempre que el ejecutor lance el navegador directamente. Habla CDP por descriptores de archivo heredados (`FD 3` y `FD 4`) y no abre ningún puerto TCP, cerrando a la vez el secuestro local y el CSWSH desde pestañas del navegador. Recuerda que CDP otorga capacidades más allá de `Page.navigate`: `Page.navigate("file:///etc/passwd")` lee ficheros locales, `Network.getAllCookies` roba cookies `HttpOnly`, y `Fetch.enable` o `Page.setBypassCSP` desactivan las políticas de seguridad de la página.
 
 ## La pila de red de Chromium sortea el proxy del sistema operativo
 
@@ -26,7 +26,16 @@ Aunque pases `HTTP_PROXY` o `--proxy-server` a Chromium, un motor de navegador c
 
 - DNS asíncrono integrado y DNS-over-HTTPS (DoH) automático: Chromium resuelve nombres con su propio cliente UDP/53 y puede escalar automáticamente a DoH (`UDP/443` o `TCP/443`) contra resolutores públicos, saltándose trampas en `/etc/resolv.conf`.
 - HTTP/3 y QUIC (`UDP/443`): Chromium sondea QUIC por `UDP/443`. Un proxy TCP transparente o una regla basada solo en `HTTP_PROXY` nunca ve datagramas UDP salvo que bloquees QUIC en Capa 3 o elimines la ruta directa del host.
-- WebRTC STUN e ICE (`UDP`): el JavaScript de una página visitada puede abrir una `RTCPeerConnection` contra un servidor STUN atacante y filtrar la IP local, de VPN o pública del equipo sorteando `HTTP_PROXY`. Pasa `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` y ejecuta el navegador dentro de un `netns` vacío para que el UDP directo falle en el kernel.
+- WebRTC STUN e ICE (`UDP`) y WebTransport (`HTTP/3` `UDP/443`): el JavaScript de una página visitada puede abrir una `RTCPeerConnection` contra un servidor STUN atacante y filtrar la IP local, de VPN o pública sorteando `HTTP_PROXY`, o abrir flujos bidireccionales sobre WebTransport incluso con UDP de WebRTC desactivado. Pasa `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` y ejecuta el navegador dentro de un `netns` vacío para que todo UDP directo falle en el kernel.
+- Service Workers persistentes y exfiltración pasiva en HTML: los Service Workers y Background Fetch persisten dentro de `--user-data-dir` tras cerrar pestañas si no destruyes el perfil al terminar cada tarea, y elementos sin JS (`<link rel="dns-prefetch">`, CSS `url(...)`, `<img>`, `<a ping>`, `OpenAction` en PDF) siguen filtrando datos hacia dominios permitidos.
+
+## Escapes por IPC de escritorio en agentes de computer-use
+
+Los agentes completos de escritorio que controlan una interfaz gráfica abren rutas de escape sin IP que sortean un `netns` vacío siempre que haya sockets de escritorio del host montados en el sandbox:
+
+- X11 (`/tmp/.X11-unix/X0`): X11 carece de aislamiento entre clientes. Cualquier sandbox que comparta `DISPLAY` puede capturar todas las ventanas del host, activar un keylogger global (`XInput2`), inyectar pulsaciones en un terminal del host (`XTestFakeKeyEvent`) y leer el portapapeles.
+- D-Bus de sesión y portales XDG (`/run/user/$UID/bus`): exponer D-Bus de sesión permite llamar a `org.freedesktop.portal.OpenURI` (abriendo URLs atacantes en el navegador SSO real del usuario) o a `org.freedesktop.systemd1.Manager.StartTransientUnit` para ejecutar código en el host.
+- VNC (`:5900`), noVNC (`:6080`) y portales Wayland de captura/portapapeles: abren secuestro por Flujo 5 y robo de credenciales salvo que se aíslen en una pantalla virtual dedicada (Xvfb/Wayland sin interfaz dentro de una VM) sin montar sockets del host.
 
 ## Perfiles ambientales del navegador y cookies de delegado confuso
 
@@ -36,7 +45,7 @@ Lanza siempre los agentes de navegador con un `--user-data-dir` temporal y limpi
 
 ## Qué bloquea Local Network Access (LNA) y qué deja pasar
 
-La política Local Network Access (LNA) de Chromium impide que una página pública (`https://attacker.example`) lance peticiones silenciosas de subrecursos en JavaScript contra direcciones privadas (RFC 1918, `100.64.0.0/10` y `127.0.0.1`). LNA es también el motivo por el que los rangos DNS virtuales en servidor usan `198.18.0.0/15` (RFC 2544) en lugar de `10.0.0.0/8`: `10.0.0.0/8` dispara controles de red privada en el navegador.
+La política Local Network Access (LNA) de Chromium impide que una página pública (`https://attacker.example`) lance peticiones silenciosas de subrecursos en JavaScript contra direcciones privadas (RFC 1918, `100.64.0.0/10` y `127.0.0.1`). Los rangos DNS virtuales en servidor usan `198.18.0.0/15` (RFC 2544) en lugar de `10.0.0.0/8` para evitar colisiones con redes corporativas RFC 1918 y quedar fuera de la tabla actual `kNonPublicIPv4AddressSpaces` de Chromium (ten en cuenta que el borrador WICG LNA clasifica `198.18.0.0/15` como `loopback`, por lo que futuras versiones del navegador podrían endurecerlo).
 
 <Aside type="caution" title="LNA no frena la navegación directa por CDP">
   LNA protege frente a páginas públicas que sondean tu LAN, pero **no** impide que un agente con control CDP llame directamente a `Page.navigate("http://169.254.169.254/latest/meta-data/")` o `Page.navigate("http://127.0.0.1:4096/")`. La navegación de nivel superior desde CDP queda fuera de LNA, por lo que sigues necesitando un `netns` vacío y un PEP externo con defensa anti-SSRF.
@@ -46,7 +55,7 @@ La política Local Network Access (LNA) de Chromium impide que una página públ
 
 En Linux con `chromium`, `Google Chrome for Testing` de Playwright o `google-chrome`, ejecuta [`probes/browser-use/verify_chrome_isolation.sh`](https://github.com/aojea/agents.net/blob/site/probes/browser-use/verify_chrome_isolation.sh) para comparar `--remote-debugging-port=9222` frente a `--remote-debugging-pipe` con opciones endurecidas dentro de un `netns` vacío (`unshare -Urn`) bajo `strace` y `ss`. No requiere `root` ni tráfico de internet.
 
-<TerminalCast src="/casts/browser-chrome-isolation.cast" title="Aislamiento real de Chromium 159 sin interfaz dentro de unshare -Urn" posterSec={6.2} lang="es" />
+<TerminalCast src="/casts/browser-chrome-isolation.cast" title="Aislamiento real de Chromium 159 sin interfaz dentro de unshare -Urn" posterSec={4.8} lang="es" />
 
 ```bash
 bash probes/browser-use/verify_chrome_isolation.sh
@@ -78,7 +87,7 @@ udp53_connects=0
 
 En esa traza destacan dos hechos reales. Primero, `--remote-debugging-pipe` junto a `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"` cerró el puerto TCP `:9222` sin autenticación (`port_9222_binds=0`) y dejó en `0` las conexiones directas a `UDP/53`. Segundo, Chromium siguió intentando un sondeo IPv6 hacia `2001:4860:4860::8888:443` incluso con `--proxy-server` activado, y solo el namespace vacío `unshare -Urn` lo frenó en el kernel (`ENETUNREACH`). En portátiles corporativos gestionados, `/etc/opt/chrome/policies/managed/` suele bloquear `--remote-debugging-port` en `/usr/bin/google-chrome`, así que el script prioriza `chromium` o el binario `Google Chrome for Testing` de Playwright.
 
-En entornos de producción, combina aislamiento de kernel (`unshare -Urn` o una microVM) con opciones estrictas de Chromium para que toda conexión atraviese el PEP externo:
+En entornos de producción, combina aislamiento de kernel (`unshare -Urn` o una microVM) con opciones estrictas de Chromium para que toda conexión atraviese el PEP externo. Evita pasar `--no-sandbox` en producción (desactiva el sandbox del renderizador y permite que un RCE en una página comprometa el contenedor al instante; habilita namespaces de usuario o `seccomp` dentro de la microVM/contenedor) y añade `--proxy-bypass-list="<-loopback>"` si quieres enrutar también peticiones locales por el proxy:
 
 ```bash
 google-chrome --headless --user-data-dir="$WORKDIR/profile" \

@@ -110,10 +110,14 @@ func NewCardSignerPair(kid string) (*a2acrypto.Signer, *a2acrypto.Verifier, erro
 
 // BiscuitAuthInterceptor enforces Ed25519 signature verification and Biscuit Datalog
 // attenuation inside the official a2asrv request pipeline before the executor runs.
+// Production executors must enforce the verified callCtx.User.Attributes at tool
+// execution time rather than trusting untrusted prompt text inside Message.Parts.
 type BiscuitAuthInterceptor struct {
 	a2asrv.PassthroughCallInterceptor
-	RootPub ed25519.PublicKey
-	Now     func() time.Time
+	RootPub    ed25519.PublicKey
+	Audience   string
+	RevokedIDs map[string]bool
+	Now        func() time.Time
 }
 
 // Before validates the Bearer Biscuit token against the requested skill and repo metadata.
@@ -138,7 +142,13 @@ func (b *BiscuitAuthInterceptor) Before(ctx context.Context, callCtx *a2asrv.Cal
 		now = b.Now().UTC()
 	}
 
-	agentID, err := VerifyAndAuthorize(rawToken, b.RootPub, skill, repo, now)
+	agentID, err := VerifyAndAuthorizeWithOptions(rawToken, b.RootPub, VerifyOptions{
+		Audience:   b.Audience,
+		Skill:      skill,
+		Repo:       repo,
+		Now:        now,
+		RevokedIDs: b.RevokedIDs,
+	})
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
 			return ctx, nil, a2a.NewError(a2a.ErrUnauthenticated, err.Error())

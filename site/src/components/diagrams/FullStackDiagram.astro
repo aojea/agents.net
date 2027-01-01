@@ -25,10 +25,10 @@ const isEs = lang === 'es';
     <!-- Layer 5: Identity & Credentials -->
     <g transform="translate(20, 38)">
       <rect width="615" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-emerald)" fill-opacity="0.16" />
+      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-emerald)" fill-opacity="0.09" />
       <text x="14" y="30" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 5' : 'LAYER 5'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Identidad / AuthZ' : 'Identity & AuthZ'}</text>
-      <text x="14" y="64" fill="var(--diag-muted)" font-size="10">{isEs ? 'Quién y alcance' : 'Who & what scope'}</text>
+      <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Quién y alcance' : 'Who & what scope'}</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">API Keys · OAuth 2.1 · AWS SigV4 · Workload IDs · Biscuit · AP2</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5">
@@ -48,10 +48,10 @@ const isEs = lang === 'es';
     <!-- Layer 4: Agent & MaaS Protocols -->
     <g transform="translate(20, 124)">
       <rect width="615" height="74" rx="6" fill="var(--diag-indigo-bg)" stroke="var(--diag-indigo)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-indigo)" fill-opacity="0.16" />
+      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-indigo)" fill-opacity="0.09" />
       <text x="14" y="30" fill="var(--diag-indigo)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 4' : 'LAYER 4'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'Protocolos L7' : 'Agent Protocols'}</text>
-      <text x="14" y="64" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'MaaS, MCP, A2A, PAP' : 'MaaS, MCP, A2A, PAP'}</text>
+      <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="9.5">{isEs ? 'MaaS, MCP, A2A, PAP' : 'MaaS, MCP, A2A, PAP'}</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">MaaS APIs · ACP · MCP · A2A · PAP (Poppy) · UCP</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.2" class="mono">/v1/responses · agent-card.json · poppy.json · /.well-known/ucp</text>
@@ -69,10 +69,10 @@ const isEs = lang === 'es';
     <!-- Layer 3: TLS & Proxies -->
     <g transform="translate(20, 210)">
       <rect width="615" height="74" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-teal)" fill-opacity="0.16" />
+      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-teal)" fill-opacity="0.09" />
       <text x="14" y="30" fill="var(--diag-teal)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 3' : 'LAYER 3'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'TLS y Proxies' : 'TLS & Proxies'}</text>
-      <text x="14" y="64" fill="var(--diag-muted)" font-size="10">{isEs ? 'Cifrado y pasarelas' : 'Interception & trust'}</text>
+      <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Cifrado y pasarelas' : 'Interception & trust'}</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">TLS 1.3 / mTLS · HTTP CONNECT · SOCKS5 · AI Gateways · MITM Proxy</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">HTTPS_PROXY · NO_PROXY · SSL_CERT_FILE · NODE_EXTRA_CA_CERTS</text>
@@ -90,10 +90,10 @@ const isEs = lang === 'es';
     <!-- Layer 2: Transport & DNS -->
     <g transform="translate(20, 296)">
       <rect width="615" height="74" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-blue)" fill-opacity="0.16" />
+      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-blue)" fill-opacity="0.09" />
       <text x="14" y="30" fill="var(--diag-blue)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 2' : 'LAYER 2'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'DNS y Transporte' : 'DNS & Transport'}</text>
-      <text x="14" y="64" fill="var(--diag-muted)" font-size="10">{isEs ? 'Nombres y paquetes' : 'Naming & packets'}</text>
+      <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Nombres y paquetes' : 'Naming & packets'}</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">TCP / UDP / QUIC · /etc/resolv.conf · DNS-over-HTTPS · Virtual DNS</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">UDP/53 · IPv4 / IPv6 Happy Eyeballs · synthetic IP pools</text>
@@ -114,7 +114,7 @@ const isEs = lang === 'es';
       <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-border)" fill-opacity="0.35" />
       <text x="14" y="30" fill="var(--diag-text)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 1' : 'LAYER 1'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'Sockets y SO' : 'Sockets & OS'}</text>
-      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Frontera del kernel' : 'Kernel boundary'}</text>
+      <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Frontera del kernel' : 'Kernel boundary'}</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">socket() / connect() · Linux netns · seccomp · Seatbelt · microVMs</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">Empty netns · AF_UNIX bridges · AF_VSOCK · Docker --internal</text>

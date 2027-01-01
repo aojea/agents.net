@@ -54,6 +54,25 @@ As shown later in the [DGT Spain and ARTEX case study](/agents.net/case-studies/
 
 A complete server posture pairs both layers: an LLM and agent gateway for L7 authentication, authorization, Flow 3 filtering, and provider credential injection, backed by an empty `netns` and egress PEP (such as `aojea/agents.net` or OpenShell) so the agent cannot bypass the gateway.
 
+## Why Flow 3 blocking requires allowlists, not denylists
+
+Blocking provider-side tools by matching a few names (`web_fetch`, `google_search`) breaks quickly on real APIs. Five real-world bypasses show why gateways must enforce positive allowlists instead:
+
+- Dated server-side tool types and top-level fields: Anthropic accepts versioned tool types such as `web_fetch_20250910` and `web_search_20250305`, top-level `mcp_servers` arrays, and beta feature gates in the `anthropic-beta` header.
+- Protobuf JSON camelCase aliases: Google's Gemini REST API accepts both `url_context` and `urlContext`, and both `google_search` and `googleSearch`.
+- Alternate endpoints on the same origin: prefix-only routes let callers reach `/v1/messages/batches`, `/v1beta/files`, or `:batchGenerateContent` with the gateway's injected credential unless exact methods and paths are pinned.
+- Duplicate JSON keys: if a gateway's JSON parser keeps the first key while the upstream API keeps the last key (or vice versa), an attacker can smuggle a Flow 3 tool inside duplicate fields. Gateways should parse and re-serialize canonical JSON (or reject duplicate keys) before forwarding.
+
+The checked-in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demonstrates the allowlist pattern live on `agentgateway v1.9.0`: it pins exact paths via `request.path.matches(...)`, strips `anthropic-beta`, allows only `type == "custom"` client tools on Anthropic, and permits only `functionDeclarations` / `function_declarations` on Gemini.
+
+## Self-hosted GPU serving and inference clusters
+
+Running open-weights models on your own GPUs removes third-party MaaS egress, yet introduces three network risks that teams often overlook:
+
+- Unauthenticated local defaults: engines such as Ollama (`:11434`), vLLM (`:8000`), and LM Studio (`:1234`) ship with no authentication by default. Binding them to `0.0.0.0` exposes model weights and inference to the LAN, and leaving `OLLAMA_ORIGINS` permissive or `/api/pull` enabled lets a browser tab or neighbor trigger arbitrary model pulls or server-side fetches.
+- RDMA fabrics bypass Linux netfilter: distributed inference clusters using InfiniBand or RoCE for tensor parallelism and disaggregated prefill/decode KV-cache transfers move data directly between NICs and GPU memory, bypassing kernel `iptables`, `nftables`, and socket-level eBPF. Isolate tenants at the RDMA partition (`P_Key`) or dedicated fabric layer.
+- Cross-tenant KV-cache side channels: prefix-aware routers (including GAIE `InferencePool`) save GPU time by reusing cached prompt prefixes across requests. If two tenants share the same KV-cache pool, an attacker can probe time-to-first-token (TTFT) latency to infer whether another tenant already sent a sensitive prefix; scope prefix caching per tenant namespace.
+
 ## Run a real gateway binary in front of real MaaS endpoints
 
 Instead of testing a local toy script, run a real production gateway binary locally against live Anthropic, Google Gemini, and AWS Bedrock endpoints with zero root privileges and zero MITM CA.

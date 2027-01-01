@@ -538,3 +538,144 @@ func TestRunLiveProbe(t *testing.T) {
 		t.Fatalf("keylog file missing CLIENT_TRAFFIC_SECRET_0")
 	}
 }
+
+func TestRevocationIDs(t *testing.T) {
+	t.Parallel()
+
+	_, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+	baseTime := time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)
+	rootRaw, err := MintRootToken(rootPriv, "orch", []string{"code-review"}, baseTime.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("MintRootToken() error = %v", err)
+	}
+	attRaw, err := AttenuateOfflineWithAudience(rootRaw, "spiffe://corp/worker-a", "code-review", "org/app", baseTime.Add(5*time.Minute))
+	if err != nil {
+		t.Fatalf("AttenuateOfflineWithAudience() error = %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		raw     []byte
+		wantLen int
+		wantErr error
+	}{
+		{name: "root_has_one_block_id", raw: rootRaw, wantLen: 1},
+		{name: "attenuated_has_two_block_ids", raw: attRaw, wantLen: 2},
+		{name: "invalid_bytes", raw: []byte("bad"), wantErr: ErrInvalidToken},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ids, err := RevocationIDs(tc.raw)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("RevocationIDs() error = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RevocationIDs() unexpected error = %v", err)
+			}
+			if len(ids) != tc.wantLen {
+				t.Fatalf("len(RevocationIDs()) = %d, want %d", len(ids), tc.wantLen)
+			}
+			for i, id := range ids {
+				if id == "" {
+					t.Errorf("revocation id[%d] is empty", i)
+				}
+			}
+		})
+	}
+}
+
+func TestAttenuateOfflineWithAudienceAndRevocation(t *testing.T) {
+	t.Parallel()
+
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+	baseTime := time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)
+	rootRaw, err := MintRootToken(rootPriv, "orch-a", []string{"code-review"}, baseTime.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("MintRootToken() error = %v", err)
+	}
+	attRaw, err := AttenuateOfflineWithAudience(rootRaw, "spiffe://corp/worker-a", "code-review", "org/app", baseTime.Add(5*time.Minute))
+	if err != nil {
+		t.Fatalf("AttenuateOfflineWithAudience() error = %v", err)
+	}
+	ids, err := RevocationIDs(attRaw)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("RevocationIDs() = (%v, %v), want 2 IDs", ids, err)
+	}
+
+	tests := []struct {
+		name    string
+		opts    VerifyOptions
+		wantErr error
+	}{
+		{
+			name: "matching_audience_allowed",
+			opts: VerifyOptions{
+				Audience: "spiffe://corp/worker-a",
+				Skill:    "code-review",
+				Repo:     "org/app",
+				Now:      baseTime.Add(time.Minute),
+			},
+		},
+		{
+			name: "cross_service_audience_replay_denied",
+			opts: VerifyOptions{
+				Audience: "spiffe://corp/worker-b",
+				Skill:    "code-review",
+				Repo:     "org/app",
+				Now:      baseTime.Add(time.Minute),
+			},
+			wantErr: ErrPolicyDenied,
+		},
+		{
+			name: "revoked_block1_delegation_denied",
+			opts: VerifyOptions{
+				Audience:   "spiffe://corp/worker-a",
+				Skill:      "code-review",
+				Repo:       "org/app",
+				Now:        baseTime.Add(time.Minute),
+				RevokedIDs: map[string]bool{ids[1]: true},
+			},
+			wantErr: ErrTokenRevoked,
+		},
+		{
+			name: "revoked_block0_root_kills_delegation_tree",
+			opts: VerifyOptions{
+				Audience:   "spiffe://corp/worker-a",
+				Skill:      "code-review",
+				Repo:       "org/app",
+				Now:        baseTime.Add(time.Minute),
+				RevokedIDs: map[string]bool{ids[0]: true},
+			},
+			wantErr: ErrTokenRevoked,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := VerifyAndAuthorizeWithOptions(attRaw, rootPub, tc.opts)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("VerifyAndAuthorizeWithOptions() error = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("VerifyAndAuthorizeWithOptions() unexpected error = %v", err)
+			}
+			if got != "orch-a" {
+				t.Fatalf("caller = %q, want %q", got, "orch-a")
+			}
+		})
+	}
+}
