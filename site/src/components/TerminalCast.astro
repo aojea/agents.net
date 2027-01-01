@@ -16,6 +16,8 @@ const labels = lang === 'es'
       replay: 'Repetir',
       download: 'Descargar .cast',
       loading: 'Cargando sesión de terminal...',
+      timeline: 'Línea de tiempo',
+      speed: 'Velocidad de reproducción',
     }
   : {
       play: 'Play',
@@ -23,6 +25,8 @@ const labels = lang === 'es'
       replay: 'Replay',
       download: 'Download .cast',
       loading: 'Loading terminal session...',
+      timeline: 'Timeline',
+      speed: 'Playback speed',
     };
 ---
 
@@ -39,9 +43,9 @@ const labels = lang === 'es'
   <pre class="tcast-screen" tabindex="0" aria-label={title}><code>{labels.loading}</code></pre>
   <div class="tcast-controls">
     <button type="button" class="tcast-btn tcast-play" aria-label={labels.play}>{labels.play}</button>
-    <input type="range" class="tcast-scrub" min="0" max="1000" value="0" aria-label="Timeline" />
+    <input type="range" class="tcast-scrub" min="0" max="1000" value="0" aria-label={labels.timeline} />
     <span class="tcast-time">0:00 / 0:00</span>
-    <button type="button" class="tcast-btn tcast-speed" title="Playback speed">1x</button>
+    <button type="button" class="tcast-btn tcast-speed" title={labels.speed}>1x</button>
   </div>
   <div class="tcast-markers" hidden></div>
 </figure>

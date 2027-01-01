@@ -6,8 +6,10 @@ const { lang = 'en' } = Astro.props;
 const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
-  <svg viewBox="0 0 880 430" role="img" aria-labelledby="six-flows-title">
-    <title id="six-flows-title">The Six Network Flows of an Agentic Harness</title>
+  <svg viewBox="0 0 880 460" role="img" aria-labelledby="six-flows-title">
+    <title id="six-flows-title">
+      {isEs ? 'Los seis flujos de red de un agente de IA' : 'The Six Network Flows of an AI Agent'}
+    </title>
     <defs>
       <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
         <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-blue)" />
@@ -30,106 +32,118 @@ const isEs = lang === 'es';
     </defs>
 
     <!-- Host Boundary dashed box -->
-    <rect x="18" y="18" width="522" height="394" rx="8" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-dasharray="6 4" stroke-width="1.25" />
-    <text x="32" y="38" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">HOST / WORKSTATION / CONTAINER BOUNDARY</text>
+    <rect x="18" y="18" width="516" height="424" rx="8" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-dasharray="6 4" stroke-width="1.25" />
+    <text x="32" y="38" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">
+      {isEs ? 'FRONTERA DEL HOST / PORTÁTIL / CONTENEDOR' : 'HOST / WORKSTATION / CONTAINER BOUNDARY'}
+    </text>
 
     <!-- External Zone label -->
-    <text x="580" y="38" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">EXTERNAL &amp; INTERNAL NETWORK TARGETS</text>
+    <text x="572" y="38" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">
+      {isEs ? 'DESTINOS EXTERNOS Y EN LA NUBE' : 'EXTERNAL & CLOUD TARGETS'}
+    </text>
 
     <!-- UI / Client Box -->
-    <rect x="34" y="60" width="150" height="72" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
-    <text x="48" y="83" fill="var(--diag-text)" font-size="12.5" font-weight="600">UI / Client</text>
-    <text x="48" y="100" fill="var(--diag-muted)" font-size="10.5">TUI · IDE · Web UI</text>
-    <text x="48" y="116" fill="var(--diag-muted)" font-size="10.5">Chat bot / ACP client</text>
+    <rect x="34" y="60" width="144" height="74" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
+    <text x="46" y="83" fill="var(--diag-text)" font-size="12.5" font-weight="600">{isEs ? 'Editor / Cliente' : 'UI / Client'}</text>
+    <text x="46" y="100" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'TUI · IDE · Web' : 'TUI · IDE · Web UI'}</text>
+    <text x="46" y="116" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Cliente ACP / CLI' : 'ACP / remote CLI'}</text>
 
-    <!-- Flow 1 arrow: Client <-> Harness -->
-    <line x1="184" y1="96" x2="256" y2="96" stroke="var(--diag-indigo)" stroke-width="1.75" marker-start="url(#arr-indigo)" marker-end="url(#arr-indigo)" />
-    <rect x="193" y="68" width="56" height="19" rx="3" fill="var(--diag-indigo-bg)" stroke="var(--diag-indigo)" stroke-width="0.9" />
-    <text x="221" y="81" text-anchor="middle" fill="var(--diag-indigo)" font-size="10" font-weight="700" class="mono">FLOW 1</text>
-    <text x="221" y="114" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5" class="mono">ACP / HTTP</text>
+    <!-- Flow 5 arrow: Client <-> Harness -->
+    <line x1="178" y1="97" x2="254" y2="97" stroke="var(--diag-indigo)" stroke-width="1.75" marker-start="url(#arr-indigo)" marker-end="url(#arr-indigo)" />
+    <rect x="187" y="68" width="58" height="19" rx="3" fill="var(--diag-indigo-bg)" stroke="var(--diag-indigo)" stroke-width="0.9" />
+    <text x="216" y="81" text-anchor="middle" fill="var(--diag-indigo)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 5' : 'FLOW 5'}</text>
+    <text x="216" y="115" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5" class="mono">ACP / HTTP</text>
 
     <!-- Agent Harness Box -->
-    <rect x="262" y="54" width="256" height="108" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.5" />
-    <text x="276" y="77" fill="var(--diag-blue)" font-size="10.5" font-weight="700" class="mono">ORCHESTRATOR PROCESS</text>
-    <text x="276" y="96" fill="var(--diag-text)" font-size="13.5" font-weight="700">Agent Harness</text>
-    <text x="276" y="114" fill="var(--diag-muted)" font-size="10.5">Prompt loop · tool dispatch · built-in WebFetch</text>
-    <text x="276" y="130" fill="var(--diag-muted)" font-size="10.5">Holds API keys, OAuth tokens, config &amp; session</text>
-    <text x="276" y="148" fill="var(--diag-amber)" font-size="10" class="mono">May listen on localhost / 0.0.0.0</text>
+    <rect x="260" y="54" width="258" height="108" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.5" />
+    <text x="274" y="76" fill="var(--diag-blue)" font-size="10.5" font-weight="700" class="mono">{isEs ? 'PROCESO ORQUESTADOR' : 'ORCHESTRATOR PROCESS'}</text>
+    <text x="274" y="95" fill="var(--diag-text)" font-size="13.5" font-weight="700">{isEs ? 'Ejecutor (Harness)' : 'Agent Harness'}</text>
+    <text x="274" y="113" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Bucle de prompts · despacho · WebFetch' : 'Prompt loop · tool dispatch · WebFetch'}</text>
+    <text x="274" y="129" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Custodia claves API, tokens OAuth y sesión' : 'Holds API keys, OAuth tokens & session'}</text>
+    <text x="274" y="147" fill="var(--diag-amber)" font-size="10" class="mono">{isEs ? 'Puede escuchar en 127.0.0.1 / 0.0.0.0' : 'May listen on 127.0.0.1 / 0.0.0.0'}</text>
 
     <!-- Subprocess 1: Local MCP -->
-    <rect x="34" y="218" width="218" height="72" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
-    <text x="48" y="240" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">CHILD PROCESS (stdio)</text>
-    <text x="48" y="258" fill="var(--diag-text)" font-size="12.5" font-weight="600">Local MCP Servers</text>
-    <text x="48" y="275" fill="var(--diag-muted)" font-size="10.5" class="mono">npx / uvx / local binaries</text>
+    <rect x="34" y="218" width="214" height="72" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
+    <text x="48" y="240" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'SUBPROCESO (stdio)' : 'CHILD PROCESS (stdio)'}</text>
+    <text x="48" y="258" fill="var(--diag-text)" font-size="12.5" font-weight="600">{isEs ? 'Servidores MCP locales' : 'Local MCP Servers'}</text>
+    <text x="48" y="275" fill="var(--diag-muted)" font-size="10.5" class="mono">{isEs ? 'npx / uvx / binarios locales' : 'npx / uvx / local binaries'}</text>
 
     <!-- Subprocess 2: Shell / Code / Browser -->
-    <rect x="280" y="218" width="238" height="72" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.25" />
-    <text x="294" y="240" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">UNTRUSTED EXECUTION PLANE</text>
-    <text x="294" y="258" fill="var(--diag-text)" font-size="12.5" font-weight="600">Shell, Code &amp; Browser Tools</text>
-    <text x="294" y="275" fill="var(--diag-muted)" font-size="10.5" class="mono">bash · git · curl · npm · playwright</text>
+    <rect x="276" y="218" width="242" height="72" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.25" />
+    <text x="290" y="240" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">{isEs ? 'PLANO DE EJECUCIÓN NO FIABLE' : 'UNTRUSTED EXECUTION PLANE'}</text>
+    <text x="290" y="258" fill="var(--diag-text)" font-size="12.5" font-weight="600">{isEs ? 'Shell, código y navegador' : 'Shell, Code & Browser Tools'}</text>
+    <text x="290" y="275" fill="var(--diag-muted)" font-size="10.5" class="mono">bash · git · curl · npm · playwright</text>
 
     <!-- Spawn arrows from Harness to children -->
-    <path d="M 335 162 L 335 186 L 143 186 L 143 212" fill="none" stroke="var(--diag-line)" stroke-width="1.35" stroke-dasharray="4 3" marker-end="url(#arr-muted)" />
+    <path d="M 335 162 L 335 186 L 141 186 L 141 212" fill="none" stroke="var(--diag-line)" stroke-width="1.35" stroke-dasharray="4 3" marker-end="url(#arr-muted)" />
     <line x1="398" y1="162" x2="398" y2="212" stroke="var(--diag-line)" stroke-width="1.35" stroke-dasharray="4 3" marker-end="url(#arr-muted)" />
-    <text x="239" y="181" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5" class="mono">spawns (stdin/stdout + env)</text>
+    <text x="238" y="180" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5" class="mono">{isEs ? 'lanza hijos (stdio + env)' : 'spawns (stdio + env)'}</text>
 
-    <!-- Flow 4 Target INSIDE host/LAN zone -->
-    <rect x="280" y="334" width="238" height="62" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.25" />
-    <text x="294" y="355" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">FLOW 4 · LOCAL &amp; METADATA</text>
-    <text x="294" y="372" fill="var(--diag-text)" font-size="11.5" font-weight="600">127.0.0.1 · Docker · RFC1918</text>
-    <text x="294" y="387" fill="var(--diag-muted)" font-size="10" class="mono">169.254.169.254 · local daemons</text>
+    <!-- Flow 2 internal target: Loopback / LAN / IMDS -->
+    <rect x="276" y="352" width="242" height="72" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.25" />
+    <text x="290" y="373" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 2 · LOCAL, LAN E IMDS' : 'FLOW 2 · LOOPBACK, LAN & IMDS'}</text>
+    <text x="290" y="391" fill="var(--diag-text)" font-size="11.5" font-weight="600">127.0.0.1 · Docker · RFC1918</text>
+    <text x="290" y="408" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? '169.254.169.254 · puertos locales' : '169.254.169.254 · local daemons'}</text>
 
-    <!-- Flow 4 arrow -->
-    <line x1="398" y1="290" x2="398" y2="328" stroke="var(--diag-rose)" stroke-width="1.75" marker-end="url(#arr-rose)" />
+    <!-- Flow 2 internal arrow -->
+    <line x1="398" y1="290" x2="398" y2="346" stroke="var(--diag-rose)" stroke-width="1.75" marker-end="url(#arr-rose)" />
 
     <!-- Right-side External Targets -->
-    <!-- Flow 2: LLM Provider -->
-    <rect x="598" y="54" width="262" height="74" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.25" />
-    <text x="612" y="74" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">FLOW 2 · INFERENCE &amp; SERVER TOOLS</text>
-    <text x="612" y="92" fill="var(--diag-text)" font-size="12.5" font-weight="600">LLM Provider / Vendor Relay</text>
-    <text x="612" y="109" fill="var(--diag-muted)" font-size="10.5">Prompts + API key · server web_fetch / MCP</text>
+    <!-- Flow 1: LLM / MaaS Provider -->
+    <rect x="572" y="54" width="288" height="68" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.25" />
+    <text x="586" y="74" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 1 · API DEL MODELO (MaaS)' : 'FLOW 1 · MODEL API (MaaS)'}</text>
+    <text x="586" y="92" fill="var(--diag-text)" font-size="12.5" font-weight="600">{isEs ? 'OpenAI · Anthropic · Vertex · Bedrock' : 'OpenAI · Anthropic · Vertex · Bedrock'}</text>
+    <text x="586" y="109" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Prompts + clave API / OIDC / SigV4' : 'Prompts + API key / OIDC / SigV4'}</text>
 
-    <!-- Flow 6: Side-Channels -->
-    <rect x="598" y="142" width="262" height="62" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.15" />
-    <text x="612" y="162" fill="var(--diag-muted)" font-size="10" font-weight="700" class="mono">FLOW 6 · SIDE-CHANNELS</text>
-    <text x="612" y="179" fill="var(--diag-text)" font-size="12" font-weight="600">Auth, Telemetry &amp; Updates</text>
-    <text x="612" y="194" fill="var(--diag-muted)" font-size="10.5">OAuth IdP · OTel · feature flags · npm/CDN</text>
+    <!-- Flow 3: Provider-Side Cloud Tools -->
+    <rect x="572" y="138" width="288" height="66" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.25" stroke-dasharray="4 3" />
+    <text x="586" y="157" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 3 · HERRAMIENTAS DEL PROVEEDOR' : 'FLOW 3 · PROVIDER-SIDE TOOLS'}</text>
+    <text x="586" y="175" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Web pública y MCP remoto desde su nube' : 'Public Web & Remote MCP from Vendor Cloud'}</text>
+    <text x="586" y="191" fill="var(--diag-muted)" font-size="10">{isEs ? 'web_search · web_fetch · url_context (sin strace)' : 'web_search · web_fetch · url_context (no local strace)'}</text>
 
-    <!-- Flow 5b: Remote MCP / A2A -->
-    <rect x="598" y="218" width="262" height="68" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
-    <text x="612" y="238" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">FLOW 5a / 5b · MCP &amp; A2A</text>
-    <text x="612" y="256" fill="var(--diag-text)" font-size="12.5" font-weight="600">Remote Tools, SaaS &amp; Peers</text>
-    <text x="612" y="273" fill="var(--diag-muted)" font-size="10.5">Streamable HTTP/SSE · A2A · GitHub · DBs</text>
+    <!-- Arrow Flow 1 -> Flow 3 (originates in provider cloud!) -->
+    <line x1="716" y1="122" x2="716" y2="134" stroke="var(--diag-rose)" stroke-width="1.7" marker-end="url(#arr-rose)" />
 
-    <!-- Flow 3: Arbitrary Internet Egress -->
-    <rect x="598" y="302" width="262" height="84" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.25" />
-    <text x="612" y="322" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">FLOW 3 · ARBITRARY EGRESS</text>
-    <text x="612" y="340" fill="var(--diag-text)" font-size="12.5" font-weight="600">DNS &amp; Raw TCP / UDP Internet</text>
-    <text x="612" y="357" fill="var(--diag-muted)" font-size="10.5">Package registries · git SSH · webhooks</text>
-    <text x="612" y="373" fill="var(--diag-muted)" font-size="10.5">UDP/53 DNS · QUIC · arbitrary IP literals</text>
+    <!-- Flow 6: Control Plane -->
+    <rect x="572" y="218" width="288" height="60" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.15" />
+    <text x="586" y="237" fill="var(--diag-muted)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 6 · PLANO DE CONTROL' : 'FLOW 6 · CONTROL PLANE'}</text>
+    <text x="586" y="254" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Telemetría, catálogos y OAuth IdP' : 'Telemetry, Catalogs & OAuth IdP'}</text>
+    <text x="586" y="269" fill="var(--diag-muted)" font-size="10">{isEs ? 'Feature flags · actualizaciones · sondeos locales' : 'Feature flags · updates · loopback probes'}</text>
+
+    <!-- Flow 4: MCP, A2A, and UCP -->
+    <rect x="572" y="292" width="288" height="66" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
+    <text x="586" y="311" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 4 · MCP, A2A Y UCP' : 'FLOW 4 · MCP, A2A & UCP'}</text>
+    <text x="586" y="329" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Herramientas, pares y comercios remotos' : 'Remote Tools, Peer Agents & Merchants'}</text>
+    <text x="586" y="345" fill="var(--diag-muted)" font-size="10">Streamable HTTP · gRPC · /.well-known/ucp</text>
+
+    <!-- Flow 2 external: Arbitrary Egress -->
+    <rect x="572" y="372" width="288" height="70" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.25" />
+    <text x="586" y="391" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 2 · SALIDA DE HERRAMIENTAS' : 'FLOW 2 · LOCAL TOOL EGRESS'}</text>
+    <text x="586" y="409" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'DNS e internet directa (TCP / UDP)' : 'DNS & Arbitrary TCP / UDP Internet'}</text>
+    <text x="586" y="426" fill="var(--diag-muted)" font-size="10">{isEs ? 'Registros npm/PyPI · git SSH · UDP/53 · QUIC' : 'Package registries · git SSH · UDP/53 · QUIC'}</text>
 
     <!-- Connecting Arrows across host boundary -->
-    <!-- Flow 2: Harness -> LLM Provider -->
-    <line x1="518" y1="88" x2="592" y2="88" stroke="var(--diag-blue)" stroke-width="1.9" marker-end="url(#arr-blue)" />
+    <!-- Flow 1: Harness -> LLM Provider -->
+    <line x1="518" y1="88" x2="566" y2="88" stroke="var(--diag-blue)" stroke-width="1.9" marker-end="url(#arr-blue)" />
 
-    <!-- Flow 6: Harness -> Side-Channels -->
-    <path d="M 518 126 L 558 126 L 558 172 L 592 172" fill="none" stroke="var(--diag-line)" stroke-width="1.5" marker-end="url(#arr-muted)" />
+    <!-- Flow 6: Harness -> Control Plane -->
+    <path d="M 518 122 L 548 122 L 548 248 L 566 248" fill="none" stroke="var(--diag-line)" stroke-width="1.5" marker-end="url(#arr-muted)" />
 
-    <!-- Flow 5b: Harness -> Remote MCP/A2A -->
-    <path d="M 518 144 L 548 144 L 548 242 L 592 242" fill="none" stroke="var(--diag-teal)" stroke-width="1.75" marker-end="url(#arr-teal)" />
+    <!-- Flow 4: Harness -> Remote MCP/A2A/UCP -->
+    <path d="M 518 142 L 540 142 L 540 314 L 566 314" fill="none" stroke="var(--diag-teal)" stroke-width="1.75" marker-end="url(#arr-teal)" />
 
-    <!-- Flow 5a: Local MCP -> Remote APIs/SaaS -->
-    <path d="M 143 290 L 143 314 L 560 314 L 560 264 L 592 264" fill="none" stroke="var(--diag-teal)" stroke-width="1.65" stroke-dasharray="5 3" marker-end="url(#arr-teal)" />
-    <text x="200" y="309" fill="var(--diag-teal)" font-size="9.5" class="mono">5a: child dials directly</text>
+    <!-- Flow 4 (local stdio MCP child -> remote SaaS/APIs) -->
+    <path d="M 141 290 L 141 334 L 566 334" fill="none" stroke="var(--diag-teal)" stroke-width="1.65" stroke-dasharray="5 3" marker-end="url(#arr-teal)" />
+    <text x="195" y="328" fill="var(--diag-teal)" font-size="9.5" class="mono">{isEs ? 'MCP local sale directo' : 'local MCP dials directly'}</text>
 
-    <!-- Flow 3: Shell/Tools -> Arbitrary Egress -->
-    <path d="M 518 264 L 570 264 L 570 344 L 592 344" fill="none" stroke="var(--diag-amber)" stroke-width="1.9" marker-end="url(#arr-amber)" />
+    <!-- Flow 2: Shell/Tools -> Arbitrary Internet Egress -->
+    <path d="M 518 260 L 556 260 L 556 407 L 566 407" fill="none" stroke="var(--diag-amber)" stroke-width="1.9" marker-end="url(#arr-amber)" />
   </svg>
   <figcaption>
     {isEs ? (
-      <><strong>Figura 2.</strong> Seis flujos de red habituales en una sesión de agente. Incluso cuando el Flujo 2 (inferencia LLM) pasa por un proxy controlado, los flujos 3, 4, 5a y 6 salen desde sockets, procesos hijos o librerías distintas.</>
+      <>Seis flujos de red habituales en una sesión de agente. Incluso cuando el Flujo 1 (API del modelo) pasa por una pasarela controlada, los flujos 2, 3, 4, 5 y 6 cruzan sockets, subprocesos o nubes distintas.</>
     ) : (
-      <><strong>Figure 2.</strong> Six common network flows in an agent session. Even when Flow 2 (LLM inference) passes through a controlled proxy, Flows 3, 4, 5a, and 6 originate from separate sockets, child processes, or protocol libraries.</>
+      <>Six common network flows in an agent session. Even when Flow 1 (Model API) passes through a controlled gateway, Flows 2, 3, 4, 5, and 6 originate from separate sockets, child processes, or cloud infrastructure.</>
     )}
   </figcaption>
 </figure>

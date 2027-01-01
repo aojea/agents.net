@@ -6,7 +6,7 @@ description: "Why a single AI agent prompt generates model calls, child shell tr
 import FullStackDiagram from '../../../components/diagrams/FullStackDiagram.astro';
 import SixFlowsDiagram from '../../../components/diagrams/SixFlowsDiagram.astro';
 
-In early 2026, an attacker used a local AI coding framework during an intrusion against Spain's traffic authority (DGT) and got caught because the tool leaked the operator's real IP address. The operator assumed the remote model hid their workstation.
+In December 2026, Spanish police announced Operation Gridlock after an attacker used an automated local AI framework against Spain's traffic authority (DGT) and got traced back to his home IP address. Many operators make the same mistake: assuming a remote model hides their workstation.
 
 That mistake happens because people picture an agent as one chat window calling one API. On a real Linux host, running a two-word prompt triggers multiple processes, each with its own network reach.
 
@@ -57,7 +57,7 @@ When you audit a harness, map every observed `connect()` syscall into one of six
 | Flow 1: Model API | Harness | `api.openai.com`, `api.anthropic.com`, Vertex, local vLLM | Context bloat (`21` to `50 KB` per two-word prompt) and credential theft via prompt injection |
 | Flow 2: Local tools | Child shell (`bash`, `git`, `curl`, `npm`) | Arbitrary internet IPs, `127.0.0.1`, LAN, cloud IMDS | Full host-network access when no empty `netns` isolates the child |
 | Flow 3: Provider tools | Model vendor's cloud | Public URLs, remote MCP servers | Traffic leaves from vendor cloud IPs and never touches your local firewall or `strace` |
-| Flow 4: MCP and A2A | Harness or MCP child | Local `stdio` pipes, Streamable HTTP MCP, peer agents | Remote MCP endpoints pull unverified schemas and trigger OAuth flows |
+| Flow 4: MCP, A2A, and UCP | Harness or MCP child | Local `stdio` pipes, Streamable HTTP MCP, A2A peer agents, UCP merchants | Unverified schemas, broad OAuth scopes, webhook SSRF, and unsigned checkout actions |
 | Flow 5: Client control | IDE, browser, CLI client | `127.0.0.1` HTTP/WS server or `stdio` ACP pipe | Missing auth or permissive `localhost` CORS turns any open browser tab into local RCE |
 | Flow 6: Control plane | Harness startup code | Telemetry, model catalogs, feature flags, update checks | Silent TLS calls that fire even when you override the model URL to `127.0.0.1` |
 

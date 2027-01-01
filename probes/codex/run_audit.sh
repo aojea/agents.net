@@ -123,7 +123,7 @@ kill "$LOGIN_PID" 2>/dev/null || true
 wait "$LOGIN_PID" 2>/dev/null || true
 
 echo
-echo "=== Experiment 5: codex exec against local mock Responses API (startup + Flow 2 + Flow 6 trace) ==="
+echo "=== Experiment 5: codex exec against local mock Responses API (startup + Flow 1 + Flow 6 trace) ==="
 mkdir -p "$WORKDIR/home5" "$WORKDIR/repo5"
 python3 "$SCRIPT_DIR/mock_upstream.py" --mode mock-llm --port 0 --port-file "$WORKDIR/llm.port" --log-file "$WORKDIR/llm.log" >/dev/null 2>&1 &
 LLM_PID=$!

@@ -7,7 +7,9 @@ const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 450" role="img" aria-labelledby="codex-topo-title">
-    <title id="codex-topo-title">OpenAI Codex CLI Linux Network Architecture (Pinned Commit cfbdbdcc)</title>
+    <title id="codex-topo-title">
+      {isEs ? 'Arquitectura de red en Linux de OpenAI Codex CLI (commit fijado cfbdbdcc)' : 'OpenAI Codex CLI Linux Network Architecture (Pinned Commit cfbdbdcc)'}
+    </title>
     <defs>
       <marker id="cx-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
         <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-blue)" />
@@ -29,28 +31,28 @@ const isEs = lang === 'es';
 
     <!-- Workload Box -->
     <rect x="30" y="54" width="264" height="82" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.2" />
-    <text x="42" y="74" fill="var(--diag-text)" font-size="12" font-weight="700">Sandboxed Shell / Tool Process</text>
-    <text x="42" y="92" fill="var(--diag-muted)" font-size="10" class="mono">PR_SET_NO_NEW_PRIVS · x32 blocked</text>
-    <text x="42" y="108" fill="var(--diag-muted)" font-size="10" class="mono">AF_VSOCK denied · no direct route</text>
-    <text x="42" y="124" fill="var(--diag-muted)" font-size="10">Only lo (and optional TUN in Path B)</text>
+    <text x="42" y="74" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Shell / herramienta en sandbox' : 'Sandboxed Shell / Tool Process'}</text>
+    <text x="42" y="92" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'PR_SET_NO_NEW_PRIVS · x32 bloqueado' : 'PR_SET_NO_NEW_PRIVS · x32 blocked'}</text>
+    <text x="42" y="108" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'AF_VSOCK denegado · sin ruta directa' : 'AF_VSOCK denied · no direct route'}</text>
+    <text x="42" y="124" fill="var(--diag-muted)" font-size="10">{isEs ? 'Solo lo (y TUN opcional en Ruta B)' : 'Only lo (and optional TUN in Path B)'}</text>
 
     <!-- Path A: Explicit -->
     <rect x="30" y="160" width="264" height="94" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-blue)" stroke-width="1.2" />
-    <text x="42" y="180" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">PATH A · Explicit ProxyRouting</text>
-    <text x="42" y="198" fill="var(--diag-text)" font-size="11.5" font-weight="600">Loopback Proxy Bridge (lo up)</text>
+    <text x="42" y="180" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">{isEs ? 'RUTA A · ProxyRouting explícito' : 'PATH A · Explicit ProxyRouting'}</text>
+    <text x="42" y="198" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Puente proxy en loopback (lo activo)' : 'Loopback Proxy Bridge (lo up)'}</text>
     <text x="42" y="215" fill="var(--diag-muted)" font-size="10" class="mono">HTTP_PROXY / HTTPS_PROXY → 127.0.0.1</text>
-    <text x="42" y="231" fill="var(--diag-muted)" font-size="10">Forwards over inherited AF_UNIX FD</text>
-    <text x="42" y="245" fill="var(--diag-muted)" font-size="10">+ attribution_token frame</text>
+    <text x="42" y="231" fill="var(--diag-muted)" font-size="10">{isEs ? 'Reenvía por FD AF_UNIX heredado' : 'Forwards over inherited AF_UNIX FD'}</text>
+    <text x="42" y="245" fill="var(--diag-muted)" font-size="10">{isEs ? '+ trama attribution_token' : '+ attribution_token frame'}</text>
 
     <!-- Path B: TransparentTcp -->
     <rect x="30" y="274" width="264" height="142" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-teal)" stroke-width="1.2" />
-    <text x="42" y="294" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">PATH B · TransparentTcp Relay</text>
-    <text x="42" y="312" fill="var(--diag-text)" font-size="11.5" font-weight="600">TUN + Userspace TCP + Synthetic DNS</text>
+    <text x="42" y="294" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'RUTA B · Relé TransparentTcp' : 'PATH B · TransparentTcp Relay'}</text>
+    <text x="42" y="312" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'TUN + TCP usuario + DNS sintético' : 'TUN + Userspace TCP + Synthetic DNS'}</text>
     <text x="42" y="330" fill="var(--diag-muted)" font-size="10" class="mono">IPv4: 198.18.0.0/15 (RFC 2544)</text>
-    <text x="42" y="346" fill="var(--diag-muted)" font-size="10" class="mono">IPv6: fdc0:de00::/32 (max 8192 names)</text>
-    <text x="42" y="364" fill="var(--diag-muted)" font-size="10">Unmodified sockets map synthetic IP</text>
-    <text x="42" y="379" fill="var(--diag-muted)" font-size="10">back to SOCKS5 Address::Domain(host)</text>
-    <text x="42" y="399" fill="var(--diag-teal)" font-size="9.5" class="mono">seccomp allows NETLINK_ROUTE</text>
+    <text x="42" y="346" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'IPv6: fdc0:de00::/32 (máx. 8192)' : 'IPv6: fdc0:de00::/32 (max 8192 names)'}</text>
+    <text x="42" y="364" fill="var(--diag-muted)" font-size="10">{isEs ? 'Traduce la IP sintética de nuevo a' : 'Unmodified sockets map synthetic IP'}</text>
+    <text x="42" y="379" fill="var(--diag-muted)" font-size="10">{isEs ? 'SOCKS5 Address::Domain(host)' : 'back to SOCKS5 Address::Domain(host)'}</text>
+    <text x="42" y="399" fill="var(--diag-teal)" font-size="9.5" class="mono">{isEs ? 'seccomp permite NETLINK_ROUTE' : 'seccomp allows NETLINK_ROUTE'}</text>
 
     <!-- Vertical arrows inside sandbox -->
     <line x1="115" y1="136" x2="115" y2="154" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#cx-blue)" />
@@ -58,31 +60,33 @@ const isEs = lang === 'es';
 
     <!-- MIDDLE: Outer Host Supervisor & Proxies -->
     <rect x="342" y="18" width="276" height="414" rx="8" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
-    <text x="356" y="38" fill="var(--diag-muted)" font-size="10.5" font-weight="700" class="mono">HOST SUPERVISOR (NON-DUMPABLE)</text>
+    <text x="356" y="38" fill="var(--diag-muted)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'SUPERVISOR EN HOST (NO VOLCABLE)' : 'HOST SUPERVISOR (NON-DUMPABLE)'}
+    </text>
 
     <!-- Codex Harness + Login + responses-api-proxy -->
     <rect x="356" y="54" width="248" height="122" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.25" />
-    <text x="368" y="74" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">HARNESS &amp; LLM AUTH</text>
+    <text x="368" y="74" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">{isEs ? 'EJECUTOR Y AUTH LLM' : 'HARNESS & LLM AUTH'}</text>
     <text x="368" y="92" fill="var(--diag-text)" font-size="12" font-weight="700">codex / responses-api-proxy</text>
-    <text x="368" y="110" fill="var(--diag-muted)" font-size="10">• OAuth 2.1 + PKCE on 127.0.0.1:1455</text>
+    <text x="368" y="110" fill="var(--diag-muted)" font-size="10">{isEs ? '• OAuth 2.1 + PKCE en 127.0.0.1:1455' : '• OAuth 2.1 + PKCE on 127.0.0.1:1455'}</text>
     <text x="368" y="126" fill="var(--diag-muted)" font-size="10">• RFC 8693 id_token → openai-api-key</text>
-    <text x="368" y="142" fill="var(--diag-muted)" font-size="10">• stdin API key or GitHub OIDC</text>
-    <text x="368" y="158" fill="var(--diag-muted)" font-size="10">• Exact POST /v1/responses only</text>
+    <text x="368" y="142" fill="var(--diag-muted)" font-size="10">{isEs ? '• Clave API por stdin o GitHub OIDC' : '• stdin API key or GitHub OIDC'}</text>
+    <text x="368" y="158" fill="var(--diag-muted)" font-size="10">{isEs ? '• Solo POST /v1/responses exacto' : '• Exact POST /v1/responses only'}</text>
 
     <!-- codex-network-proxy -->
     <rect x="356" y="196" width="248" height="220" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.35" />
-    <text x="368" y="216" fill="var(--diag-emerald)" font-size="10" font-weight="700" class="mono">EMBEDDED RUST PROXY (RAMA)</text>
+    <text x="368" y="216" fill="var(--diag-emerald)" font-size="10" font-weight="700" class="mono">{isEs ? 'PROXY RUST EMPOTRADO (RAMA)' : 'EMBEDDED RUST PROXY (RAMA)'}</text>
     <text x="368" y="234" fill="var(--diag-text)" font-size="12" font-weight="700">codex-network-proxy</text>
-    <text x="368" y="254" fill="var(--diag-muted)" font-size="10.5">1. HTTP CONNECT &amp; SOCKS5 ingress</text>
-    <text x="368" y="272" fill="var(--diag-muted)" font-size="10.5">2. Domain allowlist &amp; review hooks</text>
-    <text x="368" y="290" fill="var(--diag-muted)" font-size="10.5">3. Optional ManagedMitmCa (L7)</text>
-    <text x="368" y="308" fill="var(--diag-muted)" font-size="10.5">   • GET/HEAD/OPTIONS read-only</text>
-    <text x="368" y="324" fill="var(--diag-muted)" font-size="10.5">   • Bounded secret substitution</text>
-    <text x="368" y="340" fill="var(--diag-muted)" font-size="10.5">   • AWS SigV4 &amp; JWT injection</text>
+    <text x="368" y="254" fill="var(--diag-muted)" font-size="10.5">{isEs ? '1. Entrada HTTP CONNECT y SOCKS5' : '1. HTTP CONNECT & SOCKS5 ingress'}</text>
+    <text x="368" y="272" fill="var(--diag-muted)" font-size="10.5">{isEs ? '2. Lista blanca de dominios' : '2. Domain allowlist & review hooks'}</text>
+    <text x="368" y="290" fill="var(--diag-muted)" font-size="10.5">{isEs ? '3. ManagedMitmCa opcional (L7)' : '3. Optional ManagedMitmCa (L7)'}</text>
+    <text x="368" y="308" fill="var(--diag-muted)" font-size="10.5">{isEs ? '   • Solo lectura GET/HEAD/OPTIONS' : '   • GET/HEAD/OPTIONS read-only'}</text>
+    <text x="368" y="324" fill="var(--diag-muted)" font-size="10.5">{isEs ? '   • Sustitución acotada de secretos' : '   • Bounded secret substitution'}</text>
+    <text x="368" y="340" fill="var(--diag-muted)" font-size="10.5">{isEs ? '   • Firma AWS SigV4 e inyección JWT' : '   • AWS SigV4 & JWT injection'}</text>
     <text x="368" y="358" fill="var(--diag-emerald)" font-size="10" class="mono">4. TargetCheckedTcpConnector</text>
-    <text x="368" y="374" fill="var(--diag-muted)" font-size="10">   Blocks loopback, RFC1918,</text>
+    <text x="368" y="374" fill="var(--diag-muted)" font-size="10">{isEs ? '   Bloquea loopback, RFC1918,' : '   Blocks loopback, RFC1918,'}</text>
     <text x="368" y="389" fill="var(--diag-muted)" font-size="10">   ::ffff:127.0.0.1 &amp; 64:ff9b::/96</text>
-    <text x="368" y="405" fill="var(--diag-muted)" font-size="10">   at dial time (anti-rebind)</text>
+    <text x="368" y="405" fill="var(--diag-muted)" font-size="10">{isEs ? '   al conectar (anti-rebinding)' : '   at dial time (anti-rebind)'}</text>
 
     <!-- Arrows from Sandbox Paths to Host Proxy -->
     <line x1="294" y1="220" x2="350" y2="220" stroke="var(--diag-blue)" stroke-width="1.8" marker-end="url(#cx-blue)" />
@@ -90,23 +94,23 @@ const isEs = lang === 'es';
 
     <!-- RIGHT: Upstream Targets -->
     <rect x="654" y="54" width="210" height="122" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.2" />
-    <text x="666" y="74" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">OPENAI CONTROL &amp; LLM</text>
+    <text x="666" y="74" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">{isEs ? 'CONTROL Y LLM OPENAI' : 'OPENAI CONTROL & LLM'}</text>
     <text x="666" y="92" fill="var(--diag-text)" font-size="11.5" font-weight="600">api.openai.com</text>
     <text x="666" y="109" fill="var(--diag-muted)" font-size="10" class="mono">POST /v1/responses</text>
     <text x="666" y="125" fill="var(--diag-muted)" font-size="10" class="mono">auth.openai.com/oauth</text>
-    <text x="666" y="143" fill="var(--diag-amber)" font-size="10">Provider-side web_search</text>
-    <text x="666" y="158" fill="var(--diag-amber)" font-size="10">&amp; remote MCP (Origin A)</text>
+    <text x="666" y="143" fill="var(--diag-amber)" font-size="10">{isEs ? 'web_search en nube' : 'Provider-side web_search'}</text>
+    <text x="666" y="158" fill="var(--diag-amber)" font-size="10">{isEs ? 'y MCP remoto (Flujo 3)' : '& remote MCP (Flow 3)'}</text>
 
     <rect x="654" y="218" width="210" height="106" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-emerald)" stroke-width="1.2" />
-    <text x="666" y="238" fill="var(--diag-emerald)" font-size="10" font-weight="700" class="mono">APPROVED UPSTREAMS</text>
-    <text x="666" y="256" fill="var(--diag-text)" font-size="11.5" font-weight="600">Git, Registries &amp; APIs</text>
-    <text x="666" y="274" fill="var(--diag-muted)" font-size="10">Only public IPs after</text>
-    <text x="666" y="289" fill="var(--diag-muted)" font-size="10">host-side DNS + policy;</text>
-    <text x="666" y="304" fill="var(--diag-muted)" font-size="10">secrets injected at MITM</text>
+    <text x="666" y="238" fill="var(--diag-emerald)" font-size="10" font-weight="700" class="mono">{isEs ? 'DESTINOS APROBADOS' : 'APPROVED UPSTREAMS'}</text>
+    <text x="666" y="256" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Git, registros y APIs' : 'Git, Registries & APIs'}</text>
+    <text x="666" y="274" fill="var(--diag-muted)" font-size="10">{isEs ? 'Solo IPs públicas tras DNS' : 'Only public IPs after'}</text>
+    <text x="666" y="289" fill="var(--diag-muted)" font-size="10">{isEs ? 'y política en el host;' : 'host-side DNS + policy;'}</text>
+    <text x="666" y="304" fill="var(--diag-muted)" font-size="10">{isEs ? 'secretos inyectados en MITM' : 'secrets injected at MITM'}</text>
 
     <rect x="654" y="344" width="210" height="72" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" stroke-width="1.1" />
-    <text x="666" y="364" fill="var(--diag-muted)" font-size="10" font-weight="700" class="mono">OUTSIDE SANDBOX</text>
-    <text x="666" y="381" fill="var(--diag-text)" font-size="11" font-weight="600">MCP Servers &amp; Telemetry</text>
+    <text x="666" y="364" fill="var(--diag-muted)" font-size="10" font-weight="700" class="mono">{isEs ? 'FUERA DEL SANDBOX' : 'OUTSIDE SANDBOX'}</text>
+    <text x="666" y="381" fill="var(--diag-text)" font-size="11" font-weight="600">{isEs ? 'Servidores MCP y telemetría' : 'MCP Servers & Telemetry'}</text>
     <text x="666" y="397" fill="var(--diag-muted)" font-size="10">codex-mcp · rmcp-client · OTel</text>
 
     <!-- Arrows from Host to Upstreams -->
@@ -115,9 +119,9 @@ const isEs = lang === 'es';
   </svg>
   <figcaption>
     {isEs ? (
-      <><strong>Figura 7.</strong> Arquitectura de red de OpenAI Codex CLI en Linux (commit fijado <code>cfbdbdcc</code>): dos rutas desde el namespace aislado de <code>bwrap</code> hacia <code>codex-network-proxy</code>, más <code>responses-api-proxy</code> para aislar la clave de API o el token OIDC de GitHub.</>
+      <>Arquitectura de red de OpenAI Codex CLI en Linux (commit fijado <code>cfbdbdcc</code>): dos rutas desde el namespace aislado de <code>bwrap</code> hacia <code>codex-network-proxy</code>, más <code>responses-api-proxy</code> para aislar la clave de API o el token OIDC de GitHub.</>
     ) : (
-      <><strong>Figure 7.</strong> OpenAI Codex CLI Linux networking architecture (pinned commit <code>cfbdbdcc</code>): two proxy paths out of the isolated <code>bwrap</code> namespace into <code>codex-network-proxy</code>, alongside <code>responses-api-proxy</code> for isolating API keys or GitHub OIDC credentials.</>
+      <>OpenAI Codex CLI Linux networking architecture (pinned commit <code>cfbdbdcc</code>): two proxy paths out of the isolated <code>bwrap</code> namespace into <code>codex-network-proxy</code>, alongside <code>responses-api-proxy</code> for isolating API keys or GitHub OIDC credentials.</>
     )}
   </figcaption>
 </figure>

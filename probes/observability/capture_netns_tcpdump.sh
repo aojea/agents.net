@@ -31,6 +31,8 @@ shift 2
 NS="ag$$"
 VETH_HOST="ah-$$"
 VETH_NS="an-$$"
+SUBNET_OCTET="${NETNS_SUBNET_OCTET:-$(( ($$ % 200) + 20 ))}"
+SUBNET="10.200.${SUBNET_OCTET}"
 TCPDUMP_PID=""
 ORIG_FWD=""
 NAT_ADDED=0
@@ -38,7 +40,9 @@ NAT_ADDED=0
 cleanup() {
   [[ -n "${TCPDUMP_PID}" ]] && kill "${TCPDUMP_PID}" 2>/dev/null || true
   if [[ "${NAT_ADDED}" -eq 1 && -n "${NAT_IF}" ]]; then
-    iptables -t nat -D POSTROUTING -s 10.200.200.0/24 -o "${NAT_IF}" -j MASQUERADE 2>/dev/null || true
+    iptables -D FORWARD -i "${NAT_IF}" -o "${VETH_HOST}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i "${VETH_HOST}" -o "${NAT_IF}" -j ACCEPT 2>/dev/null || true
+    iptables -t nat -D POSTROUTING -s "${SUBNET}.0/24" -o "${NAT_IF}" -j MASQUERADE 2>/dev/null || true
     [[ -n "${ORIG_FWD}" ]] && sysctl -qw "net.ipv4.ip_forward=${ORIG_FWD}" 2>/dev/null || true
   fi
   rm -rf "/etc/netns/${NS}" 2>/dev/null || true
@@ -50,17 +54,19 @@ trap cleanup EXIT
 ip netns add "${NS}"
 ip link add "${VETH_HOST}" type veth peer name "${VETH_NS}"
 ip link set "${VETH_NS}" netns "${NS}"
-ip addr add 10.200.200.1/24 dev "${VETH_HOST}"
+ip addr add "${SUBNET}.1/24" dev "${VETH_HOST}"
 ip link set "${VETH_HOST}" up
 ip netns exec "${NS}" ip link set lo up
-ip netns exec "${NS}" ip addr add 10.200.200.2/24 dev "${VETH_NS}"
+ip netns exec "${NS}" ip addr add "${SUBNET}.2/24" dev "${VETH_NS}"
 ip netns exec "${NS}" ip link set "${VETH_NS}" up
-ip netns exec "${NS}" ip route add default via 10.200.200.1
+ip netns exec "${NS}" ip route add default via "${SUBNET}.1"
 
 if [[ -n "${NAT_IF}" ]]; then
   ORIG_FWD="$(sysctl -n net.ipv4.ip_forward)"
   sysctl -qw net.ipv4.ip_forward=1
-  iptables -t nat -A POSTROUTING -s 10.200.200.0/24 -o "${NAT_IF}" -j MASQUERADE
+  iptables -t nat -A POSTROUTING -s "${SUBNET}.0/24" -o "${NAT_IF}" -j MASQUERADE
+  iptables -I FORWARD 1 -i "${VETH_HOST}" -o "${NAT_IF}" -j ACCEPT
+  iptables -I FORWARD 1 -i "${NAT_IF}" -o "${VETH_HOST}" -m state --state RELATED,ESTABLISHED -j ACCEPT
   NAT_ADDED=1
   mkdir -p "/etc/netns/${NS}"
   printf 'nameserver 1.1.1.1\n' > "/etc/netns/${NS}/resolv.conf"

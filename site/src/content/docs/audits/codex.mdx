@@ -48,7 +48,7 @@ connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      CONNECTED
 socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)
 ```
 
-One config flag removed the network namespace boundary. Note that in upstream Codex source (`codex-rs/network-proxy`), Codex also ships a Linux `TransparentTcp` mode using `198.18.0.0/15` synthetic IPs over a TUN userspace TCP stack when configured with a managed network proxy; toggling `network_access=true` alone does not activate that proxy.
+One config flag removed the network namespace boundary. In pinned upstream Codex source (`codex-rs/network-proxy`, built on the Rust `rama` proxy stack), Codex also implements an embedded host proxy (`codex-network-proxy`) with two paths out of the isolated `bwrap` namespace: explicit loopback proxy forwarding (`ProxyRouting` with an `attribution_token` frame) and a Linux `TransparentTcp` TUN relay using `198.18.0.0/15` (IPv4) and `fdc0:de00::/32` (IPv6) synthetic DNS pools. That host proxy supports optional L7 `ManagedMitmCa` (read-only method gates, secret substitution, AWS SigV4 and JWT injection) and enforces dial-time anti-SSRF via `TargetCheckedTcpConnector` (blocking loopback, RFC 1918, `::ffff:127.0.0.1`, and NAT64 `64:ff9b::/96`). Toggling `network_access=true` alone does not activate that managed proxy.
 
 ## Experiment 2. `codex-responses-api-proxy` credential boundary
 

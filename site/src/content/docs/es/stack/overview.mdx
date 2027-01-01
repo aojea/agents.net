@@ -6,7 +6,7 @@ description: "Por qué una sola orden a un agente de IA dispara llamadas al mode
 import FullStackDiagram from '../../../../components/diagrams/FullStackDiagram.astro';
 import SixFlowsDiagram from '../../../../components/diagrams/SixFlowsDiagram.astro';
 
-A principios de 2026, un atacante usó un framework local de agentes de IA en una intrusión contra la Dirección General de Tráfico (DGT) en España y acabó detenido porque la herramienta filtró su dirección IP real. Pensaba que pasar por un modelo remoto ocultaba su equipo.
+En diciembre de 2026, la Guardia Civil anunció la Operación Gridlock tras detener a un sospechoso que usó un framework local automatizado de IA contra la Dirección General de Tráfico (DGT) y dejó al descubierto la IP real de su vivienda. Muchos operadores cometen el mismo error: creer que llamar a un modelo remoto oculta su equipo.
 
 Ese error se repite continuamente porque tendemos a imaginar un agente como una simple ventana de chat contra una API. En un equipo Linux real, enviar dos palabras pone en marcha varios procesos, cada uno con un alcance de red distinto.
 
@@ -57,7 +57,7 @@ Al auditar cualquier cliente, clasifica cada llamada `connect()` que veas en uno
 | Flujo 1: API del modelo | Cliente CLI o demonio | `api.openai.com`, `api.anthropic.com`, Vertex, vLLM local | Peticiones iniciales de `21` a `50 KB` para dos palabras y robo de credenciales por inyección de prompt |
 | Flujo 2: Herramientas locales | Shell hijo (`bash`, `git`, `curl`, `npm`) | Internet abierta, `127.0.0.1`, red interna, IMDS de la nube | Acceso total a la red del host cuando no hay un `netns` vacío aislando al subproceso |
 | Flujo 3: Herramientas del proveedor | Nube del proveedor del modelo | URLs públicas, servidores MCP remotos | El tráfico sale desde IPs del proveedor y jamás pasa por tu cortafuegos ni por `strace` |
-| Flujo 4: MCP y A2A | Cliente CLI o subproceso MCP | Tuberías `stdio` locales, MCP sobre Streamable HTTP, otros agentes | Servidores MCP remotos que inyectan esquemas no verificados y lanzan flujos OAuth |
+| Flujo 4: MCP, A2A y UCP | Cliente CLI o subproceso MCP | Tuberías `stdio` locales, MCP sobre Streamable HTTP, pares A2A y comercios UCP | Esquemas no verificados, alcances OAuth amplios, SSRF en webhooks y compras sin mandato firmado |
 | Flujo 5: Control desde cliente | Editor, navegador, cliente remoto | Servidor HTTP/WS en `127.0.0.1` o canal ACP por `stdio` | Falta de autenticación o CORS permisivo en `localhost` que convierte cualquier pestaña del navegador en ejecución local |
 | Flujo 6: Plano de control | Código de arranque del cliente | Telemetría, catálogos de modelos, feature flags, actualizaciones | Conexiones TLS silenciosas que salen aunque redirijas la API del modelo a `127.0.0.1` |
 

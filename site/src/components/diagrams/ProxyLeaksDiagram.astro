@@ -7,7 +7,9 @@ const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 390" role="img" aria-labelledby="proxy-leaks-title">
-    <title id="proxy-leaks-title">Advisory Proxy Leak Channels vs. Mandatory Boundary Interception</title>
+    <title id="proxy-leaks-title">
+      {isEs ? 'Fugas en proxies opcionales frente a interceptación obligatoria en frontera' : 'Advisory Proxy Leak Channels vs. Mandatory Boundary Interception'}
+    </title>
     <defs>
       <marker id="pl-arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
         <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-rose)" />
@@ -23,68 +25,86 @@ const isEs = lang === 'es';
     <!-- LEFT PANEL: Advisory Proxy -->
     <rect x="16" y="16" width="414" height="358" rx="8" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.25" />
     <rect x="16" y="16" width="414" height="38" rx="8" fill="var(--diag-rose-bg)" />
-    <text x="30" y="39" fill="var(--diag-rose)" font-size="11.5" font-weight="700" class="mono">A. ADVISORY PROXY (HTTP_PROXY ONLY)</text>
+    <text x="30" y="39" fill="var(--diag-rose)" font-size="11.5" font-weight="700" class="mono">
+      {isEs ? 'A. PROXY OPCIONAL (SOLO HTTP_PROXY)' : 'A. ADVISORY PROXY (HTTP_PROXY ONLY)'}
+    </text>
 
     <!-- Agent Box Left -->
     <rect x="32" y="72" width="150" height="72" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
-    <text x="44" y="95" fill="var(--diag-text)" font-size="12" font-weight="600">Agent + Tools</text>
+    <text x="44" y="95" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Agente + herramientas' : 'Agent + Tools'}</text>
     <text x="44" y="112" fill="var(--diag-muted)" font-size="10" class="mono">HTTPS_PROXY=...</text>
-    <text x="44" y="128" fill="var(--diag-muted)" font-size="10">Default route exists</text>
+    <text x="44" y="128" fill="var(--diag-muted)" font-size="10">{isEs ? 'Sigue habiendo ruta directa' : 'Default route exists'}</text>
 
     <!-- Corporate Proxy Box Left -->
     <rect x="260" y="72" width="154" height="58" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" stroke-width="1" />
-    <text x="272" y="94" fill="var(--diag-text)" font-size="11.5" font-weight="600">HTTP Proxy</text>
-    <text x="272" y="111" fill="var(--diag-muted)" font-size="10">Only sees cooperative</text>
-    <text x="272" y="123" fill="var(--diag-muted)" font-size="10">HTTP/HTTPS clients</text>
+    <text x="272" y="94" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Proxy HTTP' : 'HTTP Proxy'}</text>
+    <text x="272" y="111" fill="var(--diag-muted)" font-size="10">{isEs ? 'Solo ve clientes HTTP' : 'Only sees cooperative'}</text>
+    <text x="272" y="123" fill="var(--diag-muted)" font-size="10">{isEs ? 'que colaboran' : 'HTTP/HTTPS clients'}</text>
 
     <line x1="182" y1="98" x2="254" y2="98" stroke="var(--diag-line)" stroke-width="1.5" marker-end="url(#pl-arr-muted)" />
-    <text x="218" y="91" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5">opt-in</text>
+    <text x="218" y="91" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'voluntario' : 'opt-in'}</text>
 
     <!-- Four Leak Paths -->
     <g transform="translate(32, 166)">
       <rect width="382" height="42" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
-      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">LEAK 1 · DNS (UDP/53)</text>
-      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">Direct resolver queries &amp; data exfil in DNS labels (dig / nslookup)</text>
+      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">{isEs ? 'FUGA 1 · DNS (UDP/53)' : 'LEAK 1 · DNS (UDP/53)'}</text>
+      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Consultas directas y exfiltración en subdominios (dig)' : 'Direct resolver queries & data exfil in DNS labels (dig / nslookup)'}</text>
     </g>
 
     <g transform="translate(32, 216)">
       <rect width="382" height="42" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
-      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">LEAK 2 · RAW TCP / UDP / SSH / QUIC</text>
-      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">Direct socket connect(), git over port 22, HTTP/3 UDP/443</text>
+      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">{isEs ? 'FUGA 2 · TCP / UDP / SSH / QUIC' : 'LEAK 2 · RAW TCP / UDP / SSH / QUIC'}</text>
+      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'connect() directo, git por puerto 22, HTTP/3 UDP/443' : 'Direct socket connect(), git over port 22, HTTP/3 UDP/443'}</text>
     </g>
 
     <g transform="translate(32, 266)">
       <rect width="382" height="42" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
-      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">LEAK 3 · SUBPROCESS ENV STRIPPING</text>
-      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">unset HTTPS_PROXY or child/MCP library ignoring env vars</text>
+      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">{isEs ? 'FUGA 3 · IGNORAR VARIABLES DE ENTORNO' : 'LEAK 3 · SUBPROCESS ENV STRIPPING'}</text>
+      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'unset HTTPS_PROXY, --noproxy "*" o HTTP_PROXY en mayúsculas' : 'unset HTTPS_PROXY, --noproxy "*" or uppercase HTTP_PROXY quirk'}</text>
     </g>
 
     <g transform="translate(32, 316)">
       <rect width="382" height="42" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
-      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">LEAK 4 · NO_PROXY &amp; METADATA SSRF</text>
-      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">127.0.0.1 daemons, RFC1918 LAN, 169.254.169.254 IMDS</text>
+      <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">{isEs ? 'FUGA 4 · NO_PROXY Y SSRF A METADATOS' : 'LEAK 4 · NO_PROXY & METADATA SSRF'}</text>
+      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Servicios en 127.0.0.1, red RFC1918, IMDS 169.254.169.254' : '127.0.0.1 daemons, RFC1918 LAN, 169.254.169.254 IMDS'}</text>
     </g>
 
     <!-- RIGHT PANEL: Mandatory Boundary -->
     <rect x="450" y="16" width="414" height="358" rx="8" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.25" />
     <rect x="450" y="16" width="414" height="38" rx="8" fill="var(--diag-emerald-bg)" />
-    <text x="464" y="39" fill="var(--diag-emerald)" font-size="11.5" font-weight="700" class="mono">B. MANDATORY BOUNDARY (NO DIRECT ROUTE)</text>
+    <text x="464" y="39" fill="var(--diag-emerald)" font-size="11.5" font-weight="700" class="mono">
+      {isEs ? 'B. FRONTERA OBLIGATORIA (SIN RUTA DIRECTA)' : 'B. MANDATORY BOUNDARY (NO DIRECT ROUTE)'}
+    </text>
 
     <!-- Isolated Sandbox -->
     <rect x="468" y="72" width="378" height="66" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
-    <text x="482" y="94" fill="var(--diag-text)" font-size="12" font-weight="600">Isolated Agent Sandbox (empty netns / lo + tun0)</text>
-    <text x="482" y="112" fill="var(--diag-muted)" font-size="10.5">Standard sockets work; unsetting HTTP_PROXY changes nothing.</text>
-    <text x="482" y="128" fill="var(--diag-emerald)" font-size="10" class="mono">No Pod IP · No CAP_NET_RAW · Literal IPs refused</text>
+    <text x="482" y="94" fill="var(--diag-text)" font-size="12" font-weight="600">
+      {isEs ? 'Sandbox aislado (netns vacío / lo + tun0)' : 'Isolated Agent Sandbox (empty netns / lo + tun0)'}
+    </text>
+    <text x="482" y="112" fill="var(--diag-muted)" font-size="10.5">
+      {isEs ? 'Los sockets normales funcionan; borrar HTTP_PROXY no evade nada.' : 'Standard sockets work; unsetting HTTP_PROXY changes nothing.'}
+    </text>
+    <text x="482" y="128" fill="var(--diag-emerald)" font-size="10" class="mono">
+      {isEs ? 'Sin Pod IP · Sin CAP_NET_RAW · IPs literales rechazadas' : 'No Pod IP · No CAP_NET_RAW · Literal IPs refused'}
+    </text>
 
     <!-- Arrow down -->
     <line x1="657" y1="138" x2="657" y2="168" stroke="var(--diag-emerald)" stroke-width="1.9" marker-end="url(#pl-arr-emerald)" />
-    <text x="668" y="158" fill="var(--diag-muted)" font-size="10" class="mono">all TCP/UDP/DNS frames</text>
+    <text x="668" y="158" fill="var(--diag-muted)" font-size="10" class="mono">
+      {isEs ? 'todo TCP / UDP / DNS' : 'all TCP/UDP/DNS frames'}
+    </text>
 
     <!-- Host Adapter / Userspace Netstack -->
     <rect x="468" y="174" width="378" height="72" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
-    <text x="482" y="196" fill="var(--diag-teal)" font-size="10.5" font-weight="700" class="mono">UNPRIVILEGED BOUNDARY ADAPTER</text>
-    <text x="482" y="214" fill="var(--diag-text)" font-size="12" font-weight="600">Userspace TCP/IP + Virtual DNS (198.18.0.0/15)</text>
-    <text x="482" y="232" fill="var(--diag-muted)" font-size="10.5">Maps every guest socket back to its original DNS name</text>
+    <text x="482" y="196" fill="var(--diag-teal)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'ADAPTADOR DE FRONTERA SIN PRIVILEGIOS' : 'UNPRIVILEGED BOUNDARY ADAPTER'}
+    </text>
+    <text x="482" y="214" fill="var(--diag-text)" font-size="12" font-weight="600">
+      {isEs ? 'TCP/IP en espacio de usuario + DNS virtual (198.18.0.0/15)' : 'Userspace TCP/IP + Virtual DNS (198.18.0.0/15)'}
+    </text>
+    <text x="482" y="232" fill="var(--diag-muted)" font-size="10.5">
+      {isEs ? 'Traduce cada socket del guest de vuelta a su nombre DNS original' : 'Maps every guest socket back to its original DNS name'}
+    </text>
 
     <!-- Arrow down -->
     <line x1="657" y1="246" x2="657" y2="278" stroke="var(--diag-emerald)" stroke-width="1.9" marker-end="url(#pl-arr-emerald)" />
@@ -92,16 +112,24 @@ const isEs = lang === 'es';
 
     <!-- External PEP -->
     <rect x="468" y="284" width="378" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.25" />
-    <text x="482" y="305" fill="var(--diag-emerald)" font-size="10.5" font-weight="700" class="mono">EXTERNAL POLICY ENFORCEMENT POINT (PEP)</text>
-    <text x="482" y="323" fill="var(--diag-text)" font-size="12" font-weight="600">Name Policy · Anti-SSRF Resolve · Audit Log</text>
-    <text x="482" y="340" fill="var(--diag-muted)" font-size="10.5">Resolves DNS outside sandbox, dials checked IP only, writes</text>
-    <text x="482" y="352" fill="var(--diag-muted)" font-size="10.5">one structured audit record per connection (Proxy-Status).</text>
+    <text x="482" y="305" fill="var(--diag-emerald)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'PUNTO EXTERNO DE POLÍTICAS (PEP)' : 'EXTERNAL POLICY ENFORCEMENT POINT (PEP)'}
+    </text>
+    <text x="482" y="323" fill="var(--diag-text)" font-size="12" font-weight="600">
+      {isEs ? 'Política por nombre · Anti-SSRF · Registro de auditoría' : 'Name Policy · Anti-SSRF Resolve · Audit Log'}
+    </text>
+    <text x="482" y="340" fill="var(--diag-muted)" font-size="10.5">
+      {isEs ? 'Comprueba política antes de resolver DNS, fija la IP pública' : 'Checks policy before DNS, dials checked IP only, and writes'}
+    </text>
+    <text x="482" y="352" fill="var(--diag-muted)" font-size="10.5">
+      {isEs ? 'y registra cada conexión con Proxy-Status / EDE 15.' : 'one structured audit record per connection (Proxy-Status / EDE 15).'}
+    </text>
   </svg>
   <figcaption>
     {isEs ? (
-      <><strong>Figura 4.</strong> Por qué <code>HTTP_PROXY</code> es solo una recomendación y no una frontera de seguridad (izquierda), frente a la interceptación obligatoria sin ruta directa (derecha).</>
+      <>Por qué <code>HTTP_PROXY</code> es solo una recomendación y no una frontera de seguridad (izquierda), frente a la interceptación obligatoria sin ruta directa (derecha).</>
     ) : (
-      <><strong>Figure 4.</strong> Why <code>HTTP_PROXY</code> is an advisory convenience rather than a security boundary (left), contrasted with non-bypassable boundary interception where no direct route exists (right).</>
+      <>Why <code>HTTP_PROXY</code> is an advisory convenience rather than a security boundary (left), contrasted with non-bypassable boundary interception where no direct route exists (right).</>
     )}
   </figcaption>
 </figure>

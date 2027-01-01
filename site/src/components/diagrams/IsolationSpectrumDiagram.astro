@@ -7,67 +7,73 @@ const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 390" role="img" aria-labelledby="isolation-spectrum-title">
-    <title id="isolation-spectrum-title">Socket Isolation Spectrum for AI Agents</title>
+    <title id="isolation-spectrum-title">
+      {isEs ? 'Espectro de aislamiento de sockets para agentes de IA' : 'Socket Isolation Spectrum for AI Agents'}
+    </title>
 
     <!-- Top progression bar -->
-    <text x="20" y="24" fill="var(--diag-rose)" font-size="11" font-weight="700" class="mono">WEAKER ISOLATION · HOST-SHARED</text>
-    <line x1="252" y1="20" x2="628" y2="20" stroke="var(--diag-border-strong)" stroke-width="1.5" stroke-dasharray="4 3" />
-    <text x="860" y="24" text-anchor="end" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">STRONGER ISOLATION · NO DIRECT ROUTE</text>
+    <text x="20" y="24" fill="var(--diag-rose)" font-size="11" font-weight="700" class="mono">
+      {isEs ? 'MENOR AISLAMIENTO · RED DEL HOST' : 'WEAKER ISOLATION · HOST-SHARED'}
+    </text>
+    <line x1="278" y1="20" x2="594" y2="20" stroke="var(--diag-border-strong)" stroke-width="1.5" stroke-dasharray="4 3" />
+    <text x="860" y="24" text-anchor="end" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">
+      {isEs ? 'MAYOR AISLAMIENTO · SIN RUTA DIRECTA' : 'STRONGER ISOLATION · NO DIRECT ROUTE'}
+    </text>
 
     <!-- Column 1: Unisolated Host -->
     <g transform="translate(18, 42)">
       <rect width="160" height="330" rx="6" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.25" />
       <rect width="160" height="44" rx="6" fill="var(--diag-rose-bg)" />
-      <text x="12" y="20" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">MODEL 1</text>
-      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">Host Process</text>
+      <text x="12" y="20" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{isEs ? 'MODELO 1' : 'MODEL 1'}</text>
+      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Proceso en host' : 'Host Process'}</text>
 
-      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">PRIMITIVE</text>
+      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PRIMITIVA' : 'PRIMITIVE'}</text>
       <text x="12" y="82" fill="var(--diag-text)" font-size="10.5" class="mono">HTTP_PROXY env</text>
-      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">Advisory only</text>
+      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">{isEs ? 'Solo recomendación' : 'Advisory only'}</text>
 
       <line x1="12" y1="112" x2="148" y2="112" stroke="var(--diag-border)" />
-      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">TCP/IP STACK</text>
-      <text x="12" y="146" fill="var(--diag-text)" font-size="10.5">Host kernel</text>
-      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">Host default route</text>
+      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PILA TCP/IP' : 'TCP/IP STACK'}</text>
+      <text x="12" y="146" fill="var(--diag-text)" font-size="10.5">{isEs ? 'Kernel del host' : 'Host kernel'}</text>
+      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">{isEs ? 'Ruta por defecto host' : 'Host default route'}</text>
 
       <line x1="12" y1="176" x2="148" y2="176" stroke="var(--diag-border)" />
-      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">BYPASS SURFACE</text>
-      <text x="12" y="210" fill="var(--diag-rose)" font-size="10.5">Raw TCP / UDP</text>
-      <text x="12" y="225" fill="var(--diag-rose)" font-size="10.5">Direct UDP/53 DNS</text>
-      <text x="12" y="240" fill="var(--diag-rose)" font-size="10.5">Loopback &amp; LAN</text>
-      <text x="12" y="255" fill="var(--diag-rose)" font-size="10.5">Host Unix sockets</text>
+      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'EVASIÓN' : 'BYPASS SURFACE'}</text>
+      <text x="12" y="210" fill="var(--diag-rose)" font-size="10.5">TCP / UDP {isEs ? 'directo' : 'raw'}</text>
+      <text x="12" y="225" fill="var(--diag-rose)" font-size="10.5">{isEs ? 'DNS directo UDP/53' : 'Direct UDP/53 DNS'}</text>
+      <text x="12" y="240" fill="var(--diag-rose)" font-size="10.5">{isEs ? 'Loopback y LAN' : 'Loopback & LAN'}</text>
+      <text x="12" y="255" fill="var(--diag-rose)" font-size="10.5">{isEs ? 'Sockets Unix del host' : 'Host Unix sockets'}</text>
 
       <line x1="12" y1="274" x2="148" y2="274" stroke="var(--diag-border)" />
-      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">EXAMPLES</text>
-      <text x="12" y="308" fill="var(--diag-muted)" font-size="10">Default CLI runs,</text>
-      <text x="12" y="321" fill="var(--diag-muted)" font-size="10">unsandboxed MCP</text>
+      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'EJEMPLOS' : 'EXAMPLES'}</text>
+      <text x="12" y="308" fill="var(--diag-muted)" font-size="10">{isEs ? 'CLIs sin sandbox,' : 'Default CLI runs,'}</text>
+      <text x="12" y="321" fill="var(--diag-muted)" font-size="10">{isEs ? 'MCP sin aislar' : 'unsandboxed MCP'}</text>
     </g>
 
     <!-- Column 2: OS Sandbox + Socket Bridge -->
     <g transform="translate(189, 42)">
       <rect width="160" height="330" rx="6" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-width="1.25" />
       <rect width="160" height="44" rx="6" fill="var(--diag-amber-bg)" />
-      <text x="12" y="20" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">MODEL 2</text>
-      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">OS Sandbox Bridge</text>
+      <text x="12" y="20" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">{isEs ? 'MODELO 2' : 'MODEL 2'}</text>
+      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Sandbox + puente' : 'OS Sandbox Bridge'}</text>
 
-      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">PRIMITIVE</text>
+      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PRIMITIVA' : 'PRIMITIVE'}</text>
       <text x="12" y="82" fill="var(--diag-text)" font-size="10.5" class="mono">bwrap + socat</text>
       <text x="12" y="96" fill="var(--diag-muted)" font-size="10">Seatbelt / seccomp</text>
 
       <line x1="12" y1="112" x2="148" y2="112" stroke="var(--diag-border)" />
-      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">TCP/IP STACK</text>
-      <text x="12" y="146" fill="var(--diag-text)" font-size="10.5">Empty netns (Linux)</text>
-      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">AF_UNIX to host proxy</text>
+      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PILA TCP/IP' : 'TCP/IP STACK'}</text>
+      <text x="12" y="146" fill="var(--diag-text)" font-size="10.5">{isEs ? 'netns vacío (Linux)' : 'Empty netns (Linux)'}</text>
+      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">{isEs ? 'AF_UNIX al proxy host' : 'AF_UNIX to host proxy'}</text>
 
       <line x1="12" y1="176" x2="148" y2="176" stroke="var(--diag-border)" />
-      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">LIMITS</text>
-      <text x="12" y="210" fill="var(--diag-amber)" font-size="10.5">Shared host kernel</text>
-      <text x="12" y="225" fill="var(--diag-amber)" font-size="10.5">Clients must speak</text>
-      <text x="12" y="240" fill="var(--diag-amber)" font-size="10.5">HTTP/SOCKS proxy</text>
-      <text x="12" y="255" fill="var(--diag-muted)" font-size="10">macOS lacks netns</text>
+      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'LÍMITES' : 'LIMITS'}</text>
+      <text x="12" y="210" fill="var(--diag-amber)" font-size="10.5">{isEs ? 'Comparte kernel host' : 'Shared host kernel'}</text>
+      <text x="12" y="225" fill="var(--diag-amber)" font-size="10.5">{isEs ? 'Exige clientes que' : 'Clients must speak'}</text>
+      <text x="12" y="240" fill="var(--diag-amber)" font-size="10.5">{isEs ? 'usen proxy HTTP/SOCKS' : 'HTTP/SOCKS proxy'}</text>
+      <text x="12" y="255" fill="var(--diag-muted)" font-size="10">{isEs ? 'macOS sin netns' : 'macOS lacks netns'}</text>
 
       <line x1="12" y1="274" x2="148" y2="274" stroke="var(--diag-border)" />
-      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">EXAMPLES</text>
+      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'EJEMPLOS' : 'EXAMPLES'}</text>
       <text x="12" y="308" fill="var(--diag-muted)" font-size="10">sandbox-runtime,</text>
       <text x="12" y="321" fill="var(--diag-muted)" font-size="10">Codex, Gemini CLI</text>
     </g>
@@ -76,56 +82,56 @@ const isEs = lang === 'es';
     <g transform="translate(360, 42)">
       <rect width="160" height="330" rx="6" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.25" />
       <rect width="160" height="44" rx="6" fill="var(--diag-blue-bg)" />
-      <text x="12" y="20" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">MODEL 3</text>
-      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">Container + CNI</text>
+      <text x="12" y="20" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">{isEs ? 'MODELO 3' : 'MODEL 3'}</text>
+      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Contenedor + CNI' : 'Container + CNI'}</text>
 
-      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">PRIMITIVE</text>
+      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PRIMITIVA' : 'PRIMITIVE'}</text>
       <text x="12" y="82" fill="var(--diag-text)" font-size="10.5" class="mono">veth + NetworkPolicy</text>
-      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">Pod IP + sidecar</text>
+      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">{isEs ? 'IP de Pod + sidecar' : 'Pod IP + sidecar'}</text>
 
       <line x1="12" y1="112" x2="148" y2="112" stroke="var(--diag-border)" />
-      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">TCP/IP STACK</text>
-      <text x="12" y="146" fill="var(--diag-text)" font-size="10.5">Host kernel parses</text>
-      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">guest L2/L3 frames</text>
+      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PILA TCP/IP' : 'TCP/IP STACK'}</text>
+      <text x="12" y="146" fill="var(--diag-text)" font-size="10.5">{isEs ? 'Kernel host procesa' : 'Host kernel parses'}</text>
+      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">{isEs ? 'tramas L2/L3 del guest' : 'guest L2/L3 frames'}</text>
 
       <line x1="12" y1="176" x2="148" y2="176" stroke="var(--diag-border)" />
-      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">LIMITS</text>
-      <text x="12" y="210" fill="var(--diag-amber)" font-size="10.5">IP-based rules rot</text>
-      <text x="12" y="225" fill="var(--diag-amber)" font-size="10.5">behind CDNs</text>
-      <text x="12" y="240" fill="var(--diag-amber)" font-size="10.5">Sidecar shares Pod</text>
-      <text x="12" y="255" fill="var(--diag-muted)" font-size="10">Pod IP churn at scale</text>
+      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'LÍMITES' : 'LIMITS'}</text>
+      <text x="12" y="210" fill="var(--diag-amber)" font-size="10.5">{isEs ? 'Reglas IP caducan' : 'IP-based rules rot'}</text>
+      <text x="12" y="225" fill="var(--diag-amber)" font-size="10.5">{isEs ? 'detrás de CDNs' : 'behind CDNs'}</text>
+      <text x="12" y="240" fill="var(--diag-amber)" font-size="10.5">{isEs ? 'Sidecar en mismo Pod' : 'Sidecar shares Pod'}</text>
+      <text x="12" y="255" fill="var(--diag-muted)" font-size="10">{isEs ? 'Alta rotación de IPs' : 'Pod IP churn at scale'}</text>
 
       <line x1="12" y1="274" x2="148" y2="274" stroke="var(--diag-border)" />
-      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">EXAMPLES</text>
-      <text x="12" y="308" fill="var(--diag-muted)" font-size="10">Standard Docker /</text>
-      <text x="12" y="321" fill="var(--diag-muted)" font-size="10">Kubernetes Pods</text>
+      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'EJEMPLOS' : 'EXAMPLES'}</text>
+      <text x="12" y="308" fill="var(--diag-muted)" font-size="10">{isEs ? 'Docker estándar /' : 'Standard Docker /'}</text>
+      <text x="12" y="321" fill="var(--diag-muted)" font-size="10">{isEs ? 'Pods de Kubernetes' : 'Kubernetes Pods'}</text>
     </g>
 
     <!-- Column 4: Isolated Netns + Userspace Netstack -->
     <g transform="translate(531, 42)">
       <rect width="160" height="330" rx="6" fill="var(--diag-surface)" stroke="var(--diag-teal)" stroke-width="1.25" />
       <rect width="160" height="44" rx="6" fill="var(--diag-teal-bg)" />
-      <text x="12" y="20" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">MODEL 4</text>
-      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">IP-Less + Netstack</text>
+      <text x="12" y="20" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'MODELO 4' : 'MODEL 4'}</text>
+      <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Sin IP + Netstack' : 'IP-Less + Netstack'}</text>
 
-      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">PRIMITIVE</text>
+      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PRIMITIVA' : 'PRIMITIVE'}</text>
       <text x="12" y="82" fill="var(--diag-text)" font-size="10.5" class="mono">KEP-6313 + tun/gVisor</text>
-      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">No CNI · No Pod IP</text>
+      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">{isEs ? 'Sin CNI · Sin Pod IP' : 'No CNI · No Pod IP'}</text>
 
       <line x1="12" y1="112" x2="148" y2="112" stroke="var(--diag-border)" />
-      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">TCP/IP STACK</text>
-      <text x="12" y="146" fill="var(--diag-teal)" font-size="10.5">Unprivileged host</text>
-      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">userspace stack (0 caps)</text>
+      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PILA TCP/IP' : 'TCP/IP STACK'}</text>
+      <text x="12" y="146" fill="var(--diag-teal)" font-size="10.5">{isEs ? 'Usuario sin privilegios' : 'Unprivileged host'}</text>
+      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">{isEs ? 'en espacio de usuario' : 'userspace stack (0 caps)'}</text>
 
       <line x1="12" y1="176" x2="148" y2="176" stroke="var(--diag-border)" />
-      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">GUARANTEES</text>
-      <text x="12" y="210" fill="var(--diag-emerald)" font-size="10.5">Zero bypass routes</text>
-      <text x="12" y="225" fill="var(--diag-emerald)" font-size="10.5">Unmodified sockets</text>
-      <text x="12" y="240" fill="var(--diag-emerald)" font-size="10.5">Name-only CONNECT</text>
-      <text x="12" y="255" fill="var(--diag-emerald)" font-size="10.5">No host netstack parse</text>
+      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'GARANTÍAS' : 'GUARANTEES'}</text>
+      <text x="12" y="210" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'Sin rutas de escape' : 'Zero bypass routes'}</text>
+      <text x="12" y="225" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'Sockets sin cambios' : 'Unmodified sockets'}</text>
+      <text x="12" y="240" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'CONNECT por nombre' : 'Name-only CONNECT'}</text>
+      <text x="12" y="255" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'Aísla pila del host' : 'No host netstack parse'}</text>
 
       <line x1="12" y1="274" x2="148" y2="274" stroke="var(--diag-border)" />
-      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">EXAMPLES</text>
+      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'EJEMPLOS' : 'EXAMPLES'}</text>
       <text x="12" y="308" fill="var(--diag-muted)" font-size="10">agents.net (runc /</text>
       <text x="12" y="321" fill="var(--diag-muted)" font-size="10">gVisor + kube-netstack)</text>
     </g>
@@ -134,36 +140,36 @@ const isEs = lang === 'es';
     <g transform="translate(702, 42)">
       <rect width="160" height="330" rx="6" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.25" />
       <rect width="160" height="44" rx="6" fill="var(--diag-emerald-bg)" />
-      <text x="12" y="20" fill="var(--diag-emerald)" font-size="10" font-weight="700" class="mono">MODEL 5</text>
+      <text x="12" y="20" fill="var(--diag-emerald)" font-size="10" font-weight="700" class="mono">{isEs ? 'MODELO 5' : 'MODEL 5'}</text>
       <text x="12" y="36" fill="var(--diag-text)" font-size="12" font-weight="700">MicroVM / virtio</text>
 
-      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">PRIMITIVE</text>
+      <text x="12" y="66" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PRIMITIVA' : 'PRIMITIVE'}</text>
       <text x="12" y="82" fill="var(--diag-text)" font-size="10.5" class="mono">virtio-net / vsock</text>
-      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">TAP, vhost, or zero-NIC</text>
+      <text x="12" y="96" fill="var(--diag-muted)" font-size="10">{isEs ? 'TAP, vhost o sin NIC' : 'TAP, vhost, or zero-NIC'}</text>
 
       <line x1="12" y1="112" x2="148" y2="112" stroke="var(--diag-border)" />
-      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">TCP/IP STACK</text>
-      <text x="12" y="146" fill="var(--diag-emerald)" font-size="10.5">Guest kernel + host</text>
-      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">userspace proxy bridge</text>
+      <text x="12" y="130" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'PILA TCP/IP' : 'TCP/IP STACK'}</text>
+      <text x="12" y="146" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'Kernel guest + proxy' : 'Guest kernel + host'}</text>
+      <text x="12" y="160" fill="var(--diag-muted)" font-size="10">{isEs ? 'de usuario en host' : 'userspace proxy bridge'}</text>
 
       <line x1="12" y1="176" x2="148" y2="176" stroke="var(--diag-border)" />
-      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">GUARANTEES</text>
-      <text x="12" y="210" fill="var(--diag-emerald)" font-size="10.5">Hardware VM boundary</text>
-      <text x="12" y="225" fill="var(--diag-emerald)" font-size="10.5">Dedicated guest kernel</text>
-      <text x="12" y="240" fill="var(--diag-emerald)" font-size="10.5">No host L2/L3 frames</text>
-      <text x="12" y="255" fill="var(--diag-muted)" font-size="10">Higher boot/RAM cost</text>
+      <text x="12" y="194" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'GARANTÍAS' : 'GUARANTEES'}</text>
+      <text x="12" y="210" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'Frontera VM hardware' : 'Hardware VM boundary'}</text>
+      <text x="12" y="225" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'Kernel propio aislado' : 'Dedicated guest kernel'}</text>
+      <text x="12" y="240" fill="var(--diag-emerald)" font-size="10.5">{isEs ? 'Sin tramas L2/L3 host' : 'No host L2/L3 frames'}</text>
+      <text x="12" y="255" fill="var(--diag-muted)" font-size="10">{isEs ? 'Mayor coste de RAM' : 'Higher boot/RAM cost'}</text>
 
       <line x1="12" y1="274" x2="148" y2="274" stroke="var(--diag-border)" />
-      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">EXAMPLES</text>
+      <text x="12" y="292" fill="var(--diag-muted)" font-size="10" font-weight="600">{isEs ? 'EJEMPLOS' : 'EXAMPLES'}</text>
       <text x="12" y="308" fill="var(--diag-muted)" font-size="10">Firecracker / Kata /</text>
       <text x="12" y="321" fill="var(--diag-muted)" font-size="10">kube-tun2connect</text>
     </g>
   </svg>
   <figcaption>
     {isEs ? (
-      <><strong>Figura 3.</strong> Cinco de los modelos de aislamiento de sockets más habituales en agentes y entornos de ejecución (lista no exhaustiva; también existen slirp4netns, passt, vhost-user y ganchos eBPF).</>
+      <>Cinco de los modelos de aislamiento de sockets más habituales en agentes y entornos de ejecución (lista no exhaustiva; también existen slirp4netns, passt, vhost-user y ganchos eBPF).</>
     ) : (
-      <><strong>Figure 3.</strong> Five of the most common socket isolation models used by agent harnesses and runtimes (not exhaustive; other approaches include slirp4netns, passt, vhost-user, and eBPF hooks).</>
+      <>Five of the most common socket isolation models used by agent harnesses and runtimes (not exhaustive; other approaches include slirp4netns, passt, vhost-user, and eBPF hooks).</>
     )}
   </figcaption>
 </figure>
