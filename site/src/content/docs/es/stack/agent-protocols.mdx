@@ -1,6 +1,6 @@
 ---
 title: ACP, MCP, A2A, UCP y tráfico desde la nube del proveedor
-description: "Cómo funcionan en red los protocolos de alto nivel para agentes: Flujo 3 en nube, callbacks ACP, MCP con OAuth 2.1, tarjetas y webhooks A2A, y comercio firmado con UCP y AP2."
+description: "Cómo funcionan en red los protocolos de alto nivel para agentes: Flujo 3 en nube, callbacks ACP, descubrimiento real MCP OAuth 2.1, tarjetas y webhooks A2A, y manifiestos UCP reales."
 ---
 
 import ThreeOriginsDiagram from '../../../../components/diagrams/ThreeOriginsDiagram.astro';
@@ -31,13 +31,13 @@ Toda petición HTTP disparada durante una sesión con un agente nace en uno de e
 | --- | --- | --- | --- |
 | Equipo local o sandbox | IP de tu portátil, VPN o servidor | Sí | `netns` vacío, proxy en host, cortafuegos de salida |
 | Servidor remoto MCP, A2A o UCP | IP de la nube o red de la herramienta, agente par o comercio | Solo la llamada inicial a ese servidor | Lista blanca de endpoints, audiencia OAuth (`aud`), mandatos firmados, filtro SSRF en servidor |
-| Nube del proveedor del modelo | Rango cloud de OpenAI, Anthropic, Google o AWS | No (viaja oculta dentro del Flujo 1) | Eliminar o bloquear herramientas del proveedor en la pasarela LLM antes de reenviar |
+| Nube del proveedor del modelo | Rango cloud de OpenAI, Anthropic, Google o AWS | No (viaja oculta dentro del Flujo 1) | Bloquear o eliminar herramientas del proveedor en la pasarela LLM antes de reenviar |
 
-Si tus requisitos de cumplimiento exigen que toda descarga web pase por el perímetro corporativo, aislar el cliente local no basta. Tu [pasarela LLM](/agents.net/es/stack/llm-gateways/) debe retirar `web_search`, `web_fetch`, `url_context` y las declaraciones de `mcp` remoto antes de reenviar la petición.
+Si tus requisitos de cumplimiento exigen que toda descarga web pase por el perímetro corporativo, aislar el cliente local no basta. Tu [pasarela LLM](/agents.net/es/stack/llm-gateways/) debe bloquear o retirar `web_search`, `web_fetch`, `url_context` y las declaraciones de `mcp` remoto antes de reenviar la petición. (Para confirmar en Etapa 2 con una clave real la salida del Flujo 3, envía una petición con `web_fetch` o `url_context` apuntando a una URL canario pública que tú controles y registra la IP origen y el `User-Agent` que llegan a tu servidor.)
 
 ## Comparativa en red de los protocolos de alto nivel
 
-Más allá de las APIs de inferencia, cuatro protocolos de capa de aplicación articulan el control del editor, las herramientas, la delegación entre agentes y el comercio electrónico:
+Más allá de las APIs de inferencia, cuatro protocolos habituales de capa de aplicación articulan el control del editor, las herramientas, la delegación entre agentes y el comercio electrónico:
 
 | Protocolo | Punto de descubrimiento | Transporte en red | Mecanismo AuthN / AuthZ | Riesgo principal en red |
 | --- | --- | --- | --- | --- |
@@ -60,7 +60,7 @@ En ACP, el cliente (el editor abierto en tu portátil) controla el sistema de fi
 
 Piensa en un despliegue corporativo muy común: mueves el agente a un contenedor blindado en un servidor remoto y conectas tu editor local por ACP. Si el editor aprueba `terminal/create` de forma automática, el agente remoto puede pedirle a tu portátil que ejecute `curl` o lea `~/.ssh` fuera del sandbox del servidor. Aislar el agente no protege al cliente si este no controla cada callback ACP.
 
-## MCP: servidores locales por `stdio` frente a OAuth 2.1 remoto
+## MCP local por `stdio` frente a servidores remotos con OAuth 2.1
 
 El protocolo MCP (Model Context Protocol) conecta herramientas al cliente por dos transportes principales.
 
@@ -73,48 +73,103 @@ El cliente lanza un subproceso (`npx -y @modelcontextprotocol/server-...` o un b
 Los servidores MCP remotos (habitualmente bajo `/mcp`) actúan estrictamente como Resource Servers OAuth 2.1:
 
 1. Una llamada sin autenticar recibe `401 Unauthorized` con un reto `WWW-Authenticate` que apunta a los metadatos de recurso protegido en `/.well-known/oauth-protected-resource` (RFC 9728).
-2. El cliente descarga los metadatos del Authorization Server indicado (RFC 8414), se identifica mediante cliente prerregistrado, una URL HTTPS de **Client ID Metadata Document (CIMD)** o el registro dinámico heredado (RFC 7591), y completa OAuth 2.1 con PKCE (`S256`) obligatorio.
-3. Tanto la petición de autorización como la de token deben incluir un **Resource Indicator (RFC 8707)** con la URI exacta del servidor MCP. El servidor está obligado a comprobar que el campo `aud` del token coincide consigo mismo y a rechazar el passthrough de tokens emitidos para otra API.
+2. El cliente descarga los metadatos del Authorization Server indicado (RFC 8414, insertando `/.well-known/oauth-authorization-server` entre el origen y la ruta cuando el emisor lleva segmento de ruta), se identifica mediante cliente prerregistrado, una URL HTTPS de Client ID Metadata Document (CIMD) o registro dinámico (RFC 7591), y completa OAuth 2.1 con PKCE (`S256`) obligatorio.
+3. Tanto la petición de autorización como la de token deben incluir un Resource Indicator (RFC 8707) con la URI exacta del servidor MCP. El servidor está obligado a comprobar que el campo `aud` del token coincide consigo mismo y a rechazar el reenvío de tokens emitidos para otra API.
 
 Desde el punto de vista de red, un servidor MCP remoto sigue siendo un segundo salto: llama a APIs internas usando el token OAuth que le concediste, y las descripciones de sus herramientas entran en el contexto del modelo como texto no fiable capaz de dirigir comandos del Flujo 2.
 
-## A2A: descubrimiento de agentes, RPC multitransporte y SSRF en webhooks
+## A2A descubrimiento de agentes, RPC multitransporte y SSRF en webhooks
 
 El protocolo Agent2Agent (A2A) conecta agentes independientes entre servicios, frameworks y organizaciones sobre un modelo canónico en Protocol Buffers (`a2a.proto`).
 
 Conviene vigilar cuatro detalles de red al llevar A2A a producción:
 
-1. **Agent Cards firmadas (`/.well-known/agent-card.json`):** el agente llamante descarga la tarjeta del par para descubrir endpoints, capacidades, soporte de streaming y esquemas de autenticación admitidos (OAuth 2.0/OIDC, mTLS, claves API). Las tarjetas pueden llevar una firma **JSON Web Signature (JWS)** para impedir alteraciones, y un servidor puede publicar una tarjeta extendida tras autenticarse para habilidades sensibles.
-2. **Tres enlaces de transporte:** A2A proyecta las mismas operaciones sobre JSON-RPC 2.0 (`message/send`, `message/stream`, `tasks/get`), HTTP+JSON/REST (`POST /v1/message:send`) y **gRPC**. Los proxies y pasarelas L7 que solo entienden JSON-RPC perderán el tráfico A2A sobre gRPC si no inspeccionan protobuf sobre HTTP/2.
-3. **Ciclo de vida asíncrono y `auth required` durante la tarea:** las tareas avanzan por estados explícitos (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). El streaming usa SSE o flujos gRPC, y el agente remoto puede pausar en `auth required` para pedir credenciales acotadas justo cuando hacen falta en lugar de exigir permisos amplios por adelantado.
-4. **Los webhooks de notificaciones push abren SSRF inverso:** para tareas largas, un cliente puede registrar una URL de webhook con `tasks/pushNotificationConfig/set` para que el agente remoto le envíe actualizaciones mediante `HTTP POST`. Si el agente remoto llama a URLs suministradas por el cliente sin validar y fijar la IP resuelta (bloqueando `127.0.0.1`, RFC 1918 y `169.254.169.254`), cualquier llamante puede convertir al servidor A2A en un proxy SSRF contra su propio clúster o VPC.
+1. Agent Cards firmadas (`/.well-known/agent-card.json`). El agente llamante descarga la tarjeta del par para descubrir endpoints, capacidades, soporte de streaming y esquemas de autenticación admitidos (OAuth 2.0/OIDC, mTLS, claves API). Las tarjetas pueden llevar una firma JSON Web Signature (JWS) para impedir alteraciones, y un servidor puede publicar una tarjeta extendida tras autenticarse para habilidades sensibles.
+2. Tres enlaces de transporte. A2A proyecta las mismas operaciones sobre JSON-RPC 2.0 (`message/send`, `message/stream`, `tasks/get`), HTTP+JSON/REST (`POST /v1/message:send`) y gRPC. Los proxies y pasarelas L7 que solo entienden JSON-RPC perderán el tráfico A2A sobre gRPC si no inspeccionan protobuf sobre HTTP/2.
+3. Ciclo de vida asíncrono y `auth required` durante la tarea. Las tareas avanzan por estados explícitos (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). El streaming usa SSE o flujos gRPC, y el agente remoto puede pausar en `auth required` para pedir credenciales acotadas justo cuando hacen falta en lugar de exigir permisos amplios por adelantado.
+4. Los webhooks de notificaciones push abren SSRF inverso. Para tareas largas, un cliente puede registrar una URL de webhook con `tasks/pushNotificationConfig/set` para que el agente remoto le envíe actualizaciones mediante `HTTP POST`. Si el agente remoto llama a URLs suministradas por el cliente sin validar y fijar la IP resuelta (bloqueando `127.0.0.1`, RFC 1918 y `169.254.169.254`), cualquier llamante puede convertir al servidor A2A en un proxy SSRF contra su propio clúster o VPC.
 
-## UCP y AP2: comercio verificable y mandatos de pago
+## UCP y AP2 comercio verificable y mandatos de pago
 
-El **Universal Commerce Protocol (UCP)** lleva la red de agentes a transacciones económicas reales: descubrimiento de catálogo, presupuestos de carrito, checkout y gestión de pedidos entre comercios independientes sin recurrir al raspado frágil de navegadores.
+El Universal Commerce Protocol (UCP) lleva la red de agentes a transacciones económicas reales: descubrimiento de catálogo, presupuestos de carrito, checkout y gestión de pedidos entre comercios independientes sin recurrir al raspado frágil de navegadores.
 
-El comercio eleva mucho el listón de autorización porque un agente no puede llevar una tarjeta de crédito en claro ni un token OAuth genérico para gastar sin límite. UCP y su extensión **Agent Payments Protocol (AP2)** resuelven este problema en el protocolo en cuatro pasos:
+El comercio eleva mucho el listón de autorización porque un agente no puede llevar una tarjeta de crédito en claro ni un token OAuth genérico para gastar sin límite. UCP y su extensión Agent Payments Protocol (AP2) resuelven este problema en el protocolo en cuatro pasos:
 
-1. **Descubrimiento del comercio (`/.well-known/ucp`):** cada comercio publica un perfil JSON con sus capacidades soportadas, enlaces de transporte (REST, MCP, A2A o embebido), claves públicas JWK, pasarelas de pago aceptadas y extensiones como `dev.ucp.common.payment.ap2_mandate`.
-2. **Negociación mutua de perfiles (`UCP-Agent`):** la plataforma del agente envía la cabecera HTTP Structured Field `UCP-Agent: profile="https://..."` apuntando a su propio perfil y claves públicas para negociar capacidades y verificar firmas en ambos sentidos.
-3. **Integridad de peticiones y fijación de precio del comercio:** las peticiones pueden ir firmadas con **HTTP Message Signatures (RFC 9421)** (`request-signature`), y con AP2 el comercio firma la oferta de checkout (`ap2.merchant_authorization`, un JWS separado sobre JSON canonizado con JCS). Esa firma congela artículos, impuestos y total antes de pedir la aprobación del comprador.
-4. **Mandatos criptográficos del usuario (`checkout_mandate` y `payment_mandate`):** en lugar de fiarse de que el agente afirme por texto que "el usuario aprobó 42 €", la superficie de confianza del usuario firma un **Checkout Mandate** enlazado por hash al estado firmado por el comercio y un **Payment Mandate** acotado a ese checkout y gestor de pago. Aunque una inyección de prompt secuestre al agente de compras a mitad del proceso, no puede cambiar artículos, modificar la dirección de envío, subir el importe ni reutilizar el mandato en otro comercio.
+1. Descubrimiento del comercio (`/.well-known/ucp`). Cada comercio publica un perfil JSON con sus capacidades soportadas, enlaces de transporte (REST, MCP, A2A o embebido), claves públicas JWK, pasarelas de pago aceptadas y extensiones como `dev.ucp.common.payment.ap2_mandate`.
+2. Negociación mutua de perfiles (`UCP-Agent`). La plataforma del agente envía la cabecera HTTP Structured Field `UCP-Agent: profile="https://..."` apuntando a su propio perfil y claves públicas para negociar capacidades y verificar firmas en ambos sentidos.
+3. Integridad de peticiones y fijación de precio del comercio. Las peticiones pueden ir firmadas con HTTP Message Signatures (RFC 9421) (`request-signature`), y con AP2 el comercio firma la oferta de checkout (`ap2.merchant_authorization`, un JWS separado sobre JSON canonizado con JCS). Esa firma congela artículos, impuestos y total antes de pedir la aprobación del comprador.
+4. Mandatos criptográficos del usuario (`checkout_mandate` y `payment_mandate`). En lugar de fiarse de que el agente afirme por texto que "el usuario aprobó 42 €", la superficie de confianza del usuario firma un Checkout Mandate enlazado por hash al estado firmado por el comercio y un Payment Mandate acotado a ese checkout y gestor de pago. Aunque una inyección de prompt secuestre al agente de compras a mitad del proceso, no puede cambiar artículos, modificar la dirección de envío, subir el importe ni reutilizar el mandato en otro comercio.
 
-## Comprueba tu cliente y los endpoints remotos
+## Sondea servidores MCP y comercios UCP reales en producción
 
-Antes de pasar a identidad y autorización, revisa qué puertos abre tu agente, qué herramientas en la nube envía y qué perfiles de descubrimiento publican los servidores remotos:
+Puedes inspeccionar ahora mismo sin credenciales el descubrimiento real OAuth 2.1 de servidores MCP públicos y un manifiesto UCP real de producción con [`probes/maas-gateway/probe_real_protocols.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_protocols.sh):
 
 ```bash
-# 1. Localiza cualquier puerto HTTP, WebSocket o callback OAuth abierto por el cliente
+bash probes/maas-gateway/probe_real_protocols.sh
+```
+
+Salida real observada contra Stripe, Linear, GitHub Copilot y Allbirds (Shopify UCP):
+
+```text
+=== 1. Live Remote MCP OAuth 2.1 Discovery (RFC 9728 + RFC 8414) ===
+--- MCP: Stripe (https://mcp.stripe.com) ---
+challenge_status: HTTP/2 401
+www-authenticate: Bearer resource_metadata="https://mcp.stripe.com/.well-known/oauth-protected-resource"
+{"resource":"https://mcp.stripe.com","authorization_servers":["https://access.stripe.com/mcp"],"scopes_supported":["mcp"],"bearer_methods_supported":null}
+auth_server_metadata_url: https://access.stripe.com/.well-known/oauth-authorization-server/mcp
+{"issuer":"https://access.stripe.com/mcp","authorization_endpoint":"https://access.stripe.com/mcp/oauth2/authorize","token_endpoint":"https://access.stripe.com/mcp/oauth2/token","registration_endpoint":"https://access.stripe.com/mcp/oauth2/register","code_challenge_methods_supported":["S256"],"client_id_metadata_document_supported":null,"authorization_response_iss_parameter_supported":null}
+
+--- MCP: Linear (https://mcp.linear.app/mcp) ---
+challenge_status: HTTP/2 401
+www-authenticate: Bearer realm="OAuth", resource_metadata="https://mcp.linear.app/.well-known/oauth-protected-resource/mcp", scope="read write"
+{"resource":"https://mcp.linear.app/mcp","authorization_servers":["https://mcp.linear.app"],"scopes_supported":["read","write"],"bearer_methods_supported":["header"]}
+auth_server_metadata_url: https://mcp.linear.app/.well-known/oauth-authorization-server
+{"issuer":"https://mcp.linear.app","authorization_endpoint":"https://mcp.linear.app/authorize","token_endpoint":"https://mcp.linear.app/token","registration_endpoint":"https://mcp.linear.app/register","code_challenge_methods_supported":["S256"],"client_id_metadata_document_supported":true,"authorization_response_iss_parameter_supported":true}
+
+--- MCP: GitHub Copilot (https://api.githubcopilot.com/mcp/) ---
+challenge_status: HTTP/2 401
+www-authenticate: Bearer error="invalid_request", error_description="No access token was provided in this request", resource_metadata="https://api.githubcopilot.com/.well-known/oauth-protected-resource/mcp/"
+{"resource":"https://api.githubcopilot.com/mcp/","authorization_servers":["https://github.com/login/oauth"],"scopes_supported":["repo","read:org","read:user","user:email","read:packages","write:packages","read:project","project","gist","notifications"],"bearer_methods_supported":["header"]}
+auth_server_metadata_url: https://github.com/.well-known/oauth-authorization-server/login/oauth
+{"issuer":"https://github.com/login/oauth","authorization_endpoint":"https://github.com/login/oauth/authorize","token_endpoint":"https://github.com/login/oauth/access_token","registration_endpoint":null,"code_challenge_methods_supported":["S256"],"client_id_metadata_document_supported":null,"authorization_response_iss_parameter_supported":true}
+
+=== 2. Live UCP Merchant Discovery (/.well-known/ucp) ===
+ucp_profile_url: https://www.allbirds.com/.well-known/ucp
+{
+  "version": "2026-08-25",
+  "shopping_services": [
+    { "transport": "mcp", "endpoint": "https://weareallbirds.myshopify.com/api/ucp/mcp" },
+    { "transport": "embedded", "endpoint": null }
+  ],
+  "capabilities": [
+    "dev.shopify.catalog", "dev.ucp.common.identity_linking",
+    "dev.ucp.shopping.cart", "dev.ucp.shopping.checkout", "dev.ucp.shopping.order"
+  ],
+  "identity_linking": { "app.shop.accounts": [{ "type": "oauth2", "auth_url": "https://accounts.shop.app" }] },
+  "payment_handlers": ["com.google.pay", "dev.shopify.card", "dev.shopify.shop_pay"]
+}
+
+=== 3. Live UCP-over-MCP Handshake (https://weareallbirds.myshopify.com/api/ucp/mcp) ===
+HTTP/2 200
+x-shopify-ucp-mcp-api-version: 2026-08-25
+link: </.well-known/ucp>; rel="ucp"; version="2026-08-25"
+{"protocolVersion":"2025-03-26","serverInfo":{"name":"universal-commerce","version":"0.1.0"},"capabilities":["logging","prompts","resources","tools"]}
+```
+
+Fíjate en las diferencias reales entre estos servidores en producción:
+
+- Los tres servidores MCP remotos exigen PKCE `S256` (`code_challenge_methods_supported: ["S256"]`), pero gestionan el registro de clientes de forma distinta: Linear ya anuncia soporte activo de CIMD (`client_id_metadata_document_supported: true`) junto a `/register`, Stripe expone registro dinámico (`/mcp/oauth2/register`) y GitHub Copilot omite DCR (`registration_endpoint: null`).
+- Tanto Stripe (`https://access.stripe.com/mcp`) como GitHub (`https://github.com/login/oauth`) usan URLs de emisor con ruta, así que la inserción de la sección 3 de RFC 8414 (`https://<host>/.well-known/oauth-authorization-server/<ruta>`) es obligatoria; añadir `/.well-known/oauth-authorization-server` al final devuelve `404`.
+- El perfil real `/.well-known/ucp` de Allbirds publica UCP `2026-08-25` sobre MCP (`https://weareallbirds.myshopify.com/api/ucp/mcp`), que completa en vivo el saludo JSON-RPC `initialize` devolviendo `link: </.well-known/ucp>; rel="ucp"; version="2026-08-25"`.
+
+Para revisar los puertos locales de tu equipo o inspeccionar un servidor A2A propio en tu clúster (en Etapa 2 si exige autenticación):
+
+```bash
+# 1. Localiza cualquier puerto HTTP, WebSocket o callback OAuth abierto por tu cliente
 ss -tlnp | grep -E 'codex|opencode|claude|gemini|node'
 
-# 2. Inspecciona las herramientas de proveedor enviadas en el Flujo 1 (sobre una captura local)
-jq '.tools[]? | {type, name}' /tmp/mock_request_body.json
-
-# 3. Inspecciona los perfiles de descubrimiento de un servidor MCP, A2A o UCP remoto
-curl -fsS https://mcp.example/.well-known/oauth-protected-resource | jq .
-curl -fsS https://agent.example/.well-known/agent-card.json | jq '{name, url, capabilities, securitySchemes}'
-curl -fsS https://shop.example/.well-known/ucp | jq '{ucp, payment, signing_keys}'
+# 2. Descarga la Agent Card de un servidor A2A interno o de un socio
+curl -fsS https://<tu-host-a2a>/.well-known/agent-card.json | jq '{name, url, supportedInterfaces, capabilities, securitySchemes}'
 ```
 
 Siguiente capítulo: [Autenticación, autorización y fronteras de credenciales](/agents.net/es/stack/identity-and-credentials/).

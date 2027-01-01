@@ -1,74 +1,148 @@
 ---
 title: MaaS Providers, Auth, and Private Connectivity
-description: "How OpenAI, Anthropic, Google Gemini/Vertex AI, AWS Bedrock, and Azure AI Foundry differ on wire framing, authentication, authorization, AWS SigV4 signing, and private VPC egress."
+description: "How OpenAI, Anthropic, Google Gemini and Vertex AI, AWS Bedrock, and Azure AI Foundry differ on wire framing, authentication, authorization, AWS SigV4 signing, and private VPC egress."
 ---
 
 import MaasProvidersDiagram from '../../../components/diagrams/MaasProvidersDiagram.astro';
 
-When teams move from one coding CLI on a laptop to agents running across cloud environments, they run straight into the differences between Model-as-a-Service (MaaS) providers. Two providers can expose the exact same model weights (for example, Claude on Anthropic's direct API versus Claude on AWS Bedrock or Google Vertex AI) while behaving completely differently on the wire.
+When teams move from one coding CLI on a laptop to agents running across cloud environments, they run straight into the differences between Model-as-a-Service (MaaS) providers. Two providers can serve the exact same model weights (for example, Claude on Anthropic's direct API versus Claude on AWS Bedrock or Google Vertex AI) while behaving completely differently on the wire.
 
-Those differences show up in four places: wire framing, authentication, authorization scope, and private network boundaries. Ignoring them breaks proxies, leaks keys across wrong headers, and creates hidden cloud egress paths.
+Those differences show up in four places: wire framing, authentication, authorization scope, and private network boundaries. Ignoring them breaks proxies, leaks keys across unexpected headers, and opens hidden cloud egress paths.
 
 <MaasProvidersDiagram />
 
 ## Authentication vs. authorization across MaaS providers
 
-Most local agent setups collapse authentication and authorization into a single static API key. That key proves who pays the bill, grants broad access across models and endpoints, and works from any IP address on earth if stolen.
+Most local agent setups collapse authentication and authorization into one static API key. That key proves who pays the bill, grants broad access across models and endpoints, and works from any IP address on earth if stolen.
 
-Cloud MaaS platforms split those two questions cleanly:
+Cloud MaaS platforms split those two questions cleanly.
 
-- **Authentication (who is calling):** shifts from static bearer strings (`sk-...`, `AIza...`) to short-lived workload credentials minted by an identity provider or cloud STS, such as GCP Workload Identity Federation (WIF), AWS IAM Roles for Service Accounts (IRSA / EKS Pod Identity), or Azure Managed Identity (Entra ID).
-- **Authorization (what this caller may do):** binds the authenticated identity to a specific project, region, model or inference profile ARN, token quota, guardrail profile, and VPC endpoint policy.
+Authentication answers who is calling. Production deployments replace static strings (`sk-...`, `AIza...`) with short-lived workload credentials minted by an identity provider or cloud STS, such as GCP Workload Identity Federation (WIF), AWS IAM Roles for Service Accounts (IRSA or EKS Pod Identity), or Azure Managed Identity (Entra ID).
 
-| Provider (common endpoints) | Wire framing & transport | Authentication on the wire | Authorization boundary | Private connectivity |
+Authorization answers what this caller may do. Cloud IAM binds the authenticated identity to a specific project, region, model or inference profile ARN, token quota, guardrail profile, and VPC endpoint policy.
+
+| Provider (common endpoints) | Wire framing and transport | Authentication on the wire | Authorization boundary | Private connectivity |
 | --- | --- | --- | --- | --- |
-| OpenAI (`api.openai.com/v1/responses`) | HTTPS + SSE; optional WebSocket Realtime; stateful `previous_response_id` | `Authorization: Bearer <key>` (or OAuth PKCE token on CLI) | Organization and project keys (`OpenAI-Project`), model allowlists, spend budgets | Public HTTPS; Zero Data Retention (ZDR) endpoints by agreement |
-| Anthropic (`api.anthropic.com/v1/messages`) | HTTPS + SSE; beta flags in `anthropic-beta` header | `x-api-key` + `anthropic-version` (not `Authorization: Bearer`) | Workspace-scoped keys, per-workspace rate and spend limits | Public HTTPS / ZDR; private VPC via Bedrock or Vertex AI |
-| Google Gemini API vs. Vertex AI (`generativelanguage.googleapis.com` vs. `*-aiplatform.googleapis.com`) | REST `:streamGenerateContent?alt=sse` or gRPC (Vertex) | Developer API: `x-goog-api-key`; Vertex AI: `Authorization: Bearer <OAuth2/ADC>` | GCP IAM roles (`aiplatform.endpoints.predict`), VPC Service Controls perimeters, regional pinning | Private Service Connect (PSC) and Private Google Access |
-| AWS Bedrock (`bedrock-runtime.<region>.amazonaws.com`) | `ConverseStream` binary `application/vnd.amazon.eventstream` over HTTP/2 or chunked HTTP/1.1 | **AWS SigV4** (`Authorization: AWS4-HMAC-SHA256 ...`, `X-Amz-Date`, `X-Amz-Content-Sha256`) backed by STS/IAM | IAM policies pinned to exact model/inference-profile ARNs, SCPs, VPC Endpoint policies, Bedrock Guardrails | AWS PrivateLink (`com.amazonaws.<region>.bedrock-runtime`) |
-| Azure OpenAI / AI Foundry (`<res>.openai.azure.com/openai/deployments/<id>/...`) | HTTPS + SSE | Entra ID `Authorization: Bearer` (Managed Identity) or `api-key` header | Azure RBAC per resource/deployment; Azure Policy can disable local `api-key` auth completely | Azure Private Link + VNet integration |
+| OpenAI (`api.openai.com/v1/responses`) | HTTP/2 + SSE (`alt-svc: h3` advertised); optional WebSocket Realtime; stateful `previous_response_id` | `Authorization: Bearer <key>` (or OAuth PKCE token on CLI) | Organization and project keys (`OpenAI-Project`), model allowlists, spend budgets | Public HTTPS; Zero Data Retention (ZDR) endpoints by agreement |
+| Anthropic (`api.anthropic.com/v1/messages`) | HTTP/2 + SSE; beta flags in `anthropic-beta` header | `x-api-key` + `anthropic-version` for API keys (or OAuth `Authorization: Bearer` token) | Workspace-scoped keys, per-workspace rate and spend limits | Public HTTPS / ZDR; private VPC via Bedrock or Vertex AI |
+| Google Gemini API vs. Vertex AI (`generativelanguage.googleapis.com` vs. `*-aiplatform.googleapis.com`) | REST `:streamGenerateContent?alt=sse` or gRPC (Vertex) | Developer API uses `x-goog-api-key`; Vertex AI rejects API keys and requires `Authorization: Bearer <OAuth2/ADC>` | GCP IAM roles (`aiplatform.endpoints.predict`), VPC Service Controls perimeters, regional pinning | Private Service Connect (PSC) and Private Google Access |
+| AWS Bedrock (`bedrock-runtime.<region>.amazonaws.com`) | `ConverseStream` binary `application/vnd.amazon.eventstream` over HTTP/2 or chunked HTTP/1.1 | AWS SigV4 (`Authorization: AWS4-HMAC-SHA256 ...`, `X-Amz-Date`, `X-Amz-Content-Sha256`) backed by STS/IAM, or prefixed Bedrock API keys | IAM policies pinned to exact model or inference-profile ARNs, SCPs, VPC Endpoint policies, Bedrock Guardrails | AWS PrivateLink (`com.amazonaws.<region>.bedrock-runtime`) |
+| Azure OpenAI / AI Foundry (`<res>.openai.azure.com/openai/deployments/<id>/...`) | HTTPS + SSE | Entra ID `Authorization: Bearer` (Managed Identity) or `api-key` header | Azure RBAC per resource or deployment; Azure Policy can disable local `api-key` auth completely | Azure Private Link + VNet integration |
 
-Other MaaS providers (such as Fireworks, Together, Groq, DeepSeek, or self-hosted vLLM and SGLang clusters) usually copy OpenAI's `Authorization: Bearer` + SSE shape, while enterprise deployments frequently front them with cloud IAM or mTLS gateways.
+Other MaaS providers in the ecosystem (such as Fireworks, Together, Groq, DeepSeek, or self-hosted vLLM and SGLang clusters) commonly adopt OpenAI's `Authorization: Bearer` and SSE layout, while enterprise platforms often front them with cloud IAM or mTLS gateways.
 
 ## Why header diversity and AWS SigV4 break naive proxies
 
-During our [Gemini CLI audit](/agents.net/audits/gemini-cli/), the live trace showed `Authorization: <missing>` and the real secret riding in `x-goog-api-key`. Anthropic sends keys in `x-api-key`. Azure accepts `api-key`. Any boundary proxy that only scrubs and replaces `Authorization` passes those keys straight out of the sandbox untouched.
+During our [Gemini CLI audit](/agents.net/audits/gemini-cli/), the live trace showed `Authorization: <missing>` while the secret traveled in `x-goog-api-key`. Anthropic sends API keys in `x-api-key`. Azure accepts `api-key`. Any boundary proxy that only scrubs and replaces `Authorization` lets those keys walk straight out of the sandbox.
 
-AWS Bedrock goes one step further with **Signature Version 4 (SigV4)**. Instead of sending a secret token in a header, the client computes an HMAC-SHA256 signature over the HTTP method, path, query string, `Host` header, `X-Amz-Date`, and the SHA-256 hash of the entire request body (`X-Amz-Content-Sha256`).
+AWS Bedrock goes one step further with Signature Version 4 (SigV4). Instead of sending a secret token in a header, the client computes an HMAC-SHA256 signature over the HTTP method, path, query string, `Host` header, `X-Amz-Date`, and the SHA-256 hash of the entire request body (`X-Amz-Content-Sha256`).
 
 That creates two operational traps on the wire:
 
-1. **Any proxy that rewrites `Host`, adds a signed header, or edits the JSON body breaks the request.** Bedrock rejects it immediately with `403 Forbidden (SignatureDoesNotMatch)`. A boundary gateway that inspects prompts or strips tools must terminate client auth, apply its edits, and **re-sign** the outbound request using its own IAM/STS credentials.
-2. **Buffering reverse proxies hang streaming responses.** `ConverseStream` sends incremental binary `vnd.amazon.eventstream` frames (just as OpenAI, Anthropic, and Gemini hold open SSE connections). If an intermediate proxy buffers the full response before flushing to the client, the agent stalls until the stream finishes or times out.
+1. Any proxy that rewrites `Host`, changes a signed header, or edits the JSON body invalidates the signature. Bedrock rejects the request with `HTTP 403` (`InvalidSignatureException`). A boundary gateway that inspects prompts or removes tools must terminate client authentication, apply its edits, and compute a fresh SigV4 signature using its own IAM or STS credentials.
+2. Buffering reverse proxies stall streaming responses. `ConverseStream` emits incremental binary `vnd.amazon.eventstream` frames, just as OpenAI, Anthropic, and Gemini hold open SSE connections. If a proxy buffers the complete response before flushing to the client, the agent hangs until the stream finishes or times out.
 
 ## Private VPC endpoints vs. Flow 3 cloud egress
 
-Regulated teams often place server-side agents inside private subnets with no internet gateway, routing Flow 1 exclusively through AWS PrivateLink, GCP Private Service Connect (PSC), or Azure Private Link.
+Regulated teams often place server-side agents inside private subnets with no internet gateway, routing Flow 1 strictly through AWS PrivateLink, GCP Private Service Connect (PSC), or Azure Private Link.
 
-Private connectivity closes two real risks: prompts never cross the public internet, and IAM/VPC endpoint policies restrict which cloud accounts and projects an agent can call (stopping data exfiltration to an attacker's personal OpenAI or AWS account).
+Private connectivity closes two real risks: prompts never cross the public internet, and IAM or VPC endpoint policies restrict which cloud accounts and projects an agent can reach (stopping data exfiltration to an attacker's personal OpenAI or AWS account).
 
-What private endpoints do **not** fix by themselves is **Flow 3 (provider-side tools)** and **hosted cloud sandboxes**:
+Private endpoints do not fix Flow 3 (provider-side tools) or hosted cloud sandboxes by themselves:
 
-- If a request over a private or ZDR endpoint enables provider-side `web_search`, `web_fetch`, `url_context`, or remote `mcp_servers`, the outbound fetch happens from the vendor's cloud egress pool, outside your VPC firewall. Conversely, those vendor fetchers cannot reach your internal corporate services unless you explicitly wire a reverse connector.
-- Managed cloud execution runtimes (such as OpenAI Responses containers, Anthropic's code execution tool, AWS Bedrock AgentCore, Vertex AI Agent Engine, or external sandboxes like E2B and Modal) move Flow 2 off your workstation into a vendor-managed microVM. Always check whether that hosted sandbox has default public internet access, whether it routes through your VPC, and where credentials live inside it.
+- If a request over a private or ZDR endpoint enables provider-side `web_search`, `web_fetch`, `url_context`, or remote `mcp_servers`, the outbound fetch starts from the vendor's cloud egress pool outside your VPC firewall. Conversely, those vendor fetchers cannot reach internal corporate services unless you explicitly wire a reverse connector.
+- Managed cloud execution runtimes (such as OpenAI Responses containers, Anthropic code execution, AWS Bedrock AgentCore, Vertex AI Agent Engine, or external sandboxes like E2B and Modal) move Flow 2 off your host into a vendor-managed microVM. Always check whether that hosted sandbox has default public internet egress, whether it routes through your VPC, and where credentials live inside it.
 
-## Prove SigV4 failures and header translation yourself
+## Probe real production MaaS endpoints on the wire
 
-We checked in a non-root local harness ([`probes/maas-gateway/verify_maas_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/verify_maas_gateway.sh)) that starts a local SigV4-verifying Bedrock mock, a naive body/host-rewriting proxy, and a gateway that re-signs out of process.
+You do not need mock servers or paid API keys to verify these wire differences yourself. We checked in a zero-credential live probe ([`probes/maas-gateway/probe_real_maas.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_maas.sh)) that runs real `curl` directly against production OpenAI, Anthropic, Google Gemini, Google Vertex AI, and AWS Bedrock endpoints over TLS 1.3 while recording an NSS TLS keylog (`SSLKEYLOGFILE`, falling back to [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/)'s `openssl_keylog_preload.so` if your `curl` build disables native keylogging).
 
-Run it on Linux:
+Run it directly on Linux (or pass a keylog file path to pair with `tcpdump` and decrypt the real HTTP/2 frames in `tshark`):
 
 ```bash
-bash probes/maas-gateway/verify_maas_gateway.sh
+bash probes/maas-gateway/probe_real_maas.sh /tmp/maas.keys
 ```
 
-Observed output from Section 1 (direct SigV4 vs. naive proxy):
+Observed live output (`curl 8.23.0`, `OpenSSL/3.6.5`, `nghttp2/1.70.0`):
 
 ```text
-=== 1. AWS SigV4 direct vs naive modifying proxy ===
-direct_sigv4: HTTP 200: {"path": "/model/anthropic.claude-sonnet-4/converse-stream", "provider": "bedrock-mock", "seen_host": "127.0.0.1:46867", "sigv4_verified": true}
-naive_proxy_sigv4: HTTP 403: {"error": "SignatureDoesNotMatch", "payload_hash_match": false, "seen_host": "127.0.0.1:46867"}
+=== 1. OpenAI Responses API (https://api.openai.com/v1/responses) ===
+HTTP/2 401
+server: cloudflare
+www-authenticate: Bearer realm="OpenAI API"
+openai-version: 2020-10-01
+alt-svc: h3=":443"; ma=86400
+    "message": "Missing bearer or basic authentication in header",
+
+=== 2. Anthropic Messages API (https://api.anthropic.com/v1/messages) ===
+--- 2a. No auth header ---
+HTTP/2 401
+{"type":"error","error":{"type":"authentication_error","message":"x-api-key header is required"},"request_id":"req_011CibaHupgZJG4cXztcig9E"}
+--- 2b. Authorization: Bearer dummy ---
+HTTP/2 401
+{"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"},"request_id":"req_011CibaHvWrwovZTMB5niQ79"}
+--- 2c. x-api-key: dummy (without anthropic-version) ---
+HTTP/2 401
+{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011CibaHwFFdSRdsuwFRazwt"}
+
+=== 3. Google Gemini Developer API vs Google Vertex AI ===
+--- 3b. Gemini Developer API (x-goog-api-key: dummy) ---
+HTTP/2 400
+content-type: text/event-stream
+    "status": "INVALID_ARGUMENT",
+        "reason": "API_KEY_INVALID",
+        "detail": "Invalid API key: dummy"
+--- 3d. Google Vertex AI (x-goog-api-key: dummy -> explicitly rejected) ---
+HTTP/2 401
+www-authenticate: Bearer realm="https://accounts.google.com/"
+    "message": "API keys are not supported by this API. Expected OAuth2 access token or other authentication credentials that assert a principal. See https://cloud.google.com/docs/authentication",
+
+=== 4. AWS Bedrock Runtime (bedrock-runtime.us-east-1.amazonaws.com) ===
+--- 4a. No auth header ---
+HTTP/2 403
+x-amzn-errortype: AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/
+{"Message":"Authorization header is missing"}
+--- 4b. Authorization: Bearer dummy ---
+HTTP/2 403
+x-amzn-errortype: AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/
+{"Message":"Invalid API Key format: Must start with pre-defined prefix"}
+--- 4c. Real curl --aws-sigv4 (service=bedrock, AWS doc example key) ---
+> POST /model/anthropic.claude-sonnet-4/converse-stream HTTP/2
+> Host: bedrock-runtime.us-east-1.amazonaws.com
+> Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20270101/us-east-1/bedrock/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature=f2f34c1f...
+> X-Amz-Date: 20270101T105537Z
+> X-Amz-Content-Sha256: c3335e07d6e89650bf94cb98664be69f8774dbc3198df221f113db0a59ea14f0
+< HTTP/2 403
+< x-amzn-errortype: UnrecognizedClientException:http://internal.amazon.com/coral/com.amazon.coral.service/
+{"message":"The security token included in the request is invalid."}
+--- 4d. Real curl --aws-sigv4 signed for wrong service (service=s3) ---
+HTTP/2 403
+x-amzn-errortype: InvalidSignatureException:http://internal.amazon.com/coral/com.amazon.coral.service/
+{"message":"Credential should be scoped to correct service: 'bedrock'. "}
+
+=== 5. Captured TLS 1.3 NSS Key Log summary ===
+keylog_lines=65
+  CLIENT_HANDSHAKE_TRAFFIC_SECRET: 13
+  CLIENT_TRAFFIC_SECRET_0: 13
+  EXPORTER_SECRET: 13
+  SERVER_HANDSHAKE_TRAFFIC_SECRET: 13
+  SERVER_TRAFFIC_SECRET_0: 13
 ```
+
+Notice four concrete wire facts that only real production probing reveals:
+
+1. Google's two Gemini endpoints treat `x-goog-api-key` in opposite ways. `generativelanguage.googleapis.com` parses `x-goog-api-key: dummy` and returns `HTTP/2 400 API_KEY_INVALID`, while `us-central1-aiplatform.googleapis.com` answers `HTTP/2 401` with `www-authenticate: Bearer realm="https://accounts.google.com/"` and explicitly states `"API keys are not supported by this API"`.
+2. Anthropic distinguishes missing credentials (`"x-api-key header is required"`), OAuth bearer headers (`"Invalid bearer token"`), and API keys (`"invalid x-api-key"`). It also validates `x-api-key` before checking `anthropic-version`.
+3. AWS Bedrock parses `Authorization: AWS4-HMAC-SHA256` and enforces credential scope (`InvalidSignatureException: Credential should be scoped to correct service: 'bedrock'`) before looking up the IAM key (`UnrecognizedClientException`).
+4. Every request ran over TLS 1.3 + HTTP/2 (with OpenAI also advertising HTTP/3 via `alt-svc: h3=":443"`), and `SSLKEYLOGFILE` captured all five TLS 1.3 secrets for every handshake with zero MITM CA.
+
+## Where Stage 1 stops and Stage 2 begins
+
+Stage 1 zero-credential probes prove live wire transport, auth header routing, SigV4 header framing, and credential-scope checks without spending a cent. Stage 1 stops before post-authentication server behavior:
+
+- Verifying Anthropic's `anthropic-version` check, `200 OK` SSE streaming, or Bedrock `vnd.amazon.eventstream` binary framing requires a disposable Stage 2 credential.
+- Triggering AWS Bedrock's body-mutation `InvalidSignatureException` (`The request signature we calculated does not match the signature you provided`) requires a real zero-permission IAM key so AWS advances past `UnrecognizedClientException` and verifies the HMAC-SHA256 digest over the modified body.
+- Capturing live Stage 2 frames without installing a MITM CA uses the same [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) workflow: pair `tcpdump -w /tmp/maas.pcap 'tcp port 443'` with `SSLKEYLOGFILE=/tmp/maas.keys` (or `LD_PRELOAD=openssl_keylog_preload.so` / eBPF keylog) and inspect decrypted HTTP/2 streams in `tshark -r /tmp/maas.pcap -o tls.keylog_file:/tmp/maas.keys -Y http2`.
 
 To place one consistent authentication, authorization, and Flow 3 control point in front of every MaaS provider without installing a MITM CA inside every agent, put a dedicated LLM and agent gateway at the boundary.
 

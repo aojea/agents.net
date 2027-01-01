@@ -1,38 +1,40 @@
 ---
 title: Pasarelas LLM y de agentes
-description: "Cómo centralizan autenticación, autorización, re-firma AWS SigV4, filtrado del Flujo 3 y enrutado por KV-cache las pasarelas dedicadas de LLM y agentes sin TLS MITM."
+description: "Cómo centralizan autenticación, autorización, firma AWS SigV4, bloqueo del Flujo 3 y enrutado por KV-cache las pasarelas dedicadas de LLM y agentes sin TLS MITM."
 ---
 
 import LlmGatewayDiagram from '../../../../components/diagrams/LlmGatewayDiagram.astro';
 
 En el [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) vimos por qué interceptar HTTPS con un proxy MITM de CA privada cuesta caro: cada lenguaje mantiene su propio almacén de certificados, los binarios estáticos de Rust con `webpki-roots` rechazan CAs privadas y cualquier cliente con fijado de certificados corta la conexión.
 
-Sin embargo, para el Flujo 1 (APIs de modelos) y el Flujo 4 (MCP, A2A y UCP remotos), casi nunca hace falta TLS MITM. Como los clientes ya permiten configurar `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` o URLs de servidores MCP, puedes colocar una **pasarela dedicada de LLM y agentes** como origen L7 explícito.
+Sin embargo, para el Flujo 1 (APIs de modelos) y el Flujo 4 (MCP, A2A y UCP remotos), casi nunca hace falta TLS MITM. Como los clientes ya permiten configurar `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` o URLs de servidores MCP, puedes colocar una pasarela dedicada de LLM y agentes como origen L7 explícito.
 
 <LlmGatewayDiagram lang="es" />
 
-## Orígenes virtuales y sockets de capacidad (control L7 sin MITM)
+## Orígenes virtuales y sockets de capacidad sin MITM
 
 En lugar de suplantar `api.openai.com` con un certificado emitido por una CA privada, la pasarela expone su propia dirección interna (por ejemplo, `https://llm-gateway.internal/anthropic/v1/messages` o un socket local `AF_UNIX`/`AF_VSOCK` montado dentro del sandbox).
 
 Ese cambio de diseño resuelve cuatro problemas duros de red a la vez:
 
-1. **Sin CA privada dentro del agente.** El sandbox se conecta por `AF_UNIX` local o TLS interno estándar contra la pasarela, y esta abre conexiones HTTPS reales verificadas (o por PrivateLink / PSC) hacia OpenAI, Anthropic, Vertex AI, Bedrock o Azure.
-2. **Las credenciales reales nunca entran en el sandbox.** El agente se autentica ante la pasarela con una identidad de carga efímera (SVID SPIFFE por mTLS, JWT de ServiceAccount en Kubernetes, token OIDC o un Biscuit atenuado) o un token ficticio de sesión. La pasarela inyecta `x-api-key`, `x-goog-api-key`, ADC de GCP, Entra ID o firmas **AWS SigV4** recién calculadas en el tramo saliente.
-3. **Autorización L7 completa antes de que salga un byte hacia el proveedor.** La pasarela decide qué equipos o cargas pueden llamar a cada modelo, fija cuotas de tokens por minuto (TPM) y gasto, aplica DLP sobre prompts y respuestas, y elimina herramientas no aprobadas del **Flujo 3** (`web_search`, `web_fetch`, `url_context`, `mcp` remoto, `code_interpreter`) antes de reenviar.
-4. **Streaming sin búfer y auditoría unificada.** Cada prompt, modelo, conteo de tokens, herramienta eliminada e identidad del llamante queda en un único registro estructurado, manteniendo paso directo para SSE y `vnd.amazon.eventstream` de Bedrock sin bloquear los flujos.
+1. Sin CA privada dentro del agente. El sandbox se conecta por `AF_UNIX` local o TLS interno estándar contra la pasarela, y esta abre conexiones HTTPS reales verificadas (o por PrivateLink / PSC) hacia OpenAI, Anthropic, Vertex AI, Bedrock o Azure.
+2. Las credenciales reales nunca entran en el sandbox. El agente se autentica ante la pasarela con una identidad de carga efímera (SVID SPIFFE por mTLS, JWT de ServiceAccount en Kubernetes, token OIDC o un Biscuit atenuado) o un token de sesión acotado al sandbox. La pasarela inyecta `x-api-key`, `x-goog-api-key`, ADC de GCP, Entra ID o firmas AWS SigV4 recién calculadas en el tramo saliente.
+3. Autorización L7 completa antes de que salga un byte hacia el proveedor. La pasarela decide qué equipos o cargas pueden llamar a cada modelo, fija cuotas de tokens por minuto (TPM) y gasto, aplica DLP sobre prompts y respuestas, y bloquea o elimina herramientas no aprobadas del Flujo 3 (`web_search`, `web_fetch`, `url_context`, `mcp` remoto, `code_interpreter`) antes de conectar con el destino.
+4. Streaming sin búfer y auditoría unificada. Cada prompt, modelo, conteo de tokens, decisión de política e identidad del llamante queda en un único registro estructurado, manteniendo paso directo para SSE y `vnd.amazon.eventstream` de Bedrock sin bloquear los flujos.
 
 ## Qué diferencia a una pasarela de IA de un API gateway tradicional
 
-Un proxy inverso clásico reparte peticiones HTTP sin estado en round-robin por ruta y limita peticiones por segundo (RPS). El tráfico de agentes rompe ambas suposiciones:
+Un proxy inverso clásico reparte peticiones HTTP sin estado en round-robin por ruta y limita peticiones por segundo (RPS). El tráfico de agentes rompe ambas suposiciones.
 
-- **Tokens y latencia, no solo RPS:** un único `POST /v1/responses` puede llevar `50 KB` de contexto (como medimos en Codex CLI) y permanecer abierto 90 segundos en streaming. Los límites tienen que contar tokens de entrada/salida y flujos simultáneos, no solo peticiones.
-- **Enrutado con estado hacia GPUs (`InferencePool` y GAIA):** cuando sirves modelos propios (vLLM, SGLang, TensorRT-LLM), el reparto round-robin arruina la reutilización de prefijos en la caché KV y acumula peticiones en réplicas saturadas. En Kubernetes, **Gateway API Inference Extension (GAIE)** y **GAIA** (*Gateway for AI and Agents*) incorporan `InferencePool` y un selector de endpoints (`EPP` sobre `ext_proc` de Envoy) que enruta hacia la réplica con el prefijo KV-cache cargado, el adaptador LoRA adecuado y menor cola, junto a políticas de autorización como `XAccessPolicy`.
-- **Gobierno de protocolos de herramientas:** las pasarelas modernas de agentes median también el Flujo 4, analizando llamadas JSON-RPC `tools/call` en servidores MCP, aplicando listas blancas por herramienta, validando la audiencia OAuth (`aud`) y controlando llamadas A2A o UCP junto al Flujo 1.
+Primero, los límites deben medir tokens y concurrencia, no solo RPS. Un único `POST /v1/responses` puede llevar `50 KB` de contexto (como medimos en Codex CLI) y permanecer abierto 90 segundos en streaming, por lo que un contador de RPS no refleja ni el coste ni la presión de conexiones activas.
+
+Segundo, los servidores de inferencia propios (vLLM, SGLang, TensorRT-LLM) necesitan enrutado con estado hacia GPUs. El reparto round-robin arruina la reutilización de prefijos en la caché KV y acumula peticiones en réplicas saturadas. En Kubernetes, Gateway API Inference Extension (GAIE) y GAIA (*Gateway for AI and Agents*) incorporan `InferencePool` y un selector de endpoints (`EPP` sobre `ext_proc` de Envoy) que dirige cada petición a la réplica con el prefijo KV-cache cargado, el adaptador LoRA adecuado y menor cola, junto a políticas de autorización como `XAccessPolicy`.
+
+Tercero, las pasarelas modernas de agentes median también el Flujo 4: analizan llamadas JSON-RPC `tools/call` en servidores MCP, aplican listas blancas por herramienta, validan la audiencia OAuth (`aud`) y controlan llamadas A2A o UCP junto al Flujo 1.
 
 ## Planos de datos autoalojados frente a pasarelas SaaS gestionadas
 
-Existen muchas pasarelas en el ecosistema y se agrupan en dos fronteras de despliegue con modelos de confianza muy distintos:
+Existen muchas pasarelas en el ecosistema y suelen encuadrarse en dos fronteras de despliegue con modelos de confianza muy distintos:
 
 | Modelo de despliegue | Ejemplos habituales | Frontera de confianza y residencia de datos | Dónde encaja mejor |
 | --- | --- | --- | --- |
@@ -41,34 +43,81 @@ Existen muchas pasarelas en el ecosistema y se agrupan en dos fronteras de despl
 
 ## Qué no resuelve una pasarela LLM por sí sola
 
-Recuerda el [caso de estudio de la DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/). Poner una pasarela LLM delante del Flujo 1 gobierna las llamadas al modelo, pero **no impide** que un subproceso de shell (`Flujo 2`), un servidor MCP local por `stdio` (`Flujo 4`) o la telemetría en segundo plano (`Flujo 6`) salgan directamente a internet.
+Recuerda el [caso de estudio de la DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/). Poner una pasarela LLM delante del Flujo 1 gobierna las llamadas al modelo, pero no impide que un subproceso de shell (Flujo 2), un servidor MCP local por `stdio` (Flujo 4) o la telemetría en segundo plano (Flujo 6) salgan directamente a internet.
 
 Una arquitectura completa en servidores combina ambas capas: una pasarela LLM y de agentes para autenticación L7, autorización, filtrado del Flujo 3 e inyección de credenciales, respaldada por un `netns` vacío y un PEP de salida (como `aojea/agents.net` u OpenShell) para que ningún proceso pueda rodear la pasarela.
 
-## Prueba una pasarela de origen virtual en local
+## Ejecuta una pasarela real delante de endpoints MaaS reales
 
-Ejecuta [`probes/maas-gateway/verify_maas_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/verify_maas_gateway.sh) para probar una pasarela local de origen virtual (`gateway_demo.py`) sin privilegios de administrador:
+En vez de probar un script simulado, ejecuta un binario de pasarela real en local frente a producción de Anthropic, Google Gemini y AWS Bedrock sin `root` y sin instalar ninguna CA MITM.
+
+Hemos dejado listos [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) y [`probes/maas-gateway/probe_real_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_gateway.sh). El script descarga en `/tmp` la versión fijada de la pasarela abierta en Rust [`agentgateway`](https://github.com/agentgateway/agentgateway), comprueba su SHA-256 antes de arrancarla, valida el YAML y reenvía rutas locales de origen virtual sobre TLS 1.3 real hacia los servidores de producción:
+
+- Binario fijado: `agentgateway` `v1.9.0` (commit `c6589dd8a15c54e02eef3aed251ecf4656218124`, Rust `1.101.0`, `x86_64-unknown-linux-musl`, `aws-lc-rs`)
+- SHA-256 de `agentgateway-linux-amd64`: `7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c`
+- SHA-256 de `agentgateway-linux-arm64`: `7eeb2ae5cd373e01a01decff8372191011cecbde9134b63325a43246b6a42a8a`
+
+Ejecútalo en Linux:
 
 ```bash
-bash probes/maas-gateway/verify_maas_gateway.sh
+bash probes/maas-gateway/probe_real_gateway.sh
 ```
 
-Salida observada en las Secciones 2 y 3 (autorización de modelo, eliminación de herramientas del Flujo 3, traducción de cabeceras por proveedor y re-firma SigV4 para Bedrock):
+Salida real observada con `agentgateway v1.9.0` hablando directamente contra `api.anthropic.com:443`, `generativelanguage.googleapis.com:443` y `bedrock-runtime.us-east-1.amazonaws.com:443`:
 
 ```text
-=== 2. Virtual-origin LLM gateway: AuthZ + Flow 3 strip + provider-native auth ===
-unauthorized_model: {"error": "model_forbidden", "model": "gpt-5-pro"}
-anthropic_virtual_origin: {"anthropic_version": "2023-06-01", "authorization": "<absent>", "model": "claude-sonnet-4", "path": "/v1/messages", "tools": [{"name": "git_diff", "type": "function"}], "x_api_key": "sk-ant-real-gateway-key", "x_goog_api_key": "<absent>"}
-gemini_virtual_origin: {"anthropic_version": "<absent>", "authorization": "<absent>", "model": "gemini-2.5-flash", "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent", "tools": [{"function_declarations": [{"name": "read_file"}]}], "x_api_key": "<absent>", "x_goog_api_key": "AIza-real-gateway-key"}
-bedrock_gateway_resigned: {"path": "/model/anthropic.claude-sonnet-4/converse-stream", "provider": "bedrock-mock", "seen_host": "127.0.0.1:46867", "sigv4_verified": true}
+=== 1. Unauthenticated caller (no Bearer token) -> gateway rejects locally ===
+HTTP/1.1 401 Unauthorized
+authentication failed
 
-=== 3. Gateway audit log ===
-{"action": "DENY", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "gpt-5-pro", "reason": "model_not_allowed"}
-{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "claude-sonnet-4", "route": "/anthropic/v1/messages", "stripped_flow3_tools": ["web_fetch"]}
-{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "gemini-2.5-flash", "route": "/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent", "stripped_flow3_tools": ["google_search", "url_context"]}
-{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "anthropic.claude-sonnet-4", "route": "/bedrock/model/anthropic.claude-sonnet-4/converse-stream", "stripped_flow3_tools": []}
+=== 2. Forbidden model (gpt-5-pro) -> gateway CEL rule rejects locally ===
+HTTP/1.1 403 Forbidden
+authorization failed
+
+=== 3. Flow 3 tool (web_fetch) -> gateway CEL rule blocks locally ===
+HTTP/1.1 403 Forbidden
+authorization failed
+
+=== 4. Anthropic virtual origin -> real api.anthropic.com:443 sees injected x-api-key ===
+HTTP/1.1 401 Unauthorized
+request-id: req_011CibaGknvrYXjW5Wcdh9U9
+server: cloudflare
+{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011CibaGknvrYXjW5Wcdh9U9"}
+
+=== 5a. Gemini Flow 3 (google_search) -> gateway CEL rule blocks locally ===
+HTTP/1.1 403 Forbidden
+authorization failed
+
+=== 5b. Gemini virtual origin -> real generativelanguage.googleapis.com:443 echoes injected x-goog-api-key ===
+HTTP/1.1 400 Bad Request
+server: scaffolding on HTTPServer2
+        "reason": "API_KEY_INVALID",
+        "detail": "Invalid API key: AIza-gateway-injected-demo"
+
+=== 6. Bedrock virtual origin -> real bedrock-runtime.us-east-1.amazonaws.com:443 receives gateway SigV4 ===
+HTTP/1.1 403 Forbidden
+x-amzn-errortype: UnrecognizedClientException:http://internal.amazon.com/coral/com.amazon.coral.service/
+{"message":"The security token included in the request is invalid."}
+
+=== 7. Real agentgateway access log (local 0ms denials vs real TLS upstreams) ===
+request ... route=default/anthropic-virtual-origin ... http.status=401 ... error="api key authentication failure: no API Key found" reason=APIKeyAuth duration=0ms
+request ... route=default/anthropic-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
+request ... route=default/anthropic-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
+request ... route=default/anthropic-virtual-origin endpoint=api.anthropic.com:443 ... http.status=401 ... duration=155ms
+request ... route=default/gemini-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
+request ... route=default/gemini-virtual-origin endpoint=generativelanguage.googleapis.com:443 ... http.status=400 ... duration=77ms
+request ... route=default/bedrock-virtual-origin endpoint=bedrock-runtime.us-east-1.amazonaws.com:443 ... http.status=403 ... duration=290ms
 ```
 
-Fíjate en lo ocurrido en red: el cliente solo tenía `dummy-sandbox-token` y no confiaba en ninguna CA MITM, pero la pasarela denegó `gpt-5-pro`, eliminó `web_fetch`, `google_search` y `url_context` conservando las funciones locales (`git_diff`, `read_file`), inyectó `x-api-key` y `x-goog-api-key`, y firmó al vuelo la llamada a Bedrock con AWS SigV4.
+Lee la prueba directamente en las respuestas de los servidores reales y en el registro de acceso de `agentgateway`:
+
+1. Las peticiones sin token, los modelos prohibidos (`gpt-5-pro`) y las herramientas del Flujo 3 (`web_fetch`, `google_search`) se rechazan dentro de `agentgateway` en `0ms` sin campo `endpoint=`, demostrando que la pasarela ni siquiera abrió conexión saliente.
+2. En `/anthropic/v1/messages`, el cliente envió solo `Authorization: Bearer sandbox-demo-token` por HTTP en `loopback`. `agentgateway` eliminó `Authorization`, inyectó `x-api-key` y `anthropic-version: 2023-06-01`, y abrió TLS 1.3 verificado hacia `api.anthropic.com:443`. El servidor real de Anthropic devolvió `"invalid x-api-key"` en lugar de `"Invalid bearer token"` o `"x-api-key header is required"`.
+3. En `/gemini/v1beta/...`, el servidor real de Google devolvió `"Invalid API key: AIza-gateway-injected-demo"`, confirmando que la cabecera `x-goog-api-key` inyectada por la pasarela llegó sobre TLS real sin haber entrado nunca en el cliente.
+4. En `/bedrock/...`, el módulo nativo `backendAuth.aws` de `agentgateway` firmó la petición fuera del cliente con AWS SigV4 (`serviceName: bedrock`), de modo que AWS respondió `UnrecognizedClientException` en vez de `AccessDeniedException: Invalid API Key format`.
+
+## Pasar a streaming real en Etapa 2
+
+Para probar respuestas reales `200 OK` en SSE o `ConverseStream` de Bedrock sobre el mismo `agentgateway.yaml`, copia el fichero fuera del repositorio, sustituye los tres valores de prueba por claves desechables o rutas de ficheros de secretos (`backendAuth.key.value.file` o credenciales STS de AWS en entorno) y apunta `ANTHROPIC_BASE_URL` o `GOOGLE_GEMINI_BASE_URL` de tu agente a `http://127.0.0.1:<puerto>/anthropic` o `/gemini`. Acompaña la prueba con `tcpdump` en la interfaz de salida del host para comprobar que solo `agentgateway` abre conexiones al puerto 443 mientras el sandbox permanece en un `netns` vacío.
 
 Siguiente capítulo: [ACP, MCP, A2A, UCP y tráfico en la nube](/agents.net/es/stack/agent-protocols/).

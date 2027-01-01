@@ -1,0 +1,122 @@
+# Real agentgateway v1.9.0 virtual-origin configuration for live MaaS endpoints.
+# No mock upstreams: forwards over verified TLS 1.3 to real api.anthropic.com,
+# generativelanguage.googleapis.com, and bedrock-runtime.us-east-1.amazonaws.com.
+#
+# Caller authenticates to the local gateway with `Authorization: Bearer sandbox-demo-token`.
+# The gateway enforces CEL model + Flow 3 tool authorization locally, strips the caller's
+# Bearer header, injects provider-native credentials or signs AWS SigV4 out of process,
+# and opens real HTTPS connections upstream with zero MITM CA inside the client.
+config:
+  adminAddr: 127.0.0.1:0
+  readinessAddr: 127.0.0.1:0
+  statsAddr: 127.0.0.1:0
+
+binds:
+- port: 18080
+  listeners:
+  - protocol: HTTP
+    routes:
+    - name: anthropic-virtual-origin
+      matches:
+      - path:
+          pathPrefix: /anthropic/
+        method: POST
+      policies:
+        apiKey:
+          mode: strict
+          keys:
+          - key: sandbox-demo-token
+            metadata:
+              workload: spiffe://corp/ns/ci/sa/review-bot
+        authorization:
+          rules:
+          - |
+            apiKey.workload == "spiffe://corp/ns/ci/sa/review-bot" &&
+            json(request.body).model == "claude-sonnet-4-5" &&
+            (!has(json(request.body).tools) ||
+             json(request.body).tools.all(t, !(t.type in ["web_search", "web_fetch", "mcp", "code_interpreter"])))
+        urlRewrite:
+          authority:
+            full: api.anthropic.com
+          path:
+            prefix: /
+        requestHeaderModifier:
+          remove:
+          - authorization
+          set:
+            # Replace with a real key (or secret file via backendAuth) for Stage 2 200 OK calls.
+            x-api-key: sk-ant-gateway-injected-demo
+            anthropic-version: "2023-06-01"
+      backends:
+      - host: api.anthropic.com:443
+        policies:
+          backendTLS:
+            hostname: api.anthropic.com
+
+    - name: gemini-virtual-origin
+      matches:
+      - path:
+          pathPrefix: /gemini/
+        method: POST
+      policies:
+        apiKey:
+          mode: strict
+          keys:
+          - key: sandbox-demo-token
+            metadata:
+              workload: spiffe://corp/ns/ci/sa/review-bot
+        authorization:
+          rules:
+          - |
+            apiKey.workload == "spiffe://corp/ns/ci/sa/review-bot" &&
+            (!has(json(request.body).tools) ||
+             json(request.body).tools.all(t, !has(t.google_search) && !has(t.url_context)))
+        urlRewrite:
+          authority:
+            full: generativelanguage.googleapis.com
+          path:
+            prefix: /
+        requestHeaderModifier:
+          remove:
+          - authorization
+          set:
+            x-goog-api-key: AIza-gateway-injected-demo
+      backends:
+      - host: generativelanguage.googleapis.com:443
+        policies:
+          backendTLS:
+            hostname: generativelanguage.googleapis.com
+
+    - name: bedrock-virtual-origin
+      matches:
+      - path:
+          pathPrefix: /bedrock/
+        method: POST
+      policies:
+        apiKey:
+          mode: strict
+          keys:
+          - key: sandbox-demo-token
+            metadata:
+              workload: spiffe://corp/ns/ci/sa/review-bot
+        urlRewrite:
+          authority:
+            full: bedrock-runtime.us-east-1.amazonaws.com
+          path:
+            prefix: /
+        requestHeaderModifier:
+          remove:
+          - authorization
+      backends:
+      - host: bedrock-runtime.us-east-1.amazonaws.com:443
+        policies:
+          backendTLS:
+            hostname: bedrock-runtime.us-east-1.amazonaws.com
+          backendAuth:
+            aws:
+              # Official AWS documentation example dummy credentials (never valid in IAM).
+              # Proves agentgateway computes real AWS SigV4 out of process on the wire.
+              accessKeyId: AKIAIOSFODNN7EXAMPLE
+              secretAccessKey: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+              region: us-east-1
+              serviceName: bedrock
