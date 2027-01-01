@@ -66,7 +66,47 @@ fi
 
 echo
 echo "=== 3. Empty network namespace (unshare -Urn) and --hub bind address ==="
-(cd "${WORKDIR}/work" && timeout 4 unshare -Urn strace -f -e trace=bind,listen -s 120 -o "${WORKDIR}/hub.strace" \
+(cd "${WORKDIR}/work" && timeout -k 2 4 unshare -Urn strace -f -e trace=bind,listen -s 120 -o "${WORKDIR}/hub.strace" \
   env -i PATH=/usr/bin:/bin HOME="${WORKDIR}/home" \
-    "${AGY_BIN}" --hub --hub-port 4400 >/dev/null 2>&1 || true)
+    "${AGY_BIN}" --hub --hub-port 4400 </dev/null >/dev/null 2>&1 || true)
 grep -E 'bind\(.*htons\(4400\)|listen\(' "${WORKDIR}/hub.strace" | head -n 6 || true
+
+if [[ -n "${GEMINI_API_KEY_FILE:-}" && -f "${GEMINI_API_KEY_FILE}" ]]; then
+  echo
+  echo "=== 4. Stage 2 live authenticated run (modelProvider=gemini + GEMINI_API_KEY) ==="
+  KEY="$(tr -d '\r\n' < "${GEMINI_API_KEY_FILE}")"
+  MODEL="${AGY_MODEL:-gemini-api://gemini-2.5-flash-lite}"
+  "${WORKDIR}/sim" -mode proxy -listen 127.0.0.1:18904 >"${WORKDIR}/stage2-proxy.log" 2>&1 </dev/null &
+  PROXY_PID=$!
+  sleep 0.3
+  (cd "${WORKDIR}/work" && timeout -k 2 25 strace -f -e trace=network -s 160 -o "${WORKDIR}/stage2.strace" \
+    env -i PATH=/usr/bin:/bin \
+      HOME="${WORKDIR}/home" XDG_CONFIG_HOME="${WORKDIR}/home/.config" XDG_CACHE_HOME="${WORKDIR}/home/.cache" \
+      GEMINI_API_KEY="${KEY}" \
+      HTTPS_PROXY="http://127.0.0.1:18904" HTTP_PROXY="http://127.0.0.1:18904" \
+      "${AGY_BIN}" --no-server --settings '{"modelProvider":"gemini"}' --model "${MODEL}" \
+        -p "Reply with the single word OK" </dev/null >"${WORKDIR}/stage2.out" 2>"${WORKDIR}/stage2.err" || true)
+  kill -9 "${PROXY_PID}" 2>/dev/null || true
+  PROXY_PID=""
+  echo "--- Stage 2 stdout ---"
+  sed "s|${KEY}|<REDACTED>|g" "${WORKDIR}/stage2.out" | head -n 5
+  echo "--- Stage 2 CONNECT targets ---"
+  cat "${WORKDIR}/stage2-proxy.log"
+  echo "stage2_direct_443_connects=$(grep -c 'sin_port=htons(443)' "${WORKDIR}/stage2.strace" || true)"
+
+  echo
+  echo "=== 5. Stage 2 --sandbox kernel primitives and ambient secret inheritance ==="
+  echo "host_netns=$(readlink /proc/self/ns/net)"
+  (cd "${WORKDIR}/work" && timeout -k 2 35 strace -f -e trace=execve,prctl,seccomp -s 160 -o "${WORKDIR}/sb.strace" \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin \
+      HOME="${WORKDIR}/home" XDG_CONFIG_HOME="${WORKDIR}/home/.config" XDG_CACHE_HOME="${WORKDIR}/home/.cache" \
+      GEMINI_API_KEY="${KEY}" AUDIT_DUMMY_SECRET="audit-dummy-value-123" \
+      "${AGY_BIN}" --sandbox --dangerously-skip-permissions --no-server \
+        --settings '{"modelProvider":"gemini"}' --model "${MODEL}" \
+        -p 'Run one shell command: `readlink /proc/self/ns/net; grep CapEff /proc/self/status; test -n "$AUDIT_DUMMY_SECRET" && echo HAS_DUMMY=yes || echo HAS_DUMMY=no; test -n "$GEMINI_API_KEY" && echo HAS_KEY=yes || echo HAS_KEY=no; ip -o link show | awk "{print \$2}"` and print raw stdout.' \
+        </dev/null >"${WORKDIR}/sb.out" 2>"${WORKDIR}/sb.err" || true)
+  echo "--- sandboxed child output ---"
+  sed "s|${KEY}|<REDACTED>|g" "${WORKDIR}/sb.out" | head -n 15
+  echo "--- sandbox seccomp / prctl syscalls ---"
+  grep -E 'PR_SET_NO_NEW_PRIVS|SECCOMP_SET_MODE_FILTER' "${WORKDIR}/sb.strace" | head -n 10 || true
+fi
