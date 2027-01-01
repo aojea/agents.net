@@ -42,6 +42,8 @@ jobs:
         env:
           ASTRO_TELEMETRY_DISABLED: "1"
         run: npm run build
+      - name: Verify built site (parity, links, SVGs, TerminalCast SSR, hygiene)
+        run: python3 site/scripts/verify_site.py
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3

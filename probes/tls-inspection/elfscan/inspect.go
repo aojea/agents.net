@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	goWriteKeyLogSymbol   = "crypto/tls.(*Config).writeKeyLog"
-	labelClientTraffic0   = "CLIENT_TRAFFIC_SECRET_0"
-	labelClientHandshake  = "CLIENT_HANDSHAKE_TRAFFIC_SECRET"
+	goWriteKeyLogSymbol  = "crypto/tls.(*Config).writeKeyLog"
+	labelClientTraffic0  = "CLIENT_TRAFFIC_SECRET_0"
+	labelClientHandshake = "CLIENT_HANDSHAKE_TRAFFIC_SECRET"
 )
 
 // StringHit records a keylog label found in a read-only ELF section.

@@ -1,0 +1,83 @@
+name: Site and Probes CI
+
+on:
+  push:
+    branches: ["site", "main"]
+    paths:
+      - "site/**"
+      - "probes/**"
+      - ".github/workflows/site-probes.yml"
+  pull_request:
+    branches: ["site", "main"]
+    paths:
+      - "site/**"
+      - "probes/**"
+      - ".github/workflows/site-probes.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "site-probes-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  site-verify:
+    name: Build site and verify SVGs, links, casts, and EN/ES parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "site/package-lock.json"
+      - name: Install dependencies
+        working-directory: site
+        run: npm ci
+      - name: Build Starlight site
+        working-directory: site
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: npm run build
+      - name: Verify parity, links, SVGs, casts, style, and hygiene
+        run: python3 site/scripts/verify_site.py
+
+  probes-test:
+    name: Shell syntax, gofmt, go vet, and race tests for probes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check bash syntax across probe scripts
+        run: |
+          shopt -s nullglob
+          count=0
+          for script in probes/*.sh probes/*/*.sh probes/*/*/*.sh; do
+            bash -n "$script"
+            count=$((count + 1))
+          done
+          echo "Validated $count probe shell scripts"
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: probes/a2a-biscuit/go.mod
+      - name: Format, vet, and test probe Go modules
+        run: |
+          for mod in probes/tls-inspection/elfscan probes/case-studies/artex-lab probes/a2a-biscuit; do
+            echo "=== Checking $mod ==="
+            (
+              cd "$mod"
+              unformatted=$(gofmt -l .)
+              if [ -n "$unformatted" ]; then
+                echo "gofmt needed in $mod:"
+                echo "$unformatted"
+                exit 1
+              fi
+              go vet ./...
+              go test -race -count=1 ./...
+            )
+          done
