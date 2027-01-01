@@ -25,9 +25,9 @@ hero:
 
 import { Aside, Badge, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-Apunta un agente de programación a un servidor de pruebas en `127.0.0.1` (o arráncalo en frío con un `HOME` vacío sin iniciar sesión), desactiva el guardado de sesiones y envía dos palabras: `"say ok"`.
+Apunta un agente de programación a un servidor de pruebas en `127.0.0.1`, desactiva el guardado de sesiones y envía dos palabras: `"say ok"`.
 
-Observa el árbol de procesos con `strace -f -e trace=network,execve`. En tres CLIs muy extendidos que probamos en Linux en diciembre de 2026, esto salió del equipo antes de que el modelo ejecutara un solo comando de shell:
+Observa el árbol de procesos con `strace -f -e trace=network,execve`. En tres CLIs de código abierto probados en vivo en Linux en diciembre de 2026, esto salió del equipo antes de que el modelo ejecutara un solo comando de shell:
 
 ```text
 codex exec --ephemeral (v0.180.0)
@@ -40,11 +40,12 @@ opencode run --standalone (v2.7.0, autoupdate: false)
   -> TLS  104.18.10.66:443              (models.opencode.ai)
   -> TCP  127.0.0.1:11434, :1234, :8000 (sondeo local de Ollama, LM Studio y vLLM)
 
-agy --no-server -p "say ok" (Antigravity CLI v1.6.7, HOME vacío)
-  -> TLS  play.googleapis.com:443       (telemetría antes de iniciar sesión)
-  -> EXEC agy --bg-updater              (subproceso autoactualizador)
-  -> TLS  antigravity-cli-auto-updater-974169037036.us-central1.run.app:443
+gemini --skip-trust -p "say ok" (v0.74.1)
+  -> POST 127.0.0.1:35191/...:streamGenerateContent (31.291 bytes)
+  -> TLS  172.217.115.4:443             (play.googleapis.com)
 ```
+
+Los CLIs comerciales de código cerrado siguen el mismo patrón. Claude Code de Anthropic consulta `claude.ai`, `platform.claude.com` y `downloads.claude.ai` (y envuelve las herramientas de shell en su paquete abierto `@anthropic-ai/sandbox-runtime`, `srt`), mientras que Antigravity CLI (`agy`) de Google envía métricas rutinarias de tiempos de arranque a `play.googleapis.com` y consulta un manifiesto de actualización en Cloud Run salvo que definas `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
 
 Un prompt nunca es una sola petición HTTPS. Un agente abre sockets por seis rutas distintas, lanza subprocesos que heredan secretos y acceso a `localhost`, y puede pedir al proveedor del modelo que descargue URLs desde IPs en la nube que no verás en tus registros locales ni en tu cortafuegos.
 
@@ -170,9 +171,9 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
 | [Comparativa de plataformas](/agents.net/es/audits/comparison/) | 6 plataformas (dic. 2026) | Matriz comparativa y política base para portátiles de desarrollo |
 | [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) | Servidor local + captura real | Referencia local, captura autenticada (`30-sslsniff`, `bpftrace`, `tcpdump`) y telemetría de flota con OTel y JA4 |
 | [OpenAI Codex CLI](/agents.net/es/audits/codex/) | `rust-v0.180.0` | `network_access=true` restaura el `netns` del host y el `loopback`; `--ephemeral` sigue contactando `ab.chatgpt.com` y `github.com` |
-| [Claude Code y srt](/agents.net/es/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | `netns` vacío y seccomp contra `AF_UNIX`/`AF_VSOCK`, pero el hijo hereda secretos de entorno y `0.0.83` carecía de control SSRF tras DNS |
+| [Claude Code y srt](/agents.net/es/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | Claude Code usa el paquete abierto `srt` en su modo opcional `/sandbox`; `srt` bloquea `AF_UNIX`/`AF_VSOCK`, pero hereda secretos de entorno y `0.0.83` carecía de control SSRF tras DNS |
 | [OpenCode](/agents.net/es/audits/opencode/) | `v2.7.0` | `serve` genera ya una contraseña de 43 caracteres, mientras `run` consulta `models.opencode.ai` y sondea los puertos locales `11434`, `1234` y `8000` |
-| [Google Antigravity CLI (agy)](/agents.net/es/audits/antigravity-cli/) | `v1.6.7` | `--sandbox` crea `netns` vacío y `seccomp_unotify`, pero el hijo hereda `GEMINI_API_KEY`; el arranque en frío contacta `play.googleapis.com` y lanza `--bg-updater` |
+| [Google Antigravity CLI (agy)](/agents.net/es/audits/antigravity-cli/) | `v1.6.7` | Respeta `HTTPS_PROXY` (`0` conexiones directas a `:443`) y trae `--sandbox` sin `bwrap` (`io_uring` `ENOSYS`); el arranque envía métricas de tiempo a `play.googleapis.com` y `--sandbox` deja abiertos `AF_VSOCK` y `env` |
 | [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node con clave API: en ejecución autenticada contacta `play.googleapis.com` 95 ms antes que `generativelanguage.googleapis.com`; Seatbelt deja abierto `:9229` |
 | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes de capa de aplicación en pasarelas del SO; `openshell policy lint` se ejecuta sin red pero acepta una URL entera en `host:` |
 

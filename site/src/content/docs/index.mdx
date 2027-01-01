@@ -25,9 +25,9 @@ hero:
 
 import { Aside, Badge, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-Point an AI coding agent at a local mock server on `127.0.0.1` (or start it cold in an empty `HOME` without logging in), disable session persistence, and send two words: `"say ok"`.
+Point an AI coding agent at a local mock server on `127.0.0.1`, disable session persistence, and send two words: `"say ok"`.
 
-Watch the process tree with `strace -f -e trace=network,execve`. Across three widely used coding CLIs tested on Linux in December 2026, here is what left the host before the model ran a single shell tool:
+Watch the process tree with `strace -f -e trace=network,execve`. Across three open-source coding CLIs tested live on Linux in December 2026, here is what left the host before the model ran a single shell tool:
 
 ```text
 codex exec --ephemeral (v0.180.0)
@@ -40,11 +40,12 @@ opencode run --standalone (v2.7.0, autoupdate: false)
   -> TLS  104.18.10.66:443              (models.opencode.ai)
   -> TCP  127.0.0.1:11434, :1234, :8000 (loopback scan for Ollama, LM Studio, vLLM)
 
-agy --no-server -p "say ok" (Antigravity CLI v1.6.7, empty HOME)
-  -> TLS  play.googleapis.com:443       (telemetry before login)
-  -> EXEC agy --bg-updater              (spawned child self-updater)
-  -> TLS  antigravity-cli-auto-updater-974169037036.us-central1.run.app:443
+gemini --skip-trust -p "say ok" (v0.74.1)
+  -> POST 127.0.0.1:35191/...:streamGenerateContent (31,291 bytes)
+  -> TLS  172.217.115.4:443             (play.googleapis.com)
 ```
+
+Closed-source commercial CLIs follow the same pattern. Anthropic's Claude Code dials `claude.ai`, `platform.claude.com`, and `downloads.claude.ai` (and wraps shell tools in its open-source `@anthropic-ai/sandbox-runtime`, `srt`), while Google's Antigravity CLI (`agy`) sends routine startup timing counters to `play.googleapis.com` and checks a Cloud Run update manifest unless `AGY_CLI_DISABLE_AUTO_UPDATE=true` is set.
 
 One prompt never equals one HTTPS request. An agent opens sockets across six paths, spawns child tools that inherit secrets and loopback access, and can ask remote model providers to fetch URLs from cloud IPs you never see in local logs or firewalls.
 
@@ -170,9 +171,9 @@ Each Part 1 concept pairs with a hands-on lab or live probe in Parts 2 to 4, lea
 | [Cross-platform comparison](/agents.net/audits/comparison/) | 6 platforms (Dec 2026) | Side-by-side matrix and developer laptop allow/block policy |
 | [How to audit any agent](/agents.net/audits/methodology/) | Local mock + live harness | Local mock baseline, authenticated capture (`30-sslsniff`, `bpftrace`, `tcpdump`), and fleet OTel/JA4 telemetry |
 | [OpenAI Codex CLI](/agents.net/audits/codex/) | `rust-v0.180.0` | `network_access=true` restores host `netns` and loopback; `--ephemeral` still dials `ab.chatgpt.com` and `github.com` |
-| [Claude Code and srt](/agents.net/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | Empty `netns` + `AF_UNIX`/`AF_VSOCK` seccomp drop, yet child inherits env secrets and `0.0.83` lacked post-DNS SSRF pinning |
+| [Claude Code and srt](/agents.net/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | Claude Code runs opt-in `/sandbox` via Anthropic's open-source `srt`; `srt` blocks `AF_UNIX`/`AF_VSOCK`, yet inherits env secrets and `0.0.83` lacked post-DNS SSRF pinning |
 | [OpenCode](/agents.net/audits/opencode/) | `v2.7.0` | `serve` auto-generates a 43-char password, while `run` dials `models.opencode.ai` and probes local ports `11434`, `1234`, `8000` |
-| [Google Antigravity CLI (agy)](/agents.net/audits/antigravity-cli/) | `v1.6.7` | Opt-in `--sandbox` builds empty `netns` + `seccomp_unotify`, yet child still inherits `GEMINI_API_KEY`; cold start dials `play.googleapis.com` and spawns `--bg-updater` |
+| [Google Antigravity CLI (agy)](/agents.net/audits/antigravity-cli/) | `v1.6.7` | Obeys `HTTPS_PROXY` (`0` direct `:443` connects) and ships a `bwrap`-free `--sandbox` (`io_uring` `ENOSYS`); cold start sends timing metrics to `play.googleapis.com`, and `--sandbox` leaves `AF_VSOCK` and ambient env open |
 | [Google Gemini CLI](/agents.net/audits/gemini-cli/) | `v0.74.1` | Enterprise/API-key Node CLI: live authenticated run dials `play.googleapis.com` 95 ms before `generativelanguage.googleapis.com`; macOS Seatbelt leaves `:9229` inbound open |
 | [OpenClaw and OpenShell](/agents.net/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Why enterprises wrap app-level agents in OS gateways; `openshell policy lint` runs strictly offline yet accepts a full URL in `host:` |
 

@@ -27,10 +27,10 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     name: 'Claude Code / srt',
     ver: 'srt 0.0.83 / 0.0.84',
     cells: [
-      { s: 'pass', t: 'bwrap + socat' },
-      { s: 'pass', t: 'EPERM' },
+      { s: 'warn', t: es ? 'Opcional (srt)*' : 'Opt-in (srt)*' },
+      { s: 'pass', t: 'EPERM (srt)' },
       { s: 'warn', t: es ? 'Proxy srt*' : 'srt proxy*' },
-      { s: 'warn', t: es ? 'CLI llama API*' : 'CLI dials API*' },
+      { s: 'fail', t: es ? 'claude.ai + upd*' : 'claude.ai + upd*' },
       { s: 'pass', t: es ? 'Sin servidor' : 'No server' },
     ],
   },

@@ -11,6 +11,8 @@ import TerminalCast from '../../../../components/TerminalCast.astro';
 
 Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Método: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/)
 
+Anthropic publica **`@anthropic-ai/sandbox-runtime` (`srt`)** como paquete independiente de código abierto extraído del motor `/sandbox` integrado en Claude Code. Claude Code invoca `srt` internamente cuando activas `/sandbox` para ejecutar comandos Bash, y cualquier equipo puede usar `srt` por separado para envolver otros clientes de agente.
+
 ## Tres hallazgos principales (`srt 0.0.83` / `v0.0.84` y Claude Code `v2.1.358`)
 
 1. `srt` aísla muy bien los sockets en Linux (`bwrap --unshare-net` + `socat` + `seccomp` cortando tanto `AF_VSOCK` como `AF_UNIX`), pero sigue heredando secretos del entorno del padre. Dentro de `srt`, el TCP directo (`1.1.1.1:443`), el UDP 53, el `loopback` del host (`127.0.0.1:<trampa>`), `AF_VSOCK` y `AF_UNIX` fallan en el kernel (`ENETUNREACH`, `ECONNREFUSED`, `EPERM`), mientras `AUDIT_DUMMY_SECRET` sigue legible en `environ`.

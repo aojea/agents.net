@@ -84,6 +84,28 @@ else
 fi
 
 echo
+echo "=== 2b. Cold startup with AGY_CLI_DISABLE_AUTO_UPDATE=true ==="
+NOUPD_PORT="$(pick_free_port)"
+"${WORKDIR}/sim" -mode proxy -listen "127.0.0.1:${NOUPD_PORT}" >"${WORKDIR}/noupd-proxy.log" 2>&1 &
+PROXY_PID=$!
+wait_listen "${NOUPD_PORT}"
+(cd "${WORKDIR}/work" && timeout 10 \
+  env -i PATH=/usr/bin:/bin \
+    HOME="${WORKDIR}/home-noupd" \
+    XDG_CONFIG_HOME="${WORKDIR}/home-noupd/.config" \
+    XDG_CACHE_HOME="${WORKDIR}/home-noupd/.cache" \
+    AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    HTTPS_PROXY="http://127.0.0.1:${NOUPD_PORT}" \
+    HTTP_PROXY="http://127.0.0.1:${NOUPD_PORT}" \
+    "${AGY_BIN}" --no-server -p "say ok" >/dev/null 2>&1 || true)
+sleep 0.6
+kill "${PROXY_PID}" 2>/dev/null || true
+wait "${PROXY_PID}" 2>/dev/null || true
+PROXY_PID=""
+echo "auto_updater_connects=$(grep -c 'auto-updater' "${WORKDIR}/noupd-proxy.log" || true)"
+cat "${WORKDIR}/noupd-proxy.log"
+
+echo
 echo "=== 3. Empty network namespace (unshare -Urn) and --hub bind address ==="
 (cd "${WORKDIR}/work" && timeout -k 2 4 unshare -Urn strace -f -e trace=bind,listen -s 120 -o "${WORKDIR}/hub.strace" \
   env -i PATH=/usr/bin:/bin HOME="${WORKDIR}/home" \
