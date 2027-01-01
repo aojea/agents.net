@@ -50,7 +50,7 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     ver: 'agy v1.6.7',
     cells: [
       { s: 'warn', t: es ? 'Opcional (sbx)' : 'Opt-in (sandbox)' },
-      { s: 'warn', t: es ? 'Seccomp opc.*' : 'Opt-in seccomp*' },
+      { s: 'fail', t: es ? 'Permitido (sbx)' : 'Allowed (sbx)' },
       { s: 'fail', t: es ? 'Hereda env' : 'Inherits env' },
       { s: 'fail', t: 'play + updater' },
       { s: 'warn', t: es ? 'Solo 127.0.0.1' : '127.0.0.1 only' },
