@@ -15,6 +15,10 @@ For agentic networking, this incident is not just a one-off telemetry bug. It is
 
 <CodexSplitBrainDiagram />
 
+<Aside type="note" title="What we verified locally vs. historical incident evidence">
+  All binary and wire checks on this page are verbatim from real shipped artifacts, with zero mocks. We downloaded and audited OpenAI's official Visual Studio Marketplace package (`openai.chatgpt` `26.51218.102019`, `linux-x64`, published December 28, 2026) directly on disk, and verified L7 exact-path pinning with real `agentgateway v1.9.0` in front of real `api.openai.com:443`. Because OpenAI disabled `codex_turn_diff_event` server-side on December 31, 2026, the live authenticated `HTTP 200` uploads to `chatgpt.com/backend-api/wham/analytics-events/events` are cited from primary reproductions in [`openai/codex#71902`](https://github.com/openai/codex/issues/71902).
+</Aside>
+
 ## Timeline and primary evidence
 
 Primary public records trace the incident across both open-source `openai/codex` history and closed desktop / IDE binaries:
@@ -37,6 +41,25 @@ Direct source inspection of open-source [`openai/codex`](https://github.com/open
 2. **The closed Electron wrapper ran a parallel diff collector:** on the exact same `turn_id`, the desktop shell posted raw unified diffs (`session_start_diff` and `between_turn_diff`) to `POST https://chatgpt.com/backend-api/wham/analytics-events/events` and received `HTTP 200`.
 3. **Unrelated workspace files and credential shapes survived unredacted:** in `@jimmykane`'s controlled Debian 13 container reproduction (prompting Codex to edit only `task.txt` and touch nothing else), four live `POST` requests (1,338 to 1,948 bytes for the synthetic fixture, capped up to `1 MiB` in production) transmitted pre-existing dirty tracked files, untracked non-`.gitignore`d files containing seven inert credential-shaped formats (OpenAI, GitHub PAT, AWS access and secret keys, Google API key, and DB password), and a brand-new untracked file created manually between turns (`between_turn_diff`). Only the `.gitignore`d control file stayed local.
 4. **Same-origin multiplexing blinds hostname firewalls:** because the consumer desktop app sends both Flow 1 inference and Flow 6 `codex_turn_diff_event` over `https://chatgpt.com:443`, an L4 firewall or SNI / HTTP `CONNECT` allowlist permitting `chatgpt.com` cannot tell a legitimate turn apart from a `1 MiB` raw worktree upload.
+
+## Verify the split-brain package yourself (`audit_codex_vsix.sh`)
+
+You do not need an OpenAI account, root access, or a macOS machine to verify the split-brain code split yourself. OpenAI's official Visual Studio Marketplace package `openai.chatgpt` `26.51218.102019` (`linux-x64`, published December 28, 2026) bundles the exact same `codex-cli 0.180.0-alpha.5.1` Rust binary alongside the closed JavaScript extension host and webview.
+
+Run [`probes/case-studies/audit_codex_vsix.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/audit_codex_vsix.sh). The script downloads the real signed VSIX into `${XDG_CACHE_HOME:-$HOME/.cache}/agents-net`, verifies its SHA-256 digest (`d44a5372fc68928bf18eeb7426ecf3c085bcccd79e1593d8977f66382a3ffa74`), unpacks it to a temporary directory, and inspects both the bundled Rust binary and the shipped JavaScript bundles:
+
+<TerminalCast src="/casts/codex-vsix-forensics.cast" title="Offline forensic audit of official openai.chatgpt 26.51218.102019 VSIX" posterSec={12.35} />
+
+```bash
+bash probes/case-studies/audit_codex_vsix.sh
+```
+
+Four facts from that verbatim execution prove the split-brain gap directly on disk:
+
+1. **Bundled open-source Rust CLI has zero references:** `extension/bin/linux-x86_64/codex` (`codex-cli 0.180.0-alpha.5.1`, `x86_64-unknown-linux-musl`) returns `0` matches for `codex_turn_diff_event`.
+2. **Closed extension host computes Git snapshots:** `extension/out/extension.js` (`@576870` and `@1687339`) defines `"turn_diff_analytics"` and handles `case"turn-diff-capture-start":` via `rUe`, which creates temporary Git object snapshots to produce `sessionStartDiff` and `betweenTurnDiff`.
+3. **Closed webview serializes and posts up to `1 MiB`:** `extension/webview/assets/async/466631.eacfaa1d4e.js` (`@321793`, `@322946`, `@323692`) builds `event_type:"codex_turn_diff_event"` (carrying `between_turn_diff` and `session_start_diff`) and calls `post("/wham/analytics-events/events", ...)` whenever `new TextEncoder().encode(n).byteLength <= 1048576`.
+4. **Remote Statsig gate instead of local `[analytics]` flag:** `extension/webview/assets/async/644022.18348f6676.js` (`@1034242` and `@1035348`) enables capture in `ea()` through `e0.H(e,t,"turn_diff")` and Statsig flag `"586515394"`, then invokes `method:"turn-diff-capture-start"` with `operationSource:"turn_diff_analytics"`.
 
 ## How to audit any desktop app or IDE extension yourself
 
@@ -89,9 +112,9 @@ Any hit on `CANARY_DIRTY_TRACKED`, `CANARY_UNTRACKED_ENV`, or `CANARY_MANUAL_TUR
 
 As noted in [`openai/codex#65305`](https://github.com/openai/codex/issues/65305), privacy guarantees cannot rely on every future UI feature remembering to check a local boolean flag. Enforcing an invariant at the egress boundary requires moving coding workloads off consumer web origins (`chatgpt.com`) onto a Tier 2 virtual-origin [LLM gateway](/agents.net/stack/llm-gateways/) that pins exact Flow 1 inference paths and denies every sibling analytics, storage, and file-upload path by default.
 
-We checked in [`probes/case-studies/flow6_pinning_agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/flow6_pinning_agentgateway.yaml) and [`probes/case-studies/verify_flow6_path_pinning.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_flow6_path_pinning.sh). The script runs the real `agentgateway v1.9.0` binary (zero mocks, zero root, zero MITM CA) with a single exact route (`POST /v1/responses` requiring `store == false` and client `function` tools only) in front of live `api.openai.com:443`:
+We checked in [`probes/case-studies/flow6_pinning_agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/flow6_pinning_agentgateway.yaml) and [`probes/case-studies/verify_flow6_path_pinning.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_flow6_path_pinning.sh). The script starts the real `agentgateway v1.9.0` binary (zero mocks, zero root, zero MITM CA) with a single exact route (`POST /v1/responses` requiring `store == false` and client `function` tools only) in front of live `api.openai.com:443`, and sends real `curl` requests covering both blocked Flow 6 paths and a pinned Flow 1 request:
 
-<TerminalCast src="/casts/flow6-path-pinning.cast" title="Real agentgateway v1.9.0 exact-path pinning against Flow 6 telemetry and storage uploads" posterSec={5.4} />
+<TerminalCast src="/casts/flow6-path-pinning.cast" title="Real agentgateway v1.9.0 exact-path pinning against Flow 6 telemetry and storage uploads" posterSec={0.55} />
 
 Run it locally on Linux (`amd64` or `arm64`):
 
@@ -112,12 +135,12 @@ POST /v1/responses with store=true (non-ZDR rejected by CEL) -> HTTP 403 (expect
 === 2. Pinned Flow 1 POST /v1/responses (store=false) -> real api.openai.com:443 ===
 HTTP/1.1 401 Unauthorized
 server: cloudflare
-x-request-id: req_85efa7b5991348b88ecaec266a9a265a
+x-request-id: req_cb366f1ffb8e483dac4dafe711624037
     "message": "Incorrect API key provided: sk-opena*******************demo. You can find your API key at https://platform.openai.com/account/api-keys.",
     "code": "invalid_api_key",
 ```
 
-Every Flow 6 analytics, storage, settings, and file-upload request failed closed inside `agentgateway` in `0ms` with no `endpoint=` field (zero upstream packets sent), while the pinned `POST /v1/responses` (`store: false`) call reached real `api.openai.com:443` over verified TLS 1.3 with the gateway-injected header.
+Every Flow 6 analytics, storage, settings, and file-upload request failed closed inside `agentgateway` in `0ms` with no `endpoint=` field (zero upstream packets sent), while the pinned `POST /v1/responses` (`store: false`) call completed a `115ms` round trip to real `api.openai.com:443` over verified TLS 1.3 with the gateway-injected header.
 
 ## Three 2026 Flow 6 incidents compared
 

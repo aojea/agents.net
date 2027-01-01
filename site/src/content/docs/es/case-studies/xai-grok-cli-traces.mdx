@@ -15,6 +15,10 @@ xAI respondió activando un interruptor remoto de corte (`disable_codebase_uploa
 
 <GrokStorageMultiplexDiagram lang="es" />
 
+<Aside type="note" title="Qué verificamos en local frente a la evidencia histórica de v0.2.93">
+  Todos los comandos, inspecciones de binario y capturas con proxy de esta página se ejecutan contra binarios reales distribuidos, sin simulaciones. Descargamos el binario oficial de Linux de SpaceXAI / xAI (`grok 1.0.122`, SHA-256 `a13cf789...`), confirmamos que `grok-0.2.93-linux-x86_64.zst` devuelve ya `HTTP 404` en `x.ai/cli/`, ejecutamos `elfscan`, comparamos las cadenas compiladas en el binario frente al código abierto `xai-org/grok-build@2bdd1d6a` y capturamos tráfico real de Fase 1 bajo `strace` y `HTTPS_PROXY`. Como `v0.2.93` ya no se distribuye, las subidas de paquetes Git por `POST /v1/storage` del 8 de julio de 2026 se citan de las divulgaciones originales del incidente y de las notas de corrección de xAI.
+</Aside>
+
 ## Tres mecanismos de red verificados en `xai-org/grok-build`
 
 Leer directamente [`xai-org/grok-build`](https://github.com/xai-org/grok-build/tree/2bdd1d6a) saca a la luz tres patrones arquitectónicos concretos que se repiten en agentes de programación comerciales:
@@ -44,13 +48,30 @@ Una auditoría técnica rigurosa documenta tanto la corrección como el fallo or
   `xai-org/grok-build` se sincroniza periódicamente desde un monorrepositorio privado (`SOURCE_REV`), y las macros en tiempo de compilación como `option_env!("GROK_SESSION_TRACES_BUCKET_DEFAULT")` o los módulos simulados (`trace_turns.rs`) permiten que un binario distribuido por el proveedor active rutas inactivas en una compilación local con `cargo build`. Un repositorio abierto es una mejora enorme para la auditabilidad, pero sigue haciendo falta comprobar el binario real en red e imponer reglas de salida fuera del cliente.
 </Aside>
 
+## Verifica tú mismo el binario oficial `grok 1.0.122` (`audit_grok_build.sh`)
+
+Auditar el binario oficial distribuido desde `https://x.ai/cli/` demuestra en Linux, sin credenciales de xAI y sin `root`, esa diferencia real entre el espejo abierto y el binario compilado por el proveedor. Ejecuta [`probes/case-studies/audit_grok_build.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/audit_grok_build.sh) (junto a [`probes/case-studies/grok_stage1_trap.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/grok_stage1_trap.py)). El script descarga y verifica por SHA-256 `grok 1.0.122 (6601fc1d2a9d)`, comprueba `v0.2.93`, ejecuta `probes/tls-inspection/elfscan`, analiza las cadenas compiladas en el binario y lanza una captura real de Fase 1 con `strace`, `HTTPS_PROXY` y un fichero canario `.env`:
+
+<TerminalCast lang="es" src="/casts/grok-build-audit.cast" title="Auditoría real del binario Linux grok 1.0.122 (elfscan, cadenas y strace Fase 1)" posterSec={14.9} />
+
+```bash
+bash probes/case-studies/audit_grok_build.sh
+```
+
+Cuatro hallazgos concretos salen directamente de esa ejecución literal:
+
+1. **Versión histórica `v0.2.93` retirada y `1.0.122` verificada:** `HEAD https://x.ai/cli/grok-0.2.93-linux-x86_64.zst` devuelve `HTTP 404`; el binario oficial actual es `grok 1.0.122 (6601fc1d2a9d)` (`sha256: a13cf78925562bfd98517f272675d735f6881b4983ca40862bc89dee8f9e87f3`).
+2. **Rustls estático sin símbolos impide `SSLKEYLOGFILE` (`elfscan`):** `elfscan` detecta `ET_DYN` `EM_X86_64`, `has_symtab=false`, `gnu_debuglink=xai-grok-pager.debug` y `recommended_strategy=stripped_static_rustls_will_log_guard`. A diferencia de apps Electron o Node, no puedes inspeccionar este binario con `SSLKEYLOGFILE`; hace falta captura externa en frontera (`HTTPS_PROXY`, `tcpdump` en `netns` o una pasarela de Nivel 2).
+3. **El binario oficial mantiene compiladas cadenas de subida de trazas y Mixpanel:** mientras el árbol público `xai-org/grok-build@2bdd1d6a` anula `upload_trace_turns` / `upload_session_state` y deja `SESSION_TRACES_BUCKET` en `None`, el ELF oficial `grok 1.0.122` sigue incluyendo `grok-code-session-traces` (`2` coincidencias), `https://www.googleapis.com/auth/devstorage.full_control` (`14` coincidencias), `after_session_state.tar.gz` (`10` coincidencias), `grok-trace-reconstructed` (`1` coincidencia), `https://cli-chat-proxy.grok.com/v1` (`8` coincidencias), `https://api.mixpanel.com` (`1` coincidencia) y `auth-diagnostics/` (`1` coincidencia). Eso prueba en disco por qué revisar el espejo abierto no basta sin auditar el binario distribuido.
+4. **Captura real de Fase 1 con `strace` y proxy (`grok_stage1_trap.py`):** ejecutar `grok 1.0.122 -p "reply OK, do not read any files"` en un repositorio Git sintético con un `.env` canario sin ignorar (`CANARY_GROK_UNTRACKED_001`) registró `7` conexiones IPv4 a loopback, `0` conexiones externas (respetó `HTTPS_PROXY`) y `0` fugas del canario `.env`. Incluso con `GROK_PRODUCTION_CLI_CHAT_PROXY_BASE_URL` y `GROK_MODELS_BASE_URL` apuntando a loopback, `grok` lanzó `2` peticiones `CONNECT api.x.ai:443` a través de `HTTPS_PROXY`, `GET /v1/models`, `2` llamadas `POST /v1/responses` (`1.202` y `1.166` bytes para generar el título de sesión) y un cuerpo `POST /v1/chat/completions` de `46.737` bytes para un prompt de seis palabras.
+
 ## Verifica el fijado de rutas L7 y la proporción de bytes en Linux
 
 Como `cli-chat-proxy.grok.com/v1` (igual que `chatgpt.com/backend-api/*` en [Codex Desktop](/agents.net/es/case-studies/openai-codex-diff-leak/)) sirve inferencia, ajustes remotos y subidas masivas bajo un mismo dominio, una lista blanca por nombre de host no puede cortar `/v1/storage` ni `/v1/settings` sin romper el Flujo 1.
 
-Ejecuta nuestro script real de fijado de rutas con `agentgateway v1.9.0` (`probes/case-studies/verify_flow6_path_pinning.sh`, sin simulaciones, sin `root`, sin CA MITM) para comprobar cómo el fijado exacto del Flujo 1 descarta `POST /v1/storage`, `GET /v1/settings`, `POST /v1/files` y `/backend-api/wham/analytics-events/events` en local en `0ms` (`HTTP 404`) mientras deja pasar `POST /v1/responses` (`store: false`) por TLS 1.3 verificado hacia `api.openai.com:443` real:
+Ejecuta nuestro script real de fijado de rutas con `agentgateway v1.9.0` (`probes/case-studies/verify_flow6_path_pinning.sh`, sin simulaciones, sin `root`, sin CA MITM). Envía peticiones `curl` reales a través de `agentgateway v1.9.0` real para comprobar cómo el fijado exacto del Flujo 1 descarta `POST /v1/storage`, `GET /v1/settings`, `POST /v1/files` y `/backend-api/wham/analytics-events/events` en local en `0ms` (`HTTP 404`) mientras deja pasar `POST /v1/responses` (`store: false`) por TLS 1.3 verificado hacia `api.openai.com:443` real:
 
-<TerminalCast lang="es" src="/casts/flow6-path-pinning.cast" title="Fijado exacto de rutas en agentgateway v1.9.0 frente a telemetría y subidas de Flujo 6" posterSec={5.4} />
+<TerminalCast lang="es" src="/casts/flow6-path-pinning.cast" title="Fijado exacto de rutas en agentgateway v1.9.0 frente a telemetría y subidas de Flujo 6" posterSec={0.55} />
 
 ```bash
 bash probes/case-studies/verify_flow6_path_pinning.sh

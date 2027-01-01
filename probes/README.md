@@ -21,6 +21,8 @@ Every empirical claim in the [agents.net reference guide](https://aojea.github.i
 | `probes/gemini-cli/run_audit.sh` | Google Gemini CLI Audit | No | `gemini.js`, `node`, `strace`, `python3`; Stage 2 needs `go >= 1.22` & `GEMINI_API_KEY_FILE` | `GEMINI_JS=/path/to/gemini.js bash probes/gemini-cli/run_audit.sh` |
 | `probes/openshell/run_audit.sh` | OpenClaw and OpenShell Audit | No | `openshell`, `strace` | `OPENSHELL_BIN=/path/to/openshell bash probes/openshell/run_audit.sh` |
 | `probes/case-studies/verify_case_studies.sh` | DGT ARTEX & Umber Finch (offline teaching demo) | No | `python3`, `unshare`, `curl` | `bash probes/case-studies/verify_case_studies.sh` |
+| `probes/case-studies/audit_codex_vsix.sh` | OpenAI Codex Desktop (real official `openai.chatgpt` `26.51218.102019` VSIX audit) | No | `curl`, `sha256sum`, `unzip`, `python3`, `strings` | `bash probes/case-studies/audit_codex_vsix.sh` |
+| `probes/case-studies/audit_grok_build.sh` & `grok_stage1_trap.py` | xAI Grok Build (real shipped `grok 1.0.122` `elfscan`, strings, and Stage 1 `strace` + proxy capture) | No | `curl`, `sha256sum`, `strings`, `strace`, `python3`, `go >= 1.22` | `bash probes/case-studies/audit_grok_build.sh` |
 | `probes/case-studies/verify_flow6_path_pinning.sh` | OpenAI Codex Desktop & xAI Grok Build (real `agentgateway v1.9.0` L7 path pinning) | No | `curl`, `sha256sum`, `python3`, `ss` | `bash probes/case-studies/verify_flow6_path_pinning.sh` |
 | `probes/case-studies/artex-lab/` | DGT ARTEX L3 Confinement Lab (offline container lab) | Container engine | `go >= 1.22`, Docker Compose v2 or Podman | `bash probes/case-studies/artex-lab/run_container_lab.sh` |
 

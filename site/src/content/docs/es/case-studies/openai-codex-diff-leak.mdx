@@ -15,6 +15,10 @@ Para la red de agentes, este incidente no es un fallo aislado de telemetría. Es
 
 <CodexSplitBrainDiagram lang="es" />
 
+<Aside type="note" title="Qué verificamos en local frente a la evidencia histórica">
+  Todas las pruebas de binario y red de esta página salen de artefactos oficiales reales, sin simulaciones. Descargamos y auditamos directamente en disco el paquete oficial de Visual Studio Marketplace (`openai.chatgpt` `26.51218.102019`, `linux-x64`, publicado el 28 de diciembre de 2026) y probamos el fijado exacto L7 con `agentgateway v1.9.0` real delante de `api.openai.com:443` real. Como OpenAI desactivó `codex_turn_diff_event` en servidor el 31 de diciembre de 2026, los envíos autenticados con `HTTP 200` a `chatgpt.com/backend-api/wham/analytics-events/events` se citan de las reproducciones primarias en [`openai/codex#71902`](https://github.com/openai/codex/issues/71902).
+</Aside>
+
 ## Cronología y pruebas primarias
 
 Los registros públicos permiten reconstruir el incidente tanto en el historial abierto de `openai/codex` como en los paquetes cerrados de escritorio e IDE:
@@ -37,6 +41,25 @@ Inspeccionar directamente el repositorio abierto [`openai/codex`](https://github
 2. **El envoltorio Electron cerrado ejecutaba un colector paralelo:** en ese mismo `turn_id`, la interfaz de escritorio envió diffs unificados en claro (`session_start_diff` y `between_turn_diff`) mediante `POST https://chatgpt.com/backend-api/wham/analytics-events/events` y recibió `HTTP 200`.
 3. **Ficheros ajenos a la tarea y formatos de credenciales salieron sin censurar:** en la reproducción controlada en un contenedor Debian 13 de `@jimmykane` (pidiendo a Codex editar solo `task.txt` sin leer otros ficheros ni ejecutar `git`), cuatro `POST` reales (de 1.338 a 1.948 bytes en el repositorio sintético, hasta `1 MiB` en producción) transmitieron cambios previos sin commit, ficheros sin seguimiento con siete formatos sintéticos de credenciales (OpenAI, PAT de GitHub, claves AWS, clave API de Google y contraseña de base de datos) y un fichero nuevo creado manualmente entre turnos (`between_turn_diff`). Solo quedó fuera el fichero de control listado en `.gitignore`.
 4. **La multiplexación en el mismo origen ciega a los cortafuegos por dominio:** como la app de escritorio envía tanto la inferencia del Flujo 1 como el evento `codex_turn_diff_event` del Flujo 6 a `https://chatgpt.com:443`, un cortafuegos L4 o una lista blanca SNI / `CONNECT` que permita `chatgpt.com` no distingue un turno legítimo de una subida de `1 MiB` del directorio de trabajo.
+
+## Verifica tú mismo el paquete de doble plano (`audit_codex_vsix.sh`)
+
+No necesitas cuenta de OpenAI, permisos `root` ni un Mac para comprobar la separación de código en tus propias manos. El paquete oficial de OpenAI en Visual Studio Marketplace `openai.chatgpt` `26.51218.102019` (`linux-x64`, publicado el 28 de diciembre de 2026) incluye el mismo binario Rust `codex-cli 0.180.0-alpha.5.1` junto con el host de extensión JavaScript y la vista web cerrados.
+
+Ejecuta [`probes/case-studies/audit_codex_vsix.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/audit_codex_vsix.sh). El script descarga el VSIX oficial firmado en `${XDG_CACHE_HOME:-$HOME/.cache}/agents-net`, comprueba su huella SHA-256 (`d44a5372fc68928bf18eeb7426ecf3c085bcccd79e1593d8977f66382a3ffa74`), lo descomprime en una carpeta temporal e inspecciona tanto el binario Rust incluido como los paquetes JavaScript distribuidos:
+
+<TerminalCast lang="es" src="/casts/codex-vsix-forensics.cast" title="Auditoría forense sin red del VSIX oficial openai.chatgpt 26.51218.102019" posterSec={12.35} />
+
+```bash
+bash probes/case-studies/audit_codex_vsix.sh
+```
+
+Cuatro hechos de esa ejecución literal prueban el fallo de doble plano directamente en disco:
+
+1. **El CLI Rust abierto incluido no tiene referencias:** `extension/bin/linux-x86_64/codex` (`codex-cli 0.180.0-alpha.5.1`, `x86_64-unknown-linux-musl`) devuelve `0` coincidencias para `codex_turn_diff_event`.
+2. **El host de extensión cerrado calcula instantáneas Git:** `extension/out/extension.js` (`@576870` y `@1687339`) define `"turn_diff_analytics"` y gestiona `case"turn-diff-capture-start":` mediante `rUe`, que crea instantáneas temporales de objetos Git para calcular `sessionStartDiff` y `betweenTurnDiff`.
+3. **La vista web cerrada serializa y envía hasta `1 MiB`:** `extension/webview/assets/async/466631.eacfaa1d4e.js` (`@321793`, `@322946`, `@323692`) construye `event_type:"codex_turn_diff_event"` (con `between_turn_diff` y `session_start_diff`) y llama a `post("/wham/analytics-events/events", ...)` siempre que `new TextEncoder().encode(n).byteLength <= 1048576`.
+4. **Control remoto por Statsig en lugar de `[analytics]` local:** `extension/webview/assets/async/644022.18348f6676.js` (`@1034242` y `@1035348`) habilita la captura en `ea()` mediante `e0.H(e,t,"turn_diff")` y el indicador de Statsig `"586515394"`, y después lanza `method:"turn-diff-capture-start"` con `operationSource:"turn_diff_analytics"`.
 
 ## Cómo auditar tú mismo cualquier app de escritorio o extensión IDE
 
@@ -89,9 +112,9 @@ Cualquier coincidencia con `CANARY_DIRTY_TRACKED`, `CANARY_UNTRACKED_ENV` o `CAN
 
 Como se señala en [`openai/codex#65305`](https://github.com/openai/codex/issues/65305), las garantías de privacidad no pueden depender de que cada nueva funcionalidad de interfaz recuerde consultar una opción local. Imponer esa invariante en la frontera de salida exige apartar el trabajo de código de los orígenes web de consumo (`chatgpt.com`) y pasarlo por una [pasarela LLM](/agents.net/es/stack/llm-gateways/) de origen virtual de Nivel 2 que fije únicamente las rutas exactas del Flujo 1 y deniegue por defecto cualquier ruta paralela de analítica, almacenamiento o subida de ficheros.
 
-Hemos dejado en el repositorio [`probes/case-studies/flow6_pinning_agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/flow6_pinning_agentgateway.yaml) y [`probes/case-studies/verify_flow6_path_pinning.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_flow6_path_pinning.sh). El script arranca el binario real `agentgateway v1.9.0` (sin simulaciones, sin `root`, sin CA MITM) con una única ruta exacta (`POST /v1/responses` exigiendo `store == false` y solo herramientas `function` locales) delante de `api.openai.com:443` real:
+Hemos dejado en el repositorio [`probes/case-studies/flow6_pinning_agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/flow6_pinning_agentgateway.yaml) y [`probes/case-studies/verify_flow6_path_pinning.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_flow6_path_pinning.sh). El script arranca el binario real `agentgateway v1.9.0` (sin simulaciones, sin `root`, sin CA MITM) con una única ruta exacta (`POST /v1/responses` exigiendo `store == false` y solo herramientas `function` locales) delante de `api.openai.com:443` real, y lanza peticiones `curl` reales cubriendo tanto rutas bloqueadas de Flujo 6 como una llamada fijada de Flujo 1:
 
-<TerminalCast lang="es" src="/casts/flow6-path-pinning.cast" title="Fijado exacto de rutas en agentgateway v1.9.0 frente a telemetría y subidas de Flujo 6" posterSec={5.4} />
+<TerminalCast lang="es" src="/casts/flow6-path-pinning.cast" title="Fijado exacto de rutas en agentgateway v1.9.0 frente a telemetría y subidas de Flujo 6" posterSec={0.55} />
 
 Ejecútalo en local en Linux (`amd64` o `arm64`):
 
@@ -112,12 +135,12 @@ POST /v1/responses with store=true (non-ZDR rejected by CEL) -> HTTP 403 (expect
 === 2. Pinned Flow 1 POST /v1/responses (store=false) -> real api.openai.com:443 ===
 HTTP/1.1 401 Unauthorized
 server: cloudflare
-x-request-id: req_85efa7b5991348b88ecaec266a9a265a
+x-request-id: req_cb366f1ffb8e483dac4dafe711624037
     "message": "Incorrect API key provided: sk-opena*******************demo. You can find your API key at https://platform.openai.com/account/api-keys.",
     "code": "invalid_api_key",
 ```
 
-Todas las peticiones de analítica, almacenamiento, ajustes y subida de ficheros del Flujo 6 fallaron cerradas dentro de `agentgateway` en `0ms` sin campo `endpoint=` (cero paquetes hacia fuera), mientras que la llamada fijada `POST /v1/responses` (`store: false`) llegó a `api.openai.com:443` real sobre TLS 1.3 verificado con la cabecera inyectada por la pasarela.
+Todas las peticiones de analítica, almacenamiento, ajustes y subida de ficheros del Flujo 6 fallaron cerradas dentro de `agentgateway` en `0ms` sin campo `endpoint=` (cero paquetes hacia fuera), mientras que la llamada fijada `POST /v1/responses` (`store: false`) completó un ida y vuelta de `115ms` hacia `api.openai.com:443` real sobre TLS 1.3 verificado con la cabecera inyectada por la pasarela.
 
 ## Comparativa de los tres incidentes de Flujo 6 de 2026
 

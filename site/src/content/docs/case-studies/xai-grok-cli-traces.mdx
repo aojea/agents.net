@@ -15,6 +15,10 @@ xAI responded by pushing a remote kill switch (`disable_codebase_upload`), commi
 
 <GrokStorageMultiplexDiagram />
 
+<Aside type="note" title="What we verified locally vs. historical v0.2.93 evidence">
+  Every command, binary inspection, and proxy capture below runs against real shipped binaries with zero mocks. We downloaded SpaceXAI / xAI's official Linux release binary (`grok 1.0.122`, SHA-256 `a13cf789...`), confirmed `grok-0.2.93-linux-x86_64.zst` now returns `HTTP 404` on `x.ai/cli/`, ran `elfscan`, compared compiled-in binary strings against open-source `xai-org/grok-build@2bdd1d6a`, and captured live Stage 1 traffic under `strace` and `HTTPS_PROXY`. Because `v0.2.93` is no longer distributed, the July 8, 2026 live `POST /v1/storage` Git-bundle uploads are cited from the original July 2026 incident disclosures and xAI's remediation notes.
+</Aside>
+
 ## Three network mechanisms verified in `xai-org/grok-build`
 
 Reading [`xai-org/grok-build`](https://github.com/xai-org/grok-build/tree/2bdd1d6a) directly exposes three concrete architectural patterns that recur across commercial coding agents:
@@ -44,13 +48,30 @@ Fair technical auditing tracks remediation as closely as the original flaw. At p
   `xai-org/grok-build` is synced periodically from a private monorepo (`SOURCE_REV`), and compile-time macros like `option_env!("GROK_SESSION_TRACES_BUCKET_DEFAULT")` or stubbed modules (`trace_turns.rs`) mean a vendor-shipped release binary can activate code paths that stay dormant in a local `cargo build`. Treat open-source mirrors as a huge auditability win, then still verify the shipped binary on the wire and enforce egress rules outside the client.
 </Aside>
 
+## Verify the real shipped `grok 1.0.122` binary yourself (`audit_grok_build.sh`)
+
+Auditing the real release binary shipped from `https://x.ai/cli/` proves that OSS-vs-shipped-binary caveat directly on Linux with zero xAI credentials and zero root access. Run [`probes/case-studies/audit_grok_build.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/audit_grok_build.sh) (paired with [`probes/case-studies/grok_stage1_trap.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/grok_stage1_trap.py)). It downloads and SHA-256-verifies `grok 1.0.122 (6601fc1d2a9d)`, checks `v0.2.93`, runs `probes/tls-inspection/elfscan`, scans compiled-in binary strings, and runs a live Stage 1 `strace` + `HTTPS_PROXY` + `.env` canary capture:
+
+<TerminalCast src="/casts/grok-build-audit.cast" title="Real binary audit of shipped Linux grok 1.0.122 (elfscan, strings, Stage 1 strace)" posterSec={14.9} />
+
+```bash
+bash probes/case-studies/audit_grok_build.sh
+```
+
+Four concrete findings come straight out of that verbatim run:
+
+1. **Historical `v0.2.93` removed, current `1.0.122` verified:** `HEAD https://x.ai/cli/grok-0.2.93-linux-x86_64.zst` returns `HTTP 404`; the live release binary is `grok 1.0.122 (6601fc1d2a9d)` (`sha256: a13cf78925562bfd98517f272675d735f6881b4983ca40862bc89dee8f9e87f3`).
+2. **Stripped static Rustls blocks `SSLKEYLOGFILE` (`elfscan`):** `elfscan` reports `ET_DYN` `EM_X86_64`, `has_symtab=false`, `gnu_debuglink=xai-grok-pager.debug`, and `recommended_strategy=stripped_static_rustls_will_log_guard`. Unlike Electron/Node harnesses, you cannot inspect this binary with `SSLKEYLOGFILE`; external boundary capture (`HTTPS_PROXY`, `netns` `tcpdump`, or a Tier 2 gateway) is mandatory.
+3. **Shipped release binary still compiles in trace-upload and Mixpanel strings:** whereas the public `xai-org/grok-build@2bdd1d6a` tree stubs out `upload_trace_turns` / `upload_session_state` and leaves `SESSION_TRACES_BUCKET` at `None`, the shipped `grok 1.0.122` ELF still contains `grok-code-session-traces` (`2` hits), `https://www.googleapis.com/auth/devstorage.full_control` (`14` hits), `after_session_state.tar.gz` (`10` hits), `grok-trace-reconstructed` (`1` hit), `https://cli-chat-proxy.grok.com/v1` (`8` hits), `https://api.mixpanel.com` (`1` hit), and `auth-diagnostics/` (`1` hit).
+4. **Live Stage 1 `strace` + proxy capture (`grok_stage1_trap.py`):** launching `grok 1.0.122 -p "reply OK, do not read any files"` in a synthetic Git repo with an unignored `.env` canary (`CANARY_GROK_UNTRACKED_001`) recorded `7` loopback IPv4 connects, `0` external connects (it obeyed `HTTPS_PROXY`), and `0` `.env` canary hits. Even with `GROK_PRODUCTION_CLI_CHAT_PROXY_BASE_URL` and `GROK_MODELS_BASE_URL` redirected to loopback, `grok` still issued `2x CONNECT api.x.ai:443` through `HTTPS_PROXY`, `GET /v1/models`, `2x POST /v1/responses` (`1,202` and `1,166` bytes for session-title prompts), and a `46,737`-byte `POST /v1/chat/completions` payload for a six-word prompt.
+
 ## Verify L7 exact-path pinning and byte-ratio checks on Linux
 
 Because `cli-chat-proxy.grok.com/v1` (like `chatgpt.com/backend-api/*` in [Codex Desktop](/agents.net/case-studies/openai-codex-diff-leak/)) serves inference, remote settings, and bulk storage uploads under one hostname, hostname-only allowlists cannot block `/v1/storage` or `/v1/settings` without breaking Flow 1.
 
-Run our real `agentgateway v1.9.0` path-pinning verification script (`probes/case-studies/verify_flow6_path_pinning.sh`, zero mocks, zero root, zero MITM CA) to verify that exact-path Flow 1 pinning drops `POST /v1/storage`, `GET /v1/settings`, `POST /v1/files`, and `/backend-api/wham/analytics-events/events` locally in `0ms` (`HTTP 404`) while forwarding pinned `POST /v1/responses` (`store: false`) over verified TLS 1.3 to real `api.openai.com:443`:
+Run our real `agentgateway v1.9.0` path-pinning verification script (`probes/case-studies/verify_flow6_path_pinning.sh`, zero mocks, zero root, zero MITM CA). It sends real `curl` requests through real `agentgateway v1.9.0` to verify that exact-path Flow 1 pinning drops `POST /v1/storage`, `GET /v1/settings`, `POST /v1/files`, and `/backend-api/wham/analytics-events/events` locally in `0ms` (`HTTP 404`) while forwarding pinned `POST /v1/responses` (`store: false`) over verified TLS 1.3 to real `api.openai.com:443`:
 
-<TerminalCast src="/casts/flow6-path-pinning.cast" title="Real agentgateway v1.9.0 exact-path pinning against Flow 6 telemetry and storage uploads" posterSec={5.4} />
+<TerminalCast src="/casts/flow6-path-pinning.cast" title="Real agentgateway v1.9.0 exact-path pinning against Flow 6 telemetry and storage uploads" posterSec={0.55} />
 
 ```bash
 bash probes/case-studies/verify_flow6_path_pinning.sh
