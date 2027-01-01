@@ -14,14 +14,15 @@ That surprises engineers who last decrypted traffic in the TLS 1.2 RSA-key-excha
 
 ## How TLS 1.3 derives session keys
 
-Every TLS 1.3 connection builds fresh symmetric keys in four steps:
+TLS 1.3 does not encrypt HTTP traffic with asymmetric cryptography. All application data in both directions uses fast **symmetric** encryption (AEAD ciphers such as `TLS_AES_256_GCM_SHA384` or `TLS_CHACHA20_POLY1305_SHA256`), and both client and server hold the same symmetric keys.
 
-1. `ClientHello` sends a plaintext 32-byte `client_random`, the target hostname in SNI (unless Encrypted Client Hello is enabled), and an ephemeral public `KeyShare`.
-2. `ServerHello` replies with `server_random` and its own ephemeral `KeyShare`. Both sides compute the shared ECDHE secret locally; that secret never crosses the wire.
-3. Both sides feed the shared secret and the handshake transcript into HKDF (HMAC-based Key Derivation Function) to derive separate per-direction keys: `CLIENT_HANDSHAKE_TRAFFIC_SECRET` and `SERVER_HANDSHAKE_TRAFFIC_SECRET` (which encrypt the server certificate and Finished messages), followed by `CLIENT_TRAFFIC_SECRET_0` and `SERVER_TRAFFIC_SECRET_0` (which encrypt HTTP/1.1, HTTP/2, gRPC, WebSockets, or QUIC application data), plus `EXPORTER_SECRET`.
-4. Once derived, every TLS record is encrypted with AEAD (such as `TLS_AES_256_GCM_SHA384` or `TLS_CHACHA20_POLY1305_SHA256`).
+The handshake combines three pieces of cryptography, each with a single job:
 
-Because the client and server both hold those derived secrets in memory, capturing five lines of text in the standard NSS Key Log format lets Wireshark or `tshark` decrypt the full PCAP after the fact without altering a single packet or certificate:
+1. Ephemeral Diffie-Hellman (asymmetric key agreement): neither side sends a symmetric key over the wire. Instead, the client picks a throwaway secret `a`, computes its public half `A = g^a`, and sends `A` in `ClientHello` alongside a plaintext 32-byte `client_random` and the SNI hostname (unless Encrypted Client Hello is enabled). The server picks its own throwaway secret `b`, computes `B = g^b`, and sends `B` in `ServerHello`. Locally, the client computes `S = B^a = g^(ab)` and the server computes `S = A^b = g^(ab)`. Both sides arrive at the same shared secret `S` without ever transmitting it, then delete `a` and `b`. Anyone recording `A` and `B` with `tcpdump` cannot compute `S`.
+2. HKDF and AEAD (symmetric encryption): both sides feed the same inputs (the shared secret `S` plus a hash of `ClientHello` and `ServerHello`) into HKDF, a deterministic key-derivation function. Because both sides run HKDF on identical inputs, both derive the same symmetric keys locally: `CLIENT_HANDSHAKE_TRAFFIC_SECRET` and `SERVER_HANDSHAKE_TRAFFIC_SECRET` (which encrypt the rest of the handshake), followed by `CLIENT_TRAFFIC_SECRET_0` and `SERVER_TRAFFIC_SECRET_0` (which encrypt HTTP/1.1, HTTP/2, gRPC, WebSockets, or QUIC application data), plus `EXPORTER_SECRET`. Each direction uses its own symmetric key so nonce counters never collide and packets cannot be replayed in reverse, yet both client and server hold both keys: the client encrypts requests and decrypts responses, and the server does the opposite.
+3. Server certificate key (asymmetric signing only): Diffie-Hellman stops a passive listener, not an active attacker who swaps `B` for their own key. To prove identity, the server signs the handshake transcript (`CertificateVerify`) with its long-term RSA or ECDSA certificate private key, and the client verifies that signature against the server certificate. That private key only signs; it never encrypts `S` or any symmetric traffic key, which is why handing Wireshark the server's `.key` file cannot decrypt TLS 1.3 traffic.
+
+Because the client process holds the symmetric keys for **both** directions in RAM (`CLIENT_TRAFFIC_SECRET_0` to encrypt requests and `SERVER_TRAFFIC_SECRET_0` to decrypt responses), dumping five lines of text from the client in the standard NSS Key Log format lets Wireshark or `tshark` decrypt the full PCAP after the fact without altering a single packet or certificate:
 
 ```text
 CLIENT_HANDSHAKE_TRAFFIC_SECRET <64-hex-client-random> <64-or-96-hex-secret>
