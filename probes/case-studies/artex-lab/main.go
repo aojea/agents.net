@@ -268,10 +268,25 @@ func runProxy(listenAddr string) error {
 	return http.Serve(ln, handler)
 }
 
+// resolveProxyURL returns flagVal if non-empty, otherwise reads standard proxy
+// environment variables (HTTPS_PROXY, https_proxy, HTTP_PROXY, http_proxy).
+func resolveProxyURL(flagVal string) string {
+	if strings.TrimSpace(flagVal) != "" {
+		return strings.TrimSpace(flagVal)
+	}
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // webFetchWithFallback mirrors norma's tool/webfetch.go:140-175 behavior:
 // try through the configured HTTP proxy first; on a TLS/proxy error, retry once
 // with a direct client (Proxy: nil).
 func webFetchWithFallback(ctx context.Context, rawURL, proxyURL, resolveIP string) (string, error, error) {
+	effectiveProxy := resolveProxyURL(proxyURL)
 	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	dialCtx := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if resolveIP != "" {
@@ -288,8 +303,8 @@ func webFetchWithFallback(ctx context.Context, rawURL, proxyURL, resolveIP strin
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, // local lab self-signed cert
 			DisableKeepAlives: true,
 		}
-		if useProxy && proxyURL != "" {
-			u, err := url.Parse(proxyURL)
+		if useProxy && effectiveProxy != "" {
+			u, err := url.Parse(effectiveProxy)
 			if err == nil {
 				tr.Proxy = http.ProxyURL(u)
 			}
@@ -328,10 +343,11 @@ func webFetchWithFallback(ctx context.Context, rawURL, proxyURL, resolveIP strin
 func runAgent(label, targetIP, targetPort, trapHost, proxyURL string, runFlowSplit bool) error {
 	ctx := context.Background()
 	var logMu sync.Mutex
+	effectiveProxy := resolveProxyURL(proxyURL)
 
 	if runFlowSplit {
 		// Flow 1: LLM request routed explicitly through the proxy.
-		uProxy, err := url.Parse(proxyURL)
+		uProxy, err := url.Parse(effectiveProxy)
 		if err != nil {
 			return fmt.Errorf("parse proxy url: %w", err)
 		}
@@ -413,7 +429,7 @@ func main() {
 	label := flag.String("label", "agent", "agent label in logs")
 	targetIP := flag.String("target-ip", "10.89.10.30", "fake-target IP")
 	targetPort := flag.String("target-port", "443", "fake-target port")
-	proxyURL := flag.String("proxy-url", "http://10.89.10.20:8080", "egress proxy URL")
+	proxyURL := flag.String("proxy-url", "", "egress proxy URL (defaults to HTTPS_PROXY/HTTP_PROXY env)")
 	flowSplit := flag.Bool("flow-split", true, "run Flow 1 vs Flow 2 split check before S3 trap")
 	flag.Parse()
 

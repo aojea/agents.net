@@ -5,6 +5,8 @@ description: "Live strace, ss, CORS, auth, and ACP audit of OpenCode v2.7.0 on L
 
 import TerminalCast from '../../../components/TerminalCast.astro';
 
+<div class="layer-meta"><span>Live + Source</span><span>v2.7.0</span><span>Linux</span><span>Stage 1</span></div>
+
 ## Three sharpest findings (`opencode v2.7.0`)
 
 1. `opencode run --standalone` dials `models.opencode.ai` and scans three local loopback ports even when pointed at a mock server with `autoupdate: false`. Sending `"say ok"` to a local `127.0.0.1` OpenAI-compatible mock sent two requests (`21,750` bytes for the turn plus `2,114` bytes for title generation), resolved and opened TLS to `models.opencode.ai` (`104.18.10.66:443`), and probed `127.0.0.1:11434` (Ollama), `:1234` (LM Studio), and `:8000` (vLLM).
@@ -13,7 +15,7 @@ import TerminalCast from '../../../components/TerminalCast.astro';
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-opencode.cast" title="Live Audit: OpenCode v2.7.0" posterSec={6.8} />
+<TerminalCast src="/casts/audit-opencode.cast" title="Live audit of OpenCode v2.7.0" posterSec={3.2} />
 
 ## Experiment 1. `opencode serve` bind address, auth, and CORS
 
@@ -94,3 +96,5 @@ Notice `mcpCapabilities: {"http": true, "sse": false}`: OpenCode advertises Stre
 ```bash
 OPENCODE_BIN=/path/to/opencode bash probes/opencode/run_audit.sh
 ```
+
+Next: [Google Antigravity CLI (agy) Live Audit](/agents.net/audits/antigravity-cli/).

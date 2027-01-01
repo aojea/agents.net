@@ -3,8 +3,11 @@ title: OpenAI Codex CLI Live Audit
 description: "Live strace, socket, proxy, and OAuth audit of OpenAI Codex CLI rust-v0.180.0 on Linux."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import CodexTopologyDiagram from '../../../components/diagrams/CodexTopologyDiagram.astro';
 import TerminalCast from '../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Live + Source</span><span>rust-v0.180.0</span><span>Linux</span><span>Stage 1</span></div>
 
 ## Three sharpest findings (`codex-cli 0.180.0`)
 
@@ -16,7 +19,7 @@ import TerminalCast from '../../../components/TerminalCast.astro';
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-codex.cast" title="Live Audit: OpenAI Codex CLI rust-v0.180.0" posterSec={15.1} />
+<TerminalCast src="/casts/audit-codex.cast" title="Live Audit. OpenAI Codex CLI rust-v0.180.0" posterSec={4.8} />
 
 ## Experiment 1. Default `codex sandbox linux` vs `network_access=true`
 
@@ -48,7 +51,7 @@ connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      CONNECTED
 socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)
 ```
 
-One config flag removed the network namespace boundary. In pinned upstream Codex source (`codex-rs/network-proxy`, built on the Rust `rama` proxy stack), Codex also implements an embedded host proxy (`codex-network-proxy`) with two paths out of the isolated `bwrap` namespace: explicit loopback proxy forwarding (`ProxyRouting` with an `attribution_token` frame) and a Linux `TransparentTcp` TUN relay using `198.18.0.0/15` (IPv4) and `fdc0:de00::/32` (IPv6) synthetic DNS pools. That host proxy supports optional L7 `ManagedMitmCa` (read-only method gates, secret substitution, AWS SigV4 and JWT injection) and enforces dial-time anti-SSRF via `TargetCheckedTcpConnector` (blocking loopback, RFC 1918, `::ffff:127.0.0.1`, and NAT64 `64:ff9b::/96`). Toggling `network_access=true` alone does not activate that managed proxy.
+One config flag removed the network namespace boundary. In pinned upstream Codex source (`codex-rs/network-proxy`, built on Rust `rama`), Codex also implements an embedded host proxy (`codex-network-proxy`) with two paths out of `bwrap`: explicit loopback proxy forwarding (`ProxyRouting` with an `attribution_token` frame) and a Linux `TransparentTcp` TUN relay using `198.18.0.0/15` (IPv4) and `fdc0:de00::/32` (IPv6) synthetic DNS pools. That host proxy supports optional L7 `ManagedMitmCa` (read-only method gates, secret substitution, AWS SigV4 and JWT injection) and enforces dial-time anti-SSRF via `TargetCheckedTcpConnector` (blocking loopback, RFC 1918, `::ffff:127.0.0.1`, and NAT64 `64:ff9b::/96`). Toggling `network_access=true` alone does not activate that managed proxy.
 
 ## Experiment 2. `codex-responses-api-proxy` credential boundary
 
@@ -107,4 +110,8 @@ AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit" \
   bash probes/codex/run_audit.sh
 ```
 
-Note: keep `AUDIT_WORKDIR_BASE` outside `/tmp`, because `codex-cli 0.180.0` refuses helper aliases when `CODEX_HOME` sits under `/tmp`.
+<Aside type="caution" title="Keep CODEX_HOME outside /tmp">
+  Keep `AUDIT_WORKDIR_BASE` outside `/tmp`, because `codex-cli 0.180.0` refuses helper aliases when `CODEX_HOME` sits under `/tmp`.
+</Aside>
+
+Next: read the [Claude Code and srt](/agents.net/audits/claude-srt/) audit.

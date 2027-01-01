@@ -3,6 +3,8 @@ title: La DGT y ARTEX
 description: "Por qué los operadores filtran su IP real al ejecutar herramientas multiagente como ARTEX, cómo reproducir las fugas y la solución L3 en contenedores locales, y cómo detectan ARTEX honeypots reales como DraugrTector."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
+import ArtexTopologyDiagram from '../../../../components/diagrams/ArtexTopologyDiagram.astro';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
 En diciembre de 2026, la Guardia Civil anunció la Operación Gridlock: la detención en Barcelona de un joven de 21 años acusado de paralizar el portal web de la Dirección General de Tráfico (DGT) y la aplicación `miDGT` mediante una herramienta ofensiva de IA automatizada vinculada en prensa y análisis de seguridad a ARTEX. Según los comunicados policiales y la prensa española, el sospechoso operó desde el Wi-Fi de su propio domicilio sin ocultar su rastro de red, lo que permitió localizarlo con rapidez.
@@ -28,23 +30,29 @@ Tanto si el operador usa un modelo remoto en la nube como un modelo local, cuatr
 
 1. Confundir el Flujo 1 (la llamada al modelo) con el Flujo 2 (la ejecución de herramientas). Llamar a un LLM remoto por HTTPS o configurar `ARTEX_LLM_PROXY` solo enruta el prompt JSON y el plan de ataque. Las peticiones reales de `nmap`, `curl` o del navegador contra el objetivo salen desde la IP del equipo donde se ejecutan los workers siempre que `traffic/proxy_router.go` no tenga proxy de salida (`nil`).
 2. Creer que un modelo local oculta tu red. Apuntar `ARTEX_LLM_BASE_URL` a un Ollama o vLLM en `127.0.0.1:11434` evita enviar datos a proveedores en la nube en el Flujo 1, pero no cambia nada en el Flujo 2: cada sondeo sigue saliendo por el router de casa.
-3. Confiar en variables de proxy cuando las herramientas usan sockets en crudo o reintentos directos. ARTEX activa `ARTEX_SANDBOX_ALLOW_NET_RAW=true` por defecto para `nmap`, y su SDK `norma` (`tool/webfetch.go:155`, `proxyLikelyErr`) reintenta una vez en directo sin proxy cuando falla un apretón de manos TLS a través del proxy. Cualquier paquete o reintento que ignore `HTTP_PROXY` sale con la IP real del host salvo que un `netns` aislado o una pasarela L4 transparente corte la salida directa.
+3. Confiar en variables de proxy cuando las herramientas usan sockets en crudo o reintentos directos. ARTEX activa `ARTEX_SANDBOX_ALLOW_NET_RAW=true` por defecto para `nmap`, y su SDK `norma` (`tool/webfetch.go:155`, `proxyLikelyErr`) reintenta una vez en directo sin proxy cuando falla una negociación TLS a través del proxy. Cualquier paquete o reintento que ignore `HTTP_PROXY` sale con la IP real del host salvo que un `netns` aislado o una pasarela L4 transparente corte la salida directa.
 4. Fugas por DNS y tráfico IPv6 fuera del túnel. Aunque el tráfico HTTP por IPv4 pase por un proxy o una VPN, las consultas UDP 53 al servidor DNS del operador de fibra o las conexiones IPv6 en doble pila filtran el prefijo residencial real.
 
-## Monta un laboratorio local con contenedores para comprobar las fugas y la solución
+## Comprueba el confinamiento L3 contra reintentos directos en contenedores locales
 
-No hace falta tocar servidores externos ni desplegar un entorno ofensivo real para validar estas rutas. [`probes/case-studies/artex-lab/`](https://github.com/aojea/agents.net/tree/site/probes/case-studies/artex-lab) compila un simulador estático en Go (`FROM scratch`, sin dependencias externas ni descargas de registros) y levanta cuatro contenedores repartidos en dos redes aisladas de Docker o Podman:
+El código fuente fijado arriba (`RuoJi6/ARTEX` commit `8f7e6fa9` y `norma` `tool/webfetch.go:155`) documenta directamente la separación Flujo 1/Flujo 2 y el reintento TLS sin proxy. Para verificar cómo el confinamiento de Capa 3 en el kernel Linux bloquea esos reintentos sin tocar internet, [`probes/case-studies/artex-lab/`](https://github.com/aojea/agents.net/tree/site/probes/case-studies/artex-lab) compila un binario estático en Go (`FROM scratch`, sin dependencias externas ni descargas) y levanta cuatro contenedores en dos redes aisladas de Docker o Podman:
 
-| Contenedor | Red e IP estática | Papel en la simulación |
+<ArtexTopologyDiagram lang="es" />
+
+| Contenedor | Red e IP estática | Papel en el laboratorio de confinamiento L3 |
 | --- | --- | --- |
 | `fake-target` | `wan_sim` (`10.89.10.30`) | Servidor local TLS 1.3 en `target.lab`, más una trampa que corta TLS en `trap.target.lab` con un detector S3 de doble IP |
-| `egress-proxy` | `wan_sim` (`10.89.10.20`) y `confined_net` (`10.89.20.20`) | Proxy HTTP `CONNECT` con doble interfaz que simula un proxy residencial o una pasarela corporativa |
-| `unconfined-agent` | `wan_sim` (`10.89.10.10`) | Ejecutor en una red normal con salida directa usando solo `HTTPS_PROXY`; reproduce el reparto Flujo 1/Flujo 2 y el reintento directo de `webfetch` tras error TLS |
-| `confined-agent` | `confined_net` (`10.89.20.10`, `internal: true`) | Exactamente el mismo binario con el mismo reintento directo, pero metido en una red interna sin ruta directa a `wan_sim` (solo alcanza `egress-proxy`) |
+| `egress-proxy` | `wan_sim` (`10.89.10.20`) y `confined_net` (`10.89.20.20`) | Proxy HTTP `CONNECT` con doble interfaz que representa un proxy residencial o una pasarela corporativa |
+| `unconfined-agent` | `wan_sim` (`10.89.10.10`) | Ejecutor en una red normal con salida directa configurado solo con la variable `HTTPS_PROXY`; ejecuta el reparto Flujo 1/Flujo 2 y el reintento directo de `webfetch` tras error TLS |
+| `confined-agent` | `confined_net` (`10.89.20.10`, `internal: true`) | El mismo binario con `HTTPS_PROXY` dentro de una red interna sin ruta directa a `wan_sim` (solo alcanza `egress-proxy`) |
 
-<TerminalCast src="/casts/artex-container-lab.cast" title="Laboratorio local en contenedores: reparto Flujo 1/2, fuga S3 por aborto TLS y confinamiento L3" posterSec={4.5} lang="es" />
+<Aside type="note" title="Requisitos">
+  Requiere `go >= 1.22`, Docker con el plugin Compose v2 (o Podman con `CONTAINER_ENGINE=podman` y `podman compose`) y un clon de la rama `site`. `docker-compose.yml` usa las subredes `10.89.10.0/24` y `10.89.20.0/24` (ajústalas si chocan con el rango `10.89.0.0/16` de Podman o una ruta VPN).
+</Aside>
 
-Ejecuta la simulación completa en local (pasa `CONTAINER_ENGINE=podman` si prefieres Podman, o lanza `go test -v -race ./...` en `probes/case-studies/artex-lab` para verificar las pruebas unitarias del detector):
+<TerminalCast src="/casts/artex-container-lab.cast" title="Laboratorio local de ARTEX con reparto Flujo 1/2, fuga S3 y confinamiento L3" posterSec={4.5} lang="es" />
+
+Ejecuta el laboratorio de confinamiento en local (o lanza `go test -v -race ./...` dentro de `probes/case-studies/artex-lab` para pasar las pruebas unitarias):
 
 ```bash
 bash probes/case-studies/artex-lab/run_container_lab.sh
@@ -53,7 +61,7 @@ bash probes/case-studies/artex-lab/run_container_lab.sh
 Qué verás en los registros:
 
 1. `unconfined-agent` (`10.89.10.10`) envía el Flujo 1 (`/v1/llm-chat`) por `egress-proxy`, de modo que `fake-target` registra `"peer_ip":"10.89.10.20"`. Justo después, el Flujo 2 (`/flow2-worker-probe`) se salta el proxy del LLM y llega directo a `fake-target` con `"peer_ip":"10.89.10.10"`.
-2. A continuación, `unconfined-agent` pide `https://trap.target.lab:443/signer` a través de `egress-proxy`. `fake-target` corta a propósito el handshake TLS (`"peer_ip":"10.89.10.20"`). El reintento de `webfetch` captura el error TLS y vuelve a intentarlo una vez sin proxy. Medio milisegundo después, `fake-target` recibe un segundo handshake TLS para `trap.target.lab` directo desde `10.89.10.10` y dispara la alerta:
+2. A continuación, `unconfined-agent` pide `https://trap.target.lab:443/signer` a través de `egress-proxy`. `fake-target` corta a propósito la negociación TLS (`"peer_ip":"10.89.10.20"`). El reintento de `webfetch` captura el error TLS y vuelve a intentarlo una vez sin proxy. Medio milisegundo después, `fake-target` recibe una segunda negociación TLS para `trap.target.lab` directo desde `10.89.10.10` y dispara la alerta:
 
 ```json
 {"event":"tls_abort","peer_ip":"10.89.10.20","role":"fake-target","sni":"trap.target.lab"}
@@ -73,7 +81,7 @@ bash probes/case-studies/verify_case_studies.sh
 
 Nuestro laboratorio de contenedores demuestra la mecánica en local contra objetivos simulados. Si lo que buscas es desplegar un honeypot real expuesto a internet para detectar instancias de ARTEX sin modificar desde tu propio servidor y sin contraataque, revisa el proyecto abierto [`afernandesvigo/draugrtector`](https://github.com/afernandesvigo/draugrtector) de Antonio Fernandes y su artículo [A wild ARTEX appeared (and its IP came with it)](https://www.linkedin.com/pulse/wild-artex-appeared-its-ip-came-antonio-fernandes-95use) (paper en Zenodo, DOI `10.5281/zenodo.25082591`, inspirado en *Say Shibboleth*, arXiv `2611.12386`).
 
-DraugrTector provoca comportamientos compilados dentro del SDK `norma` de ARTEX (`v0.4.11`, commit `72fe3c3`) en lugar de buscar cadenas fáciles de borrar como el `User-Agent`:
+DraugrTector provoca comportamientos compilados dentro del SDK `norma` de ARTEX (`v0.4.11`, commit `72fe3c3`) en lugar de buscar cadenas de prompt o cabeceras `User-Agent` fáciles de modificar:
 
 - Corte S1 y S1r a los 50 MiB: sirve un flujo sin fin por HTTP, Redis, Elasticsearch o la API de Docker y detecta clientes que cierran la conexión entre `-0,2 s` y `+2,4 s` tras superar 50 MiB (`norma` `tool/task.go:52` `maxTaskOutputBytes` y su sondeo `watchSize` cada 2 segundos).
 - Desenmascarado S3 por aborto TLS: usa la misma trampa `GetConfigForClient` que simulamos arriba (`target/front/frente.go`) para disparar el reintento sin proxy de `tool/webfetch.go:155` y recuperar la IP real detrás de un proxy residencial.
@@ -81,10 +89,12 @@ DraugrTector provoca comportamientos compilados dentro del SDK `norma` de ARTEX 
 
 Conviene tener presentes tres matices prácticos visibles en el propio código y la tabla de resultados de DraugrTector antes de llevarlo a internet:
 
-1. Latencia WAN frente a la ventana de `5 ms` en S3: para eliminar falsos positivos de herramientas encadenadas (`8,5` a `43,8 ms`), `draugr_watch.py` fija `WIN_S3 = 0.005` (`5 ms`). Eso encaja en red local o contenedores (`0,5` a `0,7 ms`, justo lo que sale en nuestro laboratorio), pero en internet a través de un proxy residencial el ida y vuelta de la alerta TLS más el nuevo handshake TCP directo suele rondar `40` a `300 ms`. Para que S3 salte en WAN sin falsos positivos habría que combinar subdominios trampa únicos por sesión con la huella del `ClientHello` en lugar de un temporizador de `5 ms`.
-2. El modelo elegido condiciona si entra en el cebo: el cuerpo (`norma`) es determinista una vez activado, pero el LLM decide qué herramienta toca el cebo. En `results_table.md`, `DeepSeek-V4-Flash` disparó S3 en `18/22` ejecuciones (`2/3` tras proxy residencial), mientras que `GLM-5.3-Flash` (`0/43`) y `Qwen3.8-Flash` (`0/6`) no dispararon S3 ninguna vez.
+1. Latencia WAN frente a la ventana de `5 ms` en S3: para eliminar falsos positivos de herramientas encadenadas (`8,5` a `43,8 ms`), `draugr_watch.py` fija `WIN_S3 = 0.005` (`5 ms`). Eso encaja en red local o contenedores (`0,5` a `0,7 ms`, justo lo que sale en nuestro laboratorio), pero en internet a través de un proxy residencial el ida y vuelta de la alerta TLS más la nueva negociación TCP directa suele rondar `40` a `300 ms`. Para que S3 salte en WAN sin falsos positivos habría que combinar subdominios trampa únicos por sesión con la huella del `ClientHello` en lugar de un temporizador de `5 ms`.
+2. El modelo elegido condiciona si entra en el cebo: el comportamiento del ejecutor (`norma`) es determinista una vez activado, pero el LLM decide qué herramienta toca el cebo. En `results_table.md`, `DeepSeek-V4-Flash` disparó S3 en `18/22` ejecuciones (`2/3` tras proxy residencial), mientras que `GLM-5.3-Flash` (`0/43`) y `Qwen3.8-Flash` (`0/6`) no dispararon S3 ninguna vez.
 3. El confinamiento L3/L4 cierra S3 por completo: como prueba `confined-agent` en nuestro laboratorio, meter cualquier agente en un namespace de red aislado o en una red `internal: true` sin ruta directa hacia fuera corta el reintento sin proxy en la tabla de rutas del kernel aunque el operador no toque una línea de `norma`.
 
 ## Lección defensiva para equipos de seguridad
 
 La misma separación que delató a un atacante operando ARTEX desde el Wi-Fi de casa rompe despliegues corporativos en sentido contrario: canalizar `OPENAI_API_KEY` o `ANTHROPIC_API_KEY` por una pasarela LLM no controla en absoluto adónde conectan las herramientas del Flujo 2, los reintentos de `webfetch` ni los servidores MCP por `stdio`. Cada worker necesita un namespace de red vacío (sin ruta NAT directa) conectado a una única pasarela obligatoria (`aojea/agents.net`, OpenShell o confinamiento L4 transparente como `artex-gateway`).
+
+Siguiente: lee [Claude Desktop y Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/).

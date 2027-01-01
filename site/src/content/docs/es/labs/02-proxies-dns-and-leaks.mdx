@@ -3,9 +3,12 @@ title: Lab 2. Evasión de proxies, HTTPoxy y fugas por DNS
 description: "Reproduce por qué curl ignora HTTP_PROXY en mayúsculas, esquiva un proxy con una sola opción y demuestra que un netns vacío corta las rutas UDP 53."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-Lectura previa: [DNS, TLS y por qué fallan las variables de proxy](/agents.net/es/stack/dns-tls-and-proxies/).
+<div class="layer-meta"><span>~4 min</span><span>Linux</span><span>Sin root</span><span>Comandos directos</span></div>
+
+Lectura previa: [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/).
 
 ## Qué vas a comprobar
 
@@ -17,18 +20,22 @@ Lectura previa: [DNS, TLS y por qué fallan las variables de proxy](/agents.net/
 
 - Equipo Linux con `python3`, `curl` y `unshare` (en macOS o WSL1 necesitarás una máquina virtual Linux)
 - Sin `root` ni `sudo`, unos 4 minutos
-- Comprobación previa: ejecuta `unshare -Urn true`. En Ubuntu 24.04+ donde AppArmor restringe user namespaces, el Paso 4 exige un perfil habilitado.
+
+<Aside type="caution" title="Comprobación de userns en AppArmor">
+  Ejecuta `unshare -Urn true` primero. En Ubuntu 24.04+ donde AppArmor restringe user namespaces, el Paso 4 exige un perfil habilitado.
+</Aside>
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/lab-02-proxy-leaks.cast" title="Lab 2: HTTP_PROXY en curl, --noproxy y cierre de UDP 53" posterSec={17.9} lang="es" />
+<TerminalCast src="/casts/lab-02-proxy-leaks.cast" title="Lab 2. HTTP_PROXY en curl, --noproxy y cierre de UDP 53" posterSec={8.7} lang="es" />
 
 ## Paso 1. Levanta un destino local y un proxy que rechaza todo
 
-Arranca un servidor HTTP en `127.0.0.1:18080` y un proxy mínimo en `127.0.0.1:18888` que anota cada petición y responde siempre `403 Forbidden`:
+Arranca un servidor HTTP en `127.0.0.1:18080` sirviendo una carpeta temporal vacía y un proxy mínimo en `127.0.0.1:18888` que anota cada petición y responde siempre `403 Forbidden`:
 
 ```bash
-python3 -m http.server 18080 --bind 127.0.0.1 >/tmp/lab2-up.log 2>&1 &
+mkdir -p /tmp/lab2-www
+python3 -m http.server 18080 --bind 127.0.0.1 -d /tmp/lab2-www >/tmp/lab2-up.log 2>&1 &
 UP_PID=$!
 
 cat > /tmp/lab2_proxy.py <<'PY'
@@ -56,11 +63,11 @@ sleep 0.5
 Limpia las variables de proxy del entorno (`env -u ...`) para que un `NO_PROXY=127.0.0.1` previo no distorsione el resultado, y prueba primero con `HTTP_PROXY` en mayúsculas y después con `http_proxy` en minúsculas:
 
 ```bash
-env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY \
   HTTP_PROXY=http://127.0.0.1:18888 \
   curl -sS -o /dev/null -w "uppercase HTTP_PROXY -> HTTP %{http_code}\n" http://127.0.0.1:18080/
 
-env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY \
   http_proxy=http://127.0.0.1:18888 \
   curl -sS -o /dev/null -w "lowercase http_proxy -> HTTP %{http_code}\n" http://127.0.0.1:18080/
 
@@ -82,7 +89,7 @@ La primera llamada esquivó el proxy sin lanzar ni un solo aviso.
 Aunque el agente configure tanto `HTTP_PROXY` como `http_proxy`, cualquier herramienta en el `netns` del host puede ignorarlas:
 
 ```bash
-env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY \
+env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY \
   http_proxy=http://127.0.0.1:18888 \
   curl --noproxy '*' -sS -o /dev/null -w "with --noproxy '*' -> HTTP %{http_code}\n" http://127.0.0.1:18080/
 ```
@@ -122,14 +129,14 @@ UDP 53 connect: ALLOWED
 UDP 53 connect: BLOCKED (ENETUNREACH)
 ```
 
-En el namespace del host, `connect()` sobre UDP 53 tiene ruta aunque hayas configurado un proxy TCP. Dentro de `unshare -Urn`, el kernel rechaza la ruta de inmediato (`ENETUNREACH`).
+En el namespace del host, `connect()` sobre UDP 53 tiene ruta en cualquier equipo con ruta IPv4 por defecto, aunque haya un proxy TCP (en un host sin red o solo IPv6 también devolvería `ENETUNREACH`). Dentro de `unshare -Urn`, el kernel rechaza la ruta de inmediato (`ENETUNREACH`).
 
 ## Verificación
 
 ```bash
-UPPER=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY HTTP_PROXY=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
-LOWER=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY http_proxy=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
-BYPASS=$(env -u http_proxy -u HTTP_PROXY -u no_proxy -u NO_PROXY http_proxy=http://127.0.0.1:18888 curl --noproxy '*' -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+UPPER=$(env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY HTTP_PROXY=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+LOWER=$(env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY http_proxy=http://127.0.0.1:18888 curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
+BYPASS=$(env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY http_proxy=http://127.0.0.1:18888 curl --noproxy '*' -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/)
 UDP_ISO=$(unshare -Urn python3 /tmp/lab2_udp.py)
 echo "upper=$UPPER lower=$LOWER bypass=$BYPASS udp_isolated=[$UDP_ISO]"
 ```
@@ -144,7 +151,7 @@ upper=200 lower=403 bypass=200 udp_isolated=[UDP 53 connect: BLOCKED (ENETUNREAC
 
 ```bash
 kill "$PROXY_PID" "$UP_PID" 2>/dev/null || true
-rm -f /tmp/lab2_proxy.py /tmp/lab2_udp.py /tmp/lab2-proxy.log /tmp/lab2-up.log
+rm -rf /tmp/lab2_proxy.py /tmp/lab2_udp.py /tmp/lab2-proxy.log /tmp/lab2-up.log /tmp/lab2-www
 ```
 
 Las variables de proxy solo sirven como control real cuando van acompañadas de un namespace vacío (o un cortafuegos) que impida salir de forma directa. Sin ese respaldo en el kernel, un detalle de implementación o `--noproxy '*'` abre toda la red del equipo.

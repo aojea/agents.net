@@ -6,7 +6,7 @@ description: "Why a single AI agent prompt generates model calls, child shell tr
 import FullStackDiagram from '../../../components/diagrams/FullStackDiagram.astro';
 import SixFlowsDiagram from '../../../components/diagrams/SixFlowsDiagram.astro';
 
-In December 2026, Spanish police announced Operation Gridlock after an attacker used an automated local AI framework against Spain's traffic authority (DGT) and got traced back to his home IP address. Many operators make the same mistake: assuming a remote model hides their workstation.
+In December 2026, Spain's Guardia Civil announced Operation Gridlock after an attacker used an automated local AI framework against Spain's traffic authority (DGT) and got traced back to his home IP address. Many operators make the same mistake: assuming a remote model hides their workstation.
 
 That mistake happens because people picture an agent as one chat window calling one API. On a real Linux host, running a two-word prompt triggers multiple processes, each with its own network reach.
 
@@ -33,7 +33,9 @@ Every agent run crosses five technical boundaries between the kernel and the cre
 
 <FullStackDiagram />
 
-Failures happen at the seams between these layers. A process can sit behind a strict TLS allowlist while its child shell leaks data through raw UDP port 53. A container can block public IPs while still reaching a local daemon bound to `127.0.0.1` or a cloud metadata server at `169.254.169.254`.
+Failures happen at the seams between these layers. A process can sit behind a strict TLS allowlist while its child shell leaks data through raw UDP port 53. A container can block public IPs while still reaching a local daemon bound to `127.0.0.1` or a cloud Instance Metadata Service (IMDS) at `169.254.169.254`, the link-local endpoint where cloud VMs issue temporary IAM credentials with no password.
+
+If an acronym or flow label is unfamiliar as you read, check the [Glossary and concept map](/agents.net/glossary/).
 
 ## Four components behind every agent run
 
@@ -43,7 +45,7 @@ Most networking bugs start when engineers blur four distinct software roles into
 | --- | --- | --- |
 | Model | Remote inference server or local engine (Ollama, vLLM) | Receives JSON prompts and returns tokens or tool-call requests; opens outbound sockets only when provider-side tools are enabled |
 | Harness | CLI or daemon (`codex`, `claude`, `opencode`, `gemini`) | Keeps conversation state, holds API keys or OAuth tokens, and spawns child commands and MCP servers |
-| Sandbox | Optional kernel boundary (`bwrap`, Seatbelt, Landlock, container, microVM) | Restricts sockets, files, and syscalls for child commands, or occasionally wraps the harness itself |
+| Sandbox | Optional kernel boundary (Bubblewrap/`bwrap`, Seatbelt, Landlock, container, microVM) | Restricts sockets, files, and syscalls for child commands (including [browser-use agents](/agents.net/stack/browser-and-computer-use/)), or occasionally wraps the harness itself |
 | Editor or client | VS Code, Zed, web UI, or CLI remote client | Talks to the harness over HTTP, WebSockets, or ACP over `stdio`; under ACP, executes terminal and file callbacks on the user's laptop |
 
 ## Six traffic flows to separate
@@ -55,13 +57,22 @@ When you audit a harness, map every observed `connect()` syscall into one of six
 | Flow | Initiator | Typical targets | Main failure mode |
 | --- | --- | --- | --- |
 | Flow 1: Model API | Harness | `api.openai.com`, `api.anthropic.com`, Vertex, local vLLM | Context bloat (`21` to `50 KB` per two-word prompt) and credential theft via prompt injection |
-| Flow 2: Local tools | Child shell (`bash`, `git`, `curl`, `npm`) | Arbitrary internet IPs, `127.0.0.1`, LAN, cloud IMDS | Full host-network access when no empty `netns` isolates the child |
+| Flow 2: Local tools | Child shell (`bash`, `git`, `curl`, `npm`, headless browser) | Arbitrary internet IPs, `127.0.0.1`, LAN, cloud IMDS | Full host-network access when no empty Linux network namespace (`netns`) isolates the child |
 | Flow 3: Provider tools | Model vendor's cloud | Public URLs, remote MCP servers | Traffic leaves from vendor cloud IPs and never touches your local firewall or `strace` |
-| Flow 4: MCP, A2A, and UCP | Harness or MCP child | Local `stdio` pipes, Streamable HTTP MCP, A2A peer agents, UCP merchants | Unverified schemas, broad OAuth scopes, webhook SSRF, and unsigned checkout actions |
-| Flow 5: Client control | IDE, browser, CLI client | `127.0.0.1` HTTP/WS server or `stdio` ACP pipe | Missing auth or permissive `localhost` CORS turns any open browser tab into local RCE |
+| Flow 4: MCP, A2A, PAP, and UCP | Harness or MCP child | Local `stdio` pipes, Streamable HTTP MCP, A2A peer agents, PAP sessions, UCP merchants | Unverified schemas, broad OAuth scopes, Server-Side Request Forgery (SSRF) in webhooks, and unsigned checkout actions |
+| Flow 5: Client control | IDE, browser, CLI client | `127.0.0.1` HTTP/WS server or `stdio` ACP pipe | Missing auth or permissive `localhost` Cross-Origin Resource Sharing (CORS) lets any open webpage run `fetch("http://127.0.0.1:<port>/...")`, turning a browser tab into local Remote Code Execution (RCE) |
 | Flow 6: Control plane | Harness startup code | Telemetry, model catalogs, feature flags, update checks | Silent TLS calls that fire even when you override the model URL to `127.0.0.1` |
 
 When an incident happens, the first question is always which flow carried the packet. Blocking Flow 2 inside a sandbox does nothing if the attacker triggers Flow 3 on the provider's cloud, or walks through Flow 5 from a browser tab.
+
+<details class="self-check">
+  <summary>Check your understanding (2 quick questions)</summary>
+
+  1. **You point an agent at a local model server on `127.0.0.1`. Can traffic still leave your laptop?**
+     Yes. Flow 6 (telemetry, model catalogs, auto-updaters) and Flow 2 (child shell commands) open their own sockets on the host network stack unless an OS sandbox blocks them.
+  2. **Why does an empty Linux `netns` around child tools not stop Flow 3?**
+     Flow 3 happens inside the model provider's cloud when Flow 1 enables provider-side tools such as `web_fetch` or `url_context`. Those connections never originate from your host kernel.
+</details>
 
 ## Verify this yourself
 

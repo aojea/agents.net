@@ -5,7 +5,7 @@ description: "How dedicated LLM and agent gateways centralize authentication, au
 
 import LlmGatewayDiagram from '../../../components/diagrams/LlmGatewayDiagram.astro';
 
-In [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/), we saw why intercepting HTTPS with a MITM CA proxy is painful: every runtime maintains its own trust store, static Rust binaries with `webpki-roots` reject custom CAs, and pinned clients fail closed.
+As we will test hands-on in [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/), intercepting HTTPS with a MITM CA proxy is painful: every runtime maintains its own trust store, static Rust binaries with `webpki-roots` reject custom CAs, and pinned clients fail closed.
 
 Yet for Flow 1 (Model APIs) and Flow 4 (remote MCP, A2A, and UCP), you rarely need TLS MITM at all. Because agent harnesses already let you configure `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, or custom MCP URLs, you can put a dedicated LLM and agent gateway in the path as a first-class L7 origin.
 
@@ -27,8 +27,17 @@ That design choice solves four hard networking problems at once:
 Traditional reverse proxies route stateless HTTP requests round-robin by path and rate-limit by requests per second (RPS). Agent traffic breaks both assumptions:
 
 - Limits have to track tokens and concurrent streams, since one `POST /v1/responses` can carry `50 KB` of context (as we measured on Codex CLI) and stream for 90 seconds. An RPS counter misses both cost and open-stream pressure.
-- Self-hosted inference servers (vLLM, SGLang, TensorRT-LLM) need stateful GPU routing because round-robin load balancing destroys KV-cache prefix reuse and queues prompts behind busy replicas. In Kubernetes, the Gateway API Inference Extension (GAIE) and GAIA (*Gateway for AI and Agents*) introduce `InferencePool` and an Endpoint Picker (`EPP` over Envoy `ext_proc`) that routes requests to the replica with matching KV-cache prefixes, loaded LoRA adapters, and low queue depth, paired with authorization policies such as `XAccessPolicy`.
+- Self-hosted inference servers (vLLM, SGLang, TensorRT-LLM) waste GPU compute under round-robin load balancing because each new prompt misses the warm KV-cache prefix on the replica that served the previous turn and piles up behind busy queues.
+- In Kubernetes, the Gateway API Inference Extension (GAIE) and GAIA (*Gateway for AI and Agents*) solve this with `InferencePool` and an Endpoint Picker (`EPP` over Envoy `ext_proc`), steering requests to the replica with matching KV-cache prefixes, loaded LoRA adapters, and low queue depth, paired with `XAccessPolicy` authorization.
 - Modern agent gateways also mediate Flow 4 endpoints by parsing JSON-RPC `tools/call` on MCP servers, enforcing per-tool allowlists, validating OAuth audience claims (`aud`), and gating A2A, PAP, or UCP calls alongside Flow 1.
+
+## Operating long-lived SSE, WebSocket, and MCP streams
+
+Agent connections behave more like long-lived interactive sessions than quick REST calls, creating three operational pitfalls in gateways and load balancers:
+
+- Thinking-pause idle drops: reasoning models and MCP Streamable HTTP (`GET /mcp`) streams often sit silent for 30 to 180 seconds between chunks. Standard proxy or NAT idle timeouts (`proxy_read_timeout`, Envoy `stream_idle_timeout`, Cloud NAT TCP idle) drop the stream mid-answer unless you raise stream idle limits and emit SSE comment heartbeats (`: keepalive\n\n`), HTTP/2 `PING` frames, or TCP keepalives.
+- Retry storms and connection exhaustion: mid-stream drops or `429`/`529` responses cause client SDKs to replay 50 KB+ contexts across concurrent agents. Without jittered backoff and idempotency keys, retries can trigger duplicate tool calls and exhaust ephemeral ports (`ip_local_port_range`) or Linux `nf_conntrack` tables on dense agent nodes.
+- WebSocket upgrade quirks: browsers do not run a CORS preflight on `Upgrade: websocket`, so any gateway or local daemon accepting WebSockets must validate `Origin` explicitly (the root cause behind several local agent takeover bugs). Behind HTTP/2 proxies, check whether your data plane supports RFC 8441 Extended `CONNECT` or must downgrade WebSockets to HTTP/1.1.
 
 ## Self-hosted data planes vs. managed routing SaaS
 
@@ -41,7 +50,7 @@ Many gateways exist across the ecosystem, and common deployments fall into two b
 
 ## What an LLM gateway does not fix on its own
 
-Remember the [DGT Spain and ARTEX case study](/agents.net/case-studies/dgt-artex/). Putting an LLM gateway in front of Flow 1 governs model calls, yet does nothing to stop a child shell (Flow 2), a local `stdio` MCP server (Flow 4), or background telemetry (Flow 6) from dialing the internet directly.
+As shown later in the [DGT Spain and ARTEX case study](/agents.net/case-studies/dgt-artex/), putting an LLM gateway in front of Flow 1 governs model calls, yet does nothing to stop a child shell (Flow 2), a local `stdio` MCP server (Flow 4), or background telemetry (Flow 6) from dialing the internet directly.
 
 A complete server posture pairs both layers: an LLM and agent gateway for L7 authentication, authorization, Flow 3 filtering, and provider credential injection, backed by an empty `netns` and egress PEP (such as `aojea/agents.net` or OpenShell) so the agent cannot bypass the gateway.
 
@@ -55,7 +64,7 @@ We checked in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea
 - `agentgateway-linux-amd64` SHA-256: `7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c`
 - `agentgateway-linux-arm64` SHA-256: `7eeb2ae5cd373e01a01decff8372191011cecbde9134b63325a43246b6a42a8a`
 
-Run it on Linux:
+Run it on Linux (`amd64` or `arm64`; caches the verified binary under `/tmp/agentgateway-v1.9.0`):
 
 ```bash
 bash probes/maas-gateway/probe_real_gateway.sh
@@ -140,4 +149,13 @@ request ... route=default/gemini-stage2-virtual-origin endpoint=generativelangua
 
 The client never held the real `x-goog-api-key` and never installed a custom root CA, yet `agentgateway` blocked Flow 3 `url_context` in `0ms` before opening any outbound socket and streamed a real `HTTP/1.1 200 OK` SSE reply from Google in `250ms`. You can apply the same pattern to `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, or Bedrock by loading disposable credentials into an out-of-repo copy of `agentgateway.yaml` (`backendAuth.key.value.file` or AWS STS credentials).
 
-Next chapter: [ACP, MCP, A2A, PAP, UCP, and cloud calls](/agents.net/stack/agent-protocols/).
+<details class="self-check">
+  <summary>Check your understanding (2 quick questions)</summary>
+
+  1. **How does a virtual-origin gateway inspect prompts and inject API keys without installing a custom MITM CA inside the sandbox?**
+     The agent configures its provider base URL (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) to point directly at the gateway (or a local `AF_UNIX` capability socket), so the gateway acts as the legitimate L7 server and opens standard verified TLS upstream.
+  2. **Why does a 60-second proxy idle timeout break reasoning models even when the model is still working?**
+     During long reasoning pauses or MCP waiting periods, no bytes cross the SSE connection, causing L4/L7 intermediaries to close the TCP stream unless idle timeouts are raised or keepalive comments/HTTP/2 PINGs are sent.
+</details>
+
+Next chapter: [ACP, MCP, A2A, PAP, and UCP](/agents.net/stack/agent-protocols/).

@@ -3,9 +3,14 @@ title: Google Gemini CLI Live Audit
 description: "Live strace audit and bundled Seatbelt profile inspection of Google Gemini CLI v0.74.1."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
-Note on Google's CLI lineup: since June 2026, Google moved free, Google AI Pro, and Ultra users from Node.js Gemini CLI to the native Go [Antigravity CLI (`agy`)](/agents.net/audits/antigravity-cli/), while keeping `@google/gemini-cli` maintained for enterprise Gemini Code Assist and paid API-key deployments. We audit both because they run different runtimes, TLS stacks, and sandboxes.
+<div class="layer-meta"><span>Live + Source</span><span>v0.74.1</span><span>Linux + macOS Seatbelt</span><span>Stage 1 + Stage 2</span></div>
+
+<Aside type="note" title="Google CLI lineup">
+Since June 2026, Google moved free, Google AI Pro, and Ultra users from Node.js Gemini CLI to the native Go [Antigravity CLI (`agy`)](/agents.net/audits/antigravity-cli/), while keeping `@google/gemini-cli` maintained for enterprise Gemini Code Assist and paid API-key deployments. We audit both because they run different runtimes, TLS stacks, and sandboxes.
+</Aside>
 
 ## Three sharpest findings (`gemini-cli 0.74.1`)
 
@@ -15,7 +20,7 @@ Note on Google's CLI lineup: since June 2026, Google moved free, Google AI Pro, 
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-gemini.cast" title="Live Audit: Google Gemini CLI v0.74.1" posterSec={6.5} />
+<TerminalCast src="/casts/audit-gemini.cast" title="Live audit of Google Gemini CLI v0.74.1" posterSec={2.5} />
 
 ## Experiment 1. Non-interactive `-p "say ok"` under `strace`
 
@@ -108,3 +113,5 @@ GEMINI_JS=/path/to/gemini.js bash probes/gemini-cli/run_audit.sh
 # Optional Stage 2 live authenticated capture (key is never printed or logged):
 GEMINI_JS=/path/to/gemini.js GEMINI_API_KEY_FILE=/path/to/key bash probes/gemini-cli/run_audit.sh
 ```
+
+Next: [OpenClaw and OpenShell Audit](/agents.net/audits/openclaw-openshell/).

@@ -72,7 +72,7 @@ const isEs = lang === 'es';
     <rect x="276" y="218" width="242" height="72" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.25" />
     <text x="290" y="240" fill="var(--diag-amber)" font-size="10" font-weight="700" class="mono">{isEs ? 'PLANO DE EJECUCIÓN NO FIABLE' : 'UNTRUSTED EXECUTION PLANE'}</text>
     <text x="290" y="258" fill="var(--diag-text)" font-size="12.5" font-weight="600">{isEs ? 'Shell, código y navegador' : 'Shell, Code & Browser Tools'}</text>
-    <text x="290" y="275" fill="var(--diag-muted)" font-size="10.5" class="mono">bash · git · curl · npm · playwright</text>
+    <text x="290" y="275" fill="var(--diag-muted)" font-size="9.8" class="mono">bash · git · curl · npm · playwright</text>
 
     <!-- Spawn arrows from Harness to children -->
     <path d="M 335 162 L 335 186 L 141 186 L 141 212" fill="none" stroke="var(--diag-line)" stroke-width="1.35" stroke-dasharray="4 3" marker-end="url(#arr-muted)" />
@@ -98,7 +98,7 @@ const isEs = lang === 'es';
     <!-- Flow 3: Provider-Side Cloud Tools -->
     <rect x="572" y="138" width="288" height="66" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.25" stroke-dasharray="4 3" />
     <text x="586" y="157" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 3 · HERRAMIENTAS DEL PROVEEDOR' : 'FLOW 3 · PROVIDER-SIDE TOOLS'}</text>
-    <text x="586" y="175" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Web pública y MCP remoto desde su nube' : 'Public Web & Remote MCP from Vendor Cloud'}</text>
+    <text x="586" y="175" fill="var(--diag-text)" font-size="11.2" font-weight="600">{isEs ? 'Web pública y MCP remoto desde su nube' : 'Public Web & Remote MCP from Vendor Cloud'}</text>
     <text x="586" y="191" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'web_search · web_fetch · url_context (sin strace)' : 'web_search · web_fetch · url_context (no local strace)'}</text>
 
     <!-- Arrow Flow 1 -> Flow 3 (originates in provider cloud!) -->

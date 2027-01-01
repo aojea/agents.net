@@ -48,7 +48,7 @@ const isEs = lang === 'es';
     <g transform="translate(32, 166)">
       <rect width="382" height="42" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
       <text x="12" y="18" fill="var(--diag-rose)" font-size="10.5" font-weight="700" class="mono">{isEs ? 'FUGA 1 · DNS (UDP/53)' : 'LEAK 1 · DNS (UDP/53)'}</text>
-      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Consultas directas y exfiltración en subdominios (dig)' : 'Direct resolver queries & data exfil in DNS labels (dig / nslookup)'}</text>
+      <text x="12" y="34" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Consultas directas y exfiltración en subdominios (dig)' : 'Direct resolver queries & DNS label exfil (dig / nslookup)'}</text>
     </g>
 
     <g transform="translate(32, 216)">
@@ -103,7 +103,7 @@ const isEs = lang === 'es';
       {isEs ? 'TCP/IP en espacio de usuario + DNS virtual (198.18.0.0/15)' : 'Userspace TCP/IP + Virtual DNS (198.18.0.0/15)'}
     </text>
     <text x="482" y="232" fill="var(--diag-muted)" font-size="10.5">
-      {isEs ? 'Traduce cada socket del guest de vuelta a su nombre DNS original' : 'Maps every guest socket back to its original DNS name'}
+      {isEs ? 'Traduce cada socket del invitado a su nombre DNS original' : 'Maps every guest socket back to its original DNS name'}
     </text>
 
     <!-- Arrow down -->

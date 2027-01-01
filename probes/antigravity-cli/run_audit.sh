@@ -19,10 +19,27 @@ WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/agy-audit.XXXXXX")"
 mkdir -p "${WORKDIR}/home" "${WORKDIR}/work"
 PROXY_PID=""
 cleanup() {
-  [[ -n "${PROXY_PID}" ]] && kill "${PROXY_PID}" 2>/dev/null || true
+  if [[ -n "${PROXY_PID}" ]]; then
+    kill "${PROXY_PID}" 2>/dev/null || true
+    wait "${PROXY_PID}" 2>/dev/null || true
+  fi
   rm -rf "${WORKDIR}"
 }
 trap cleanup EXIT
+
+pick_free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+}
+
+wait_listen() {
+  local port="$1"
+  for _ in $(seq 1 40); do
+    ss -tln 2>/dev/null | grep -q ":${port} " && return 0
+    sleep 0.05
+  done
+  echo "error: local proxy failed to listen on 127.0.0.1:${port}" >&2
+  return 1
+}
 
 echo "=== 1. Binary version, ELF/TLS classification (elfscan) ==="
 env -i PATH=/usr/bin:/bin HOME="${WORKDIR}/home" "${AGY_BIN}" --version
@@ -31,29 +48,31 @@ env -i PATH=/usr/bin:/bin HOME="${WORKDIR}/home" "${AGY_BIN}" --version
 echo
 echo "=== 2. Cold unauthenticated startup through local CONNECT proxy + SSLKEYLOGFILE ==="
 (cd "${REPO_ROOT}/probes/case-studies/artex-lab" && go build -o "${WORKDIR}/sim" .)
-"${WORKDIR}/sim" -mode proxy -listen 127.0.0.1:18899 >"${WORKDIR}/proxy.log" 2>&1 &
+PROXY_PORT="$(pick_free_port)"
+"${WORKDIR}/sim" -mode proxy -listen "127.0.0.1:${PROXY_PORT}" >"${WORKDIR}/proxy.log" 2>&1 &
 PROXY_PID=$!
-sleep 0.4
+wait_listen "${PROXY_PORT}"
 
 (cd "${WORKDIR}/work" && timeout 10 strace -f -e trace=network,execve -s 160 -o "${WORKDIR}/proxy.strace" \
   env -i PATH=/usr/bin:/bin \
     HOME="${WORKDIR}/home" \
     XDG_CONFIG_HOME="${WORKDIR}/home/.config" \
     XDG_CACHE_HOME="${WORKDIR}/home/.cache" \
-    HTTPS_PROXY="http://127.0.0.1:18899" \
-    HTTP_PROXY="http://127.0.0.1:18899" \
+    HTTPS_PROXY="http://127.0.0.1:${PROXY_PORT}" \
+    HTTP_PROXY="http://127.0.0.1:${PROXY_PORT}" \
     SSLKEYLOGFILE="${WORKDIR}/agy.keys" \
     "${AGY_BIN}" --no-server -p "say ok" >"${WORKDIR}/out.txt" 2>"${WORKDIR}/err.txt" || true)
 sleep 0.6
 kill "${PROXY_PID}" 2>/dev/null || true
+wait "${PROXY_PID}" 2>/dev/null || true
 PROXY_PID=""
 
 echo "--- agy stderr ---"
 head -n 5 "${WORKDIR}/err.txt"
-echo "--- local CONNECT proxy log (exact outbound hostnames before login) ---"
+echo "--- local CONNECT proxy log (outbound hostnames before login) ---"
 cat "${WORKDIR}/proxy.log"
-echo "--- direct non-proxy TCP/443 connects during HTTPS_PROXY run ---"
-DIRECT_443=$(grep -c 'sin_port=htons(443)' "${WORKDIR}/proxy.strace" || true)
+echo "--- direct non-proxy TCP/443 connects during HTTPS_PROXY run (IPv4 + IPv6) ---"
+DIRECT_443=$(grep -Ec 'sin6?_port=htons\(443\)' "${WORKDIR}/proxy.strace" || true)
 echo "direct_443_connects=${DIRECT_443}"
 echo "--- background updater child execve ---"
 grep 'bg-updater' "${WORKDIR}/proxy.strace" | head -n 2 || true
@@ -76,29 +95,31 @@ if [[ -n "${GEMINI_API_KEY_FILE:-}" && -f "${GEMINI_API_KEY_FILE}" ]]; then
   echo "=== 4. Stage 2 live authenticated run (modelProvider=gemini + GEMINI_API_KEY) ==="
   KEY="$(tr -d '\r\n' < "${GEMINI_API_KEY_FILE}")"
   MODEL="${AGY_MODEL:-gemini-api://gemini-2.5-flash-lite}"
-  "${WORKDIR}/sim" -mode proxy -listen 127.0.0.1:18904 >"${WORKDIR}/stage2-proxy.log" 2>&1 </dev/null &
+  STAGE2_PORT="$(pick_free_port)"
+  "${WORKDIR}/sim" -mode proxy -listen "127.0.0.1:${STAGE2_PORT}" >"${WORKDIR}/stage2-proxy.log" 2>&1 </dev/null &
   PROXY_PID=$!
-  sleep 0.3
+  wait_listen "${STAGE2_PORT}"
   (cd "${WORKDIR}/work" && timeout -k 2 25 strace -f -e trace=network -s 160 -o "${WORKDIR}/stage2.strace" \
     env -i PATH=/usr/bin:/bin \
       HOME="${WORKDIR}/home" XDG_CONFIG_HOME="${WORKDIR}/home/.config" XDG_CACHE_HOME="${WORKDIR}/home/.cache" \
       GEMINI_API_KEY="${KEY}" \
-      HTTPS_PROXY="http://127.0.0.1:18904" HTTP_PROXY="http://127.0.0.1:18904" \
+      HTTPS_PROXY="http://127.0.0.1:${STAGE2_PORT}" HTTP_PROXY="http://127.0.0.1:${STAGE2_PORT}" \
       "${AGY_BIN}" --no-server --settings '{"modelProvider":"gemini"}' --model "${MODEL}" \
         -p "Reply with the single word OK" </dev/null >"${WORKDIR}/stage2.out" 2>"${WORKDIR}/stage2.err" || true)
-  kill -9 "${PROXY_PID}" 2>/dev/null || true
+  kill "${PROXY_PID}" 2>/dev/null || true
+  wait "${PROXY_PID}" 2>/dev/null || true
   PROXY_PID=""
   echo "--- Stage 2 stdout ---"
   sed "s|${KEY}|<REDACTED>|g" "${WORKDIR}/stage2.out" | head -n 5
   echo "--- Stage 2 CONNECT targets ---"
   cat "${WORKDIR}/stage2-proxy.log"
-  echo "stage2_direct_443_connects=$(grep -c 'sin_port=htons(443)' "${WORKDIR}/stage2.strace" || true)"
+  echo "stage2_direct_443_connects=$(grep -Ec 'sin6?_port=htons\(443\)' "${WORKDIR}/stage2.strace" || true)"
 
   echo
   echo "=== 5. Stage 2 --sandbox kernel primitives and ambient secret inheritance ==="
   echo "host_netns=$(readlink /proc/self/ns/net)"
   (cd "${WORKDIR}/work" && timeout -k 2 35 strace -f -e trace=execve,prctl,seccomp -s 160 -o "${WORKDIR}/sb.strace" \
-    env -i PATH=/usr/local/bin:/usr/bin:/bin \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
       HOME="${WORKDIR}/home" XDG_CONFIG_HOME="${WORKDIR}/home/.config" XDG_CACHE_HOME="${WORKDIR}/home/.cache" \
       GEMINI_API_KEY="${KEY}" AUDIT_DUMMY_SECRET="audit-dummy-value-123" \
       "${AGY_BIN}" --sandbox --dangerously-skip-permissions --no-server \

@@ -7,6 +7,14 @@ import AuditScorecardDiagram from '../../../../components/diagrams/AuditScorecar
 
 Pasamos seis plataformas de agentes de IA por la misma batería de pruebas en Linux con `strace`, `ss`, API falsa, proxy y `/proc`. Seis binarios se ejecutaron en pruebas reales en Linux (`codex-cli 0.180.0`, `@anthropic-ai/sandbox-runtime 0.0.83`, `opencode 2.7.0`, `agy 1.6.7`, `gemini-cli 0.74.1` y `openshell 0.1.15`), combinados con revisión de código fuente en commits fijados para `claude-code v2.1.358`, `sandbox-runtime v0.0.84`, `openclaw v2026.12.25` y `NemoClaw v0.1.3`.
 
+Cómo leer las cinco columnas de la matriz (consulta el [Glosario](/agents.net/es/glossary/) para cualquier sigla):
+
+- `netns` vacío (Linux): si las herramientas de shell se ejecutan en un namespace de red aislado sin rutas del host ([Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/)).
+- Bloqueo `AF_VSOCK`: si los filtros `seccomp` del kernel bloquean sockets de VM además de TCP/UDP directos ([Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/)).
+- Sin secretos en hijo: si las claves API se quedan en un proxy o pasarela externa en vez del entorno del shell hijo ([AuthN, AuthZ y credenciales](/agents.net/es/stack/identity-and-credentials/)).
+- Sin Flujo 6 oculto: si el CLI permanece callado al arrancar en vez de contactar telemetría, catálogos o actualizadores al apuntar a `127.0.0.1` ([Seis flujos de tráfico](/agents.net/es/stack/overview/)).
+- Auth servidor local: si los servidores locales HTTP/WebSocket exigen credenciales y frenan peticiones CORS del navegador ([ACP, MCP, A2A, PAP y UCP](/agents.net/es/stack/agent-protocols/)).
+
 <AuditScorecardDiagram lang="es" />
 
 ## Política práctica para portátiles de desarrollo desde mañana
@@ -23,14 +31,14 @@ Si gestionas la seguridad de portátiles corporativos y buscas reglas concretas 
 
 1. Todos los clientes de programación abrieron conexiones TLS en segundo plano aunque los apuntásemos a `127.0.0.1` o los arrancásemos sin autenticar. Enviar `"say ok"` a un servidor local disparó llamadas a `ab.chatgpt.com` y `github.com` en Codex (`--ephemeral`), a `models.opencode.ai` más escaneos locales en los puertos `11434`, `1234` y `8000` en OpenCode (`autoupdate: false`), y a `play.googleapis.com` en Gemini CLI; Antigravity CLI (`agy`) en frío sin sesión conectó a `play.googleapis.com` y lanzó `--bg-updater` contra Cloud Run.
 2. Un prompt de dos palabras manda entre 21 y 50 KB en el primer POST. Codex envió `50.265` bytes, Gemini CLI `31.291` bytes y OpenCode `21.750` bytes seguidos de una segunda llamada de `2.114` bytes para resumir el título.
-3. Los sandboxes del sistema operativo aíslan bien los sockets, pero siguen heredando secretos del entorno. Tanto `codex sandbox linux` como `srt` crearon un `netns` vacío, dejaron `CapEff` a cero y bloquearon `AF_VSOCK` con `EPERM`, y aun así expusieron `AUDIT_DUMMY_SECRET` al hijo. Sacar las claves del proceso exige un proxy de frontera (`codex-responses-api-proxy`, `srt proxy` o la pasarela de OpenShell).
+3. Los sandboxes del sistema operativo aíslan bien los sockets, pero siguen heredando secretos del entorno. `codex sandbox linux`, `srt` y `agy --sandbox` crearon un `netns` vacío y dejaron `CapEff` a cero (con `codex` y `srt` bloqueando además `AF_VSOCK` con `EPERM`), y los tres expusieron `AUDIT_DUMMY_SECRET` en el entorno del hijo. Sacar las claves del proceso exige un proxy de frontera (`codex-responses-api-proxy`, `srt proxy` o la pasarela de OpenShell).
 4. Los controles en espacio de aplicación fallan justo donde aguantan los límites del kernel. El historial de CVEs de WebSocket y SSRF de OpenClaw (`CVE-2026-25253`, `CVE-2026-26324`) y la antigua API local sin contraseña de OpenCode (`CVE-2026-22812`) explican el giro hacia contraseñas autogeneradas, validación de IPs tras DNS (`resolved-address-guard.ts`) y pasarelas de SO como OpenShell.
 
 ## Tabla comparativa detallada
 
 | Capacidad | OpenAI Codex CLI (`0.180.0`) | Claude Code / `srt` (`0.0.83` / `v0.0.84`) | OpenCode (`v2.7.0`) | Google Antigravity CLI (`agy 1.6.7`) | Google Gemini CLI (`0.74.1`) | OpenClaw (`v2026.12.25`) + OpenShell (`0.1.15`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `netns` por defecto en Linux | `netns` vacío + `seccomp` (`EPERM` en IP/vsock) | `netns` vacío (`bwrap`) + puentes `socat` + `seccomp` (`EPERM` en `AF_UNIX`/`AF_VSOCK`) | `netns` del host (sin sandbox propio) | `netns` del host por defecto; `--sandbox` opcional crea `netns` vacío (solo `lo:`) + `CapEff=0` + supervisor `seccomp_unotify` | `netns` del host salvo `--sandbox` (`docker`/`podman`/`runsc`) o `security.toolSandboxing` (`bwrap`) | OpenClaw: solo controles en JS; OpenShell: `netns` aislado + Landlock + `seccomp_notify` |
+| `netns` por defecto en Linux | `netns` vacío + `seccomp` (`EPERM` en IP/vsock) | `netns` vacío (`bwrap`) + puentes `socat` + `seccomp` (`EPERM` en `AF_UNIX`/`AF_VSOCK`) | `netns` del host (sin sandbox propio) | `netns` del host por defecto; `--sandbox` opcional crea `netns` vacío (solo `lo:`) + `CapEff=0` + supervisor `seccomp_unotify` | `netns` del host salvo `--sandbox` (`docker`/`podman`/`runsc`) o `security.toolSandboxing` (`bwrap`) | OpenClaw: solo controles en JS; OpenShell: `netns` aislado + Landlock + `seccomp_unotify` |
 | Salida de red dentro del sandbox | `network_access=true` devuelve al hijo al `netns` del host y expone `127.0.0.1` | Proxies HTTP (`:3128`) y SOCKS5 (`:1080`) en el host con credenciales por ejecución | Red completa del host por defecto | Respeta `HTTPS_PROXY` (`0` conexiones directas a `:443` en Fase 2 y `--bg-updater`); `--remote-agent` y `--remote-control` opcionales | Contenedor `--internal` + `GEMINI_SANDBOX_PROXY_COMMAND` (`:8877`); Seatbelt `*-proxied` fija salida a `:8877` | Proxy HTTP CONNECT y L7 en el supervisor ligado a la ruta del binario, con terminación TLS automática |
 | Primer POST para `"say ok"` | `50.265` bytes (`/v1/responses`) | No medido en ejecución real (revisado en código fuente fijado) | `21.750` bytes + `2.114` bytes (`/v1/chat/completions`) | Verificado en Fase 2 real (`generativelanguage.googleapis.com:443`) con `--settings '{"modelProvider":"gemini"}'` + `GEMINI_API_KEY` | `31.291` bytes (`:streamGenerateContent`) | Enrutado por la pasarela según proveedor |
 | Flujo 6 medido con API local / arranque en frío | `ab.chatgpt.com`, `github.com` | Depende del CLI de Claude Code (`api.anthropic.com`, `claude.ai`, `downloads.claude.ai`) | `models.opencode.ai` + sondeos en `loopback` (`:11434`, `:1234`, `:8000`) | `play.googleapis.com:443` + `--bg-updater` a `antigravity-cli-auto-updater-*.us-central1.run.app:443` | `play.googleapis.com` | `openshell policy lint`: 0 conexiones `AF_INET`; `status` exige `ca.crt` mTLS antes de abrir conexión |
@@ -45,3 +53,5 @@ Si gestionas la seguridad de portátiles corporativos y buscas reglas concretas 
 - [Google Antigravity CLI (`agy v1.6.7`)](/agents.net/es/audits/antigravity-cli/)
 - [Google Gemini CLI (`v0.74.1`)](/agents.net/es/audits/gemini-cli/)
 - [OpenClaw (`v2026.12.25`) y OpenShell (`v0.1.15`)](/agents.net/es/audits/openclaw-openshell/)
+
+Siguiente: revisa el método en dos fases detrás de estas mediciones en [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/).

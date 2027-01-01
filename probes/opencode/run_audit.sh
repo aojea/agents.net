@@ -37,7 +37,7 @@ SERVE_PORT=40961
 "${OPENCODE_BIN}" serve --port "${SERVE_PORT}" > "${WORKDIR}/serve.log" 2>&1 &
 SRV_PID=$!
 for _ in $(seq 1 50); do
-  if curl -sS --max-time 1 "http://127.0.0.1:${SERVE_PORT}/global/health" >/dev/null 2>&1; then
+  if curl --noproxy '*' -sS --max-time 1 "http://127.0.0.1:${SERVE_PORT}/global/health" >/dev/null 2>&1; then
     break
   fi
   sleep 0.2
@@ -47,19 +47,19 @@ echo "--- listening socket (ss -tlnp) ---"
 ss -tlnp 2>/dev/null | grep "${SERVE_PORT}" || true
 
 echo "--- GET /api/v2/health and /doc without credentials ---"
-curl -sS -i --max-time 3 "http://127.0.0.1:${SERVE_PORT}/api/v2/health" | head -n 12 || true
+curl --noproxy '*' -sS -i --max-time 3 "http://127.0.0.1:${SERVE_PORT}/api/v2/health" | head -n 12 || true
 echo
-curl -sS -i --max-time 3 "http://127.0.0.1:${SERVE_PORT}/doc" | head -n 8 || true
+curl --noproxy '*' -sS -i --max-time 3 "http://127.0.0.1:${SERVE_PORT}/doc" | head -n 8 || true
 echo
 echo "--- opencode api probe against server with auto-generated password ---"
 "${OPENCODE_BIN}" api --server "http://127.0.0.1:${SERVE_PORT}" GET /global/health 2>&1 | head -n 10 || true
 "${OPENCODE_BIN}" api --server "http://127.0.0.1:${SERVE_PORT}" GET /config 2>&1 | head -n 10 || true
 
 echo "--- CORS check: Origin https://evil.example ---"
-curl -sS -i -H "Origin: https://evil.example" "http://127.0.0.1:${SERVE_PORT}/api/v2/health" | grep -iE '^(HTTP/|access-control|vary)' || true
+curl --noproxy '*' -sS -i -H "Origin: https://evil.example" "http://127.0.0.1:${SERVE_PORT}/api/v2/health" | grep -iE '^(HTTP/|access-control|vary)' || true
 
 echo "--- CORS check: Origin http://localhost:3000 ---"
-curl -sS -i -H "Origin: http://localhost:3000" "http://127.0.0.1:${SERVE_PORT}/api/v2/health" | grep -iE '^(HTTP/|access-control|vary)' || true
+curl --noproxy '*' -sS -i -H "Origin: http://localhost:3000" "http://127.0.0.1:${SERVE_PORT}/api/v2/health" | grep -iE '^(HTTP/|access-control|vary)' || true
 
 kill "${SRV_PID}" 2>/dev/null || true
 wait "${SRV_PID}" 2>/dev/null || true
@@ -79,11 +79,11 @@ for _ in $(seq 1 50); do
 done
 sleep 0.5
 echo "--- without Basic Auth (/api/v2/health & /doc) ---"
-curl -sS -o /dev/null -w "/api/v2/health HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/api/v2/health"
-curl -sS -o /dev/null -w "/doc HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/doc"
+curl --noproxy '*' -sS -o /dev/null -w "/api/v2/health HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/api/v2/health"
+curl --noproxy '*' -sS -o /dev/null -w "/doc HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/doc"
 echo "--- with Basic Auth (opencode:audit-password-123) ---"
-curl -sS -u "opencode:audit-password-123" -o /dev/null -w "/api/v2/health HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/api/v2/health"
-curl -sS -u "opencode:audit-password-123" -o /dev/null -w "/doc HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/doc"
+curl --noproxy '*' -sS -u "opencode:audit-password-123" -o /dev/null -w "/api/v2/health HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/api/v2/health"
+curl --noproxy '*' -sS -u "opencode:audit-password-123" -o /dev/null -w "/doc HTTP %{http_code}\n" "http://127.0.0.1:${SERVE_AUTH_PORT}/doc"
 
 kill "${SRV_AUTH_PID}" 2>/dev/null || true
 wait "${SRV_AUTH_PID}" 2>/dev/null || true

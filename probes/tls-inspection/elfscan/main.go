@@ -46,29 +46,32 @@ func printReport(rep *ELFReport) {
 	}
 	if rep.GoWriteKeyLogOff != 0 {
 		fmt.Printf("go_writeKeyLog=vaddr:0x%x file_offset:0x%x\n", rep.GoWriteKeyLogVA, rep.GoWriteKeyLogOff)
-		fmt.Printf("go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt %s 0x%x\n",
-			rep.Path, rep.GoWriteKeyLogOff)
+		fmt.Printf("go_bpftrace_cmd=%s\n", formatGoBpftraceCmd(rep.Path, rep.GoWriteKeyLogOff, rep.HasSymtab))
 	}
 	if len(rep.StringHits) > 0 {
 		fmt.Printf("keylog_label_strings=%d\n", len(rep.StringHits))
 	}
 	printedBoringHint := false
-	printedGoPIEHint := false
+	printedGoPIEHint := rep.GoWriteKeyLogOff != 0
 	for _, x := range rep.CodeXrefs {
 		line := fmt.Sprintf("code_xref kind=%s label=%s vaddr=0x%x file_offset=0x%x pattern=%s",
 			x.Kind, x.Label, x.VAddr, x.FileOffset, x.Pattern)
 		if x.CallVA != 0 {
 			line += fmt.Sprintf(" call_vaddr=0x%x call_file_offset=0x%x", x.CallVA, x.CallOffset)
 		}
+		if x.SymtabOverlap {
+			line += " symtab_vaddr_overlap=true"
+		}
 		fmt.Println(line)
 		if !printedGoPIEHint && x.Pattern == "go_pie_writeKeyLog" && x.CallOffset != 0 {
-			fmt.Printf("go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt %s 0x%x\n",
-				rep.Path, x.CallOffset)
+			fmt.Printf("go_bpftrace_cmd=%s\n", formatGoBpftraceCmd(rep.Path, x.CallOffset, false))
 			printedGoPIEHint = true
 		}
 		if !printedBoringHint && x.Pattern == "boringssl_ssl_log_secret" && x.CallOffset != 0 {
-			fmt.Printf("boringssl_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/boringssl_keylog.bt %s 0x%x 0x30 0x30\n",
-				rep.Path, x.CallOffset)
+			fmt.Printf("boringssl_bpftrace_cmd=%s\n", formatBoringSSLBpftraceCmd(rep.Path, x.CallOffset))
+			if x.SymtabOverlap {
+				fmt.Printf("boringssl_symtab_warning=call_file_offset 0x%x overlaps a .symtab virtual address; verify symbol target before attaching\n", x.CallOffset)
+			}
 			printedBoringHint = true
 		}
 	}

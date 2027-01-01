@@ -20,12 +20,15 @@
 # Never prints or logs the API key. Cleans up all temporary files on exit.
 set -euo pipefail
 
-for bin in curl jq strace ss sha256sum; do
+for bin in curl jq strace ss sha256sum python3; do
   if ! command -v "${bin}" >/dev/null 2>&1; then
     echo "missing required binary: ${bin}" >&2
     exit 1
   fi
 done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 if [[ -n "${GEMINI_API_KEY_FILE:-}" ]]; then
   KEY="$(tr -d '\r\n' < "${GEMINI_API_KEY_FILE}")"
@@ -38,7 +41,7 @@ fi
 
 MODEL="${GEMINI_MODEL:-gemini-2.5-flash-lite}"
 FLOW3_TARGET_URL="${FLOW3_TARGET_URL:-https://aojea.github.io/agents.net/}"
-PORT="${GATEWAY_PORT:-18089}"
+PORT="${GATEWAY_PORT:-$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')}"
 
 AGW_VERSION="v1.9.0"
 ARCH="$(uname -m)"
@@ -93,19 +96,38 @@ redact() {
 }
 
 echo "=== 1. Stage 2 Live HTTP/2 200 OK SSE + TLS 1.3 Keylog (${MODEL}) ==="
-SSLKEYLOGFILE="${WORKDIR}/gemini.keys" \
-  curl --noproxy '' -sS -m 30 -D "${WORKDIR}/h1.txt" \
+KEYLOG_ENV=(SSLKEYLOGFILE="${WORKDIR}/gemini.keys")
+env "${KEYLOG_ENV[@]}" curl --noproxy '' -sS -m 30 -D "${WORKDIR}/h1.txt" \
   -X POST "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:streamGenerateContent?alt=sse" \
   -H "Content-Type: application/json" \
   -H "x-goog-api-key: ${KEY}" \
   -d '{"contents":[{"role":"user","parts":[{"text":"Reply with exactly two words: stage2 ok"}]}]}' \
   > "${WORKDIR}/b1.txt"
 
+if [[ ! -s "${WORKDIR}/gemini.keys" ]]; then
+  PRELOAD_SRC="${REPO_ROOT}/probes/tls-inspection/openssl_keylog_preload.c"
+  if command -v cc >/dev/null 2>&1 && [[ -f "${PRELOAD_SRC}" ]]; then
+    cc -shared -fPIC -O2 -Wall -Wextra -Werror \
+      -o "${WORKDIR}/openssl_keylog_preload.so" "${PRELOAD_SRC}" -ldl
+    KEYLOG_ENV+=(LD_PRELOAD="${WORKDIR}/openssl_keylog_preload.so")
+    env "${KEYLOG_ENV[@]}" curl --noproxy '' -sS -m 30 -D "${WORKDIR}/h1.txt" \
+      -X POST "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:streamGenerateContent?alt=sse" \
+      -H "Content-Type: application/json" \
+      -H "x-goog-api-key: ${KEY}" \
+      -d '{"contents":[{"role":"user","parts":[{"text":"Reply with exactly two words: stage2 ok"}]}]}' \
+      > "${WORKDIR}/b1.txt"
+  fi
+fi
+
 tr -d '\r' < "${WORKDIR}/h1.txt" | grep -iE '^(HTTP/|content-type:|alt-svc:|server:)'
 grep '^data:' "${WORKDIR}/b1.txt" | head -n 3 | sed 's/^data: //' \
   | jq -c '{text: .candidates[0].content.parts[0].text, modelVersion: .modelVersion, totalTokenCount: .usageMetadata.totalTokenCount}'
 echo "tls13_keylog_labels:"
-awk '{print "  " $1}' "${WORKDIR}/gemini.keys" | sort | uniq -c
+if [[ -s "${WORKDIR}/gemini.keys" ]]; then
+  awk '{print "  " $1}' "${WORKDIR}/gemini.keys" | sort | uniq -c
+else
+  echo "  (unavailable: curl lacks native SSLKEYLOGFILE and cc fallback did not run)"
+fi
 
 echo
 echo "=== 2. Stage 2 Live Flow 3 Proof (url_context under strace -f) ==="
@@ -185,10 +207,19 @@ chmod 600 "${WORKDIR}/agw-stage2.yaml"
 
 "${AGW_BIN}" -f "${WORKDIR}/agw-stage2.yaml" > "${WORKDIR}/agw.log" 2>&1 &
 AGW_PID=$!
+READY=0
 for _ in $(seq 1 50); do
-  ss -tln 2>/dev/null | grep -q ":${PORT} " && break
+  if ss -tln 2>/dev/null | grep -q ":${PORT} "; then
+    READY=1
+    break
+  fi
   sleep 0.1
 done
+if [[ "${READY}" -ne 1 ]]; then
+  echo "agentgateway failed to bind 127.0.0.1:${PORT}" >&2
+  redact < "${WORKDIR}/agw.log" >&2
+  exit 1
+fi
 
 echo "--- 4a. Flow 3 url_context through agentgateway -> blocked locally in 0ms ---"
 curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/gemini/v1beta/models/${MODEL}:generateContent" \

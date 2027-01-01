@@ -18,10 +18,11 @@
  *   $4 = offsetof(SSL3_STATE, client_random) (0x30 in opencode v2.7.0)
  *
  * 1. Find ssl_log_secret file_offset via the ELF scanner:
- *      go run ./probes/tls-inspection/elfscan /path/to/opencode
+ *      (cd probes/tls-inspection/elfscan && go run . /path/to/opencode)
  * 2. Verify $3 and $4 from `objdump -d` of ssl_log_secret if your version differs.
- * 3. Run this keylogger and redirect to an NSS Key Log file:
- *      sudo bpftrace -q probes/tls-inspection/boringssl_keylog.bt \
+ * 3. Run this keylogger with --unsafe (required by bpftrace for raw offsets on
+ *    stripped binaries) and redirect to an NSS Key Log file:
+ *      sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt \
  *        /path/to/opencode 0x266c4d0 0x30 0x30 > /tmp/opencode.keys
  *
  * Requires CAP_BPF + CAP_PERFMON (or root).

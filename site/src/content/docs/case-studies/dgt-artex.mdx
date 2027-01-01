@@ -3,6 +3,8 @@ title: DGT Spain and ARTEX
 description: "Why operators leak their real IP when running multi-agent harnesses like ARTEX, how to reproduce the leaks and L3 fix locally in containers, and how live honeypots like DraugrTector detect ARTEX."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
+import ArtexTopologyDiagram from '../../../components/diagrams/ArtexTopologyDiagram.astro';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
 In December 2026, Spain's Guardia Civil announced Operation Gridlock: the arrest in Barcelona of a 21-year-old suspect accused of disrupting Spain's traffic authority (DGT) online portal and `miDGT` services using an automated offensive AI framework widely linked in reporting to ARTEX. According to Spanish police statements and press coverage, the suspect operated from his home Wi-Fi connection without hiding his network trail, which allowed investigators to trace the intrusion back to his residence.
@@ -31,20 +33,26 @@ Whether the operator runs a remote cloud LLM or a local model, four concrete net
 3. Relying on proxy environment variables when tools use raw sockets or direct fallback retries. ARTEX enables `ARTEX_SANDBOX_ALLOW_NET_RAW=true` by default for `nmap`, and its bundled `norma` SDK (`tool/webfetch.go:155`, `proxyLikelyErr`) retries a failed proxied TLS handshake once with a direct HTTP client that skips the proxy. Any packet or fallback socket that ignores `HTTP_PROXY` leaves straight from the host IP unless a kernel `netns` or transparent L4 gateway drops direct egress.
 4. DNS and IPv6 split leaks. Even when an operator routes IPv4 HTTP traffic through a proxy or VPN, unisolated UDP 53 queries to the ISP router or dual-stack IPv6 sockets leak the real residential prefix.
 
-## Build a simulated local container lab to prove both leaks and the fix
+## Verify L3 confinement against fallback retries in local containers
 
-You do not need live internet traffic or an offensive deployment to verify these paths. [`probes/case-studies/artex-lab/`](https://github.com/aojea/agents.net/tree/site/probes/case-studies/artex-lab) builds a static `FROM scratch` Go simulator (zero external Go dependencies, zero registry pulls) and launches four containers across two isolated Docker or Podman networks:
+The pinned source code above (`RuoJi6/ARTEX` commit `8f7e6fa9` and `norma` `tool/webfetch.go:155`) documents the Flow 1/Flow 2 split and proxy-less TLS fallback directly. To verify how Linux kernel Layer 3 confinement stops those exact fallback sockets offline without touching the public internet, [`probes/case-studies/artex-lab/`](https://github.com/aojea/agents.net/tree/site/probes/case-studies/artex-lab) compiles a static `FROM scratch` Go lab binary (zero external Go dependencies, zero registry pulls) and launches four containers across two isolated Docker or Podman networks:
 
-| Container | Network and static IP | Role in simulation |
+<ArtexTopologyDiagram />
+
+| Container | Network and static IP | Role in the local L3 confinement lab |
 | --- | --- | --- |
 | `fake-target` | `wan_sim` (`10.89.10.30`) | Local TLS 1.3 server on `target.lab`, plus an intentional TLS-abort trap on `trap.target.lab` with an S3 dual-IP correlation detector |
 | `egress-proxy` | `wan_sim` (`10.89.10.20`) and `confined_net` (`10.89.20.20`) | Dual-homed HTTP `CONNECT` proxy representing a residential proxy or corporate egress gateway |
-| `unconfined-agent` | `wan_sim` (`10.89.10.10`) | Harness on a normal routable network using `HTTPS_PROXY` only; runs both the Flow 1/Flow 2 split and a `webfetch`-style TLS-error direct retry |
-| `confined-agent` | `confined_net` (`10.89.20.10`, `internal: true`) | Identical buggy agent binary placed on an internal-only container network with no direct route to `wan_sim` (only `egress-proxy` is reachable) |
+| `unconfined-agent` | `wan_sim` (`10.89.10.10`) | Harness on a normal routable network configured with `HTTPS_PROXY` env var only; runs both the Flow 1/Flow 2 split and a `webfetch`-style TLS-error direct retry |
+| `confined-agent` | `confined_net` (`10.89.20.10`, `internal: true`) | Identical binary with `HTTPS_PROXY` placed on an internal-only container network with no direct route to `wan_sim` (only `egress-proxy` is reachable) |
 
-<TerminalCast src="/casts/artex-container-lab.cast" title="ARTEX local container lab: Flow 1/2 split, S3 TLS-abort IP leak, and L3 confinement" posterSec={4.5} />
+<Aside type="note" title="Prerequisites">
+  Requires `go >= 1.22`, Docker with the Compose v2 plugin (or Podman with `CONTAINER_ENGINE=podman` and `podman compose`), and a checkout of the `site` branch. Note that `docker-compose.yml` uses subnets `10.89.10.0/24` and `10.89.20.0/24` (adjust if they collide with Podman's default `10.89.0.0/16` pool or a VPN route).
+</Aside>
 
-Run the full multi-container simulation locally (pass `CONTAINER_ENGINE=podman` if you prefer Podman, or run `go test -v -race ./...` inside `probes/case-studies/artex-lab` to check the detector unit tests):
+<TerminalCast src="/casts/artex-container-lab.cast" title="ARTEX local container lab showing Flow 1/2 split, S3 IP leak, and L3 confinement" posterSec={4.5} />
+
+Run the full multi-container confinement lab locally (or run `go test -v -race ./...` inside `probes/case-studies/artex-lab` to check the unit tests):
 
 ```bash
 bash probes/case-studies/artex-lab/run_container_lab.sh
@@ -88,3 +96,5 @@ Three practical limits are worth noting from DraugrTector's own code and publish
 ## Defensive takeaway for security teams
 
 The same split that exposed an attacker running ARTEX on home Wi-Fi breaks corporate agent deployments in reverse: routing `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` through a corporate LLM gateway does nothing to govern where Flow 2 tools, `webfetch` fallback clients, or `stdio` MCP servers connect. Every worker process needs an empty network namespace (no direct NAT route) wired through one mandatory egress gateway (`aojea/agents.net`, OpenShell, or `artex-gateway`-style transparent L4 confinement).
+
+Next: read [Claude Desktop Umber Finch](/agents.net/case-studies/anthropic-umber-finch/).

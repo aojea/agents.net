@@ -85,13 +85,13 @@ PROXY_PORT="$(python3 -c "import json; print(json.load(open('$WORKDIR/proxy-info
 PROXY_REAL_PID="$(python3 -c "import json; print(json.load(open('$WORKDIR/proxy-info.json'))['pid'])")"
 
 echo -n "POST /v1/responses -> "
-curl -sS -X POST -H "Authorization: Bearer fake-from-sandbox" "http://127.0.0.1:$PROXY_PORT/v1/responses" -d '{}'
+curl --noproxy '*' -sS -X POST -H "Authorization: Bearer fake-from-sandbox" "http://127.0.0.1:$PROXY_PORT/v1/responses" -d '{}'
 echo -n "GET /v1/models -> HTTP "
-curl -sS -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:$PROXY_PORT/v1/models"
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:$PROXY_PORT/v1/models"
 echo -n "POST /v1/responses?x=1 -> HTTP "
-curl -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/responses?x=1" -d '{}'
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/responses?x=1" -d '{}'
 echo -n "POST /v1/chat/completions -> HTTP "
-curl -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/chat/completions" -d '{}'
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/chat/completions" -d '{}'
 
 echo -n "secret in /proc/$PROXY_REAL_PID/cmdline: "
 if tr '\0' ' ' < "/proc/$PROXY_REAL_PID/cmdline" 2>/dev/null | grep -q "sk-audit-real-key"; then echo "LEAKED"; else echo "absent"; fi

@@ -73,7 +73,7 @@ const rows: Row[] = [
     color: 'var(--diag-emerald)',
     bg: 'var(--diag-emerald-bg)',
     discovery1: '/.well-known/ucp',
-    discovery2: '+ UCP-Agent header',
+    discovery2: isEs ? '+ cabecera UCP-Agent' : '+ UCP-Agent header',
     authn1: isEs ? 'Perfil JWK + RFC 9421' : 'Profile JWK + RFC 9421',
     authn2: isEs ? 'Firmas HTTP por petición' : 'HTTP Message Signatures',
     authz1: 'JWS merchant_authorization',

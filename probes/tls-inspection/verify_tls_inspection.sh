@@ -120,7 +120,7 @@ if [[ -f /usr/lib/x86_64-linux-gnu/libssl.so.3 ]]; then
   SCAN_TARGETS+=("/usr/lib/x86_64-linux-gnu/libssl.so.3")
 fi
 for extra in "$@"; do
-  SCAN_TARGETS+=("${extra}")
+  SCAN_TARGETS+=("$(readlink -f "${extra}" 2>/dev/null || printf '%s' "${extra}")")
 done
 (cd "${SCRIPT_DIR}/elfscan" && go run . "${SCAN_TARGETS[@]}")
 
@@ -135,13 +135,13 @@ PIDS+=($!)
 MITM_PORT="$(wait_port "${WORKDIR}/mitm.port")"
 
 echo "--- A: curl through MITM proxy WITHOUT trusting mitm-ca.crt ---"
-env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u no_proxy -u NO_PROXY \
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY \
   https_proxy="http://127.0.0.1:${MITM_PORT}" \
   curl -sS --cacert "${WORKDIR}/up-ca.crt" -H "Authorization: Bearer demo-mitm-token" \
     "https://localhost:${UP_PORT}/v1/models" 2>&1 || true
 
 echo "--- B: curl through MITM proxy AFTER trusting mitm-ca.crt ---"
-env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u no_proxy -u NO_PROXY \
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u no_proxy -u NO_PROXY -u all_proxy -u ALL_PROXY \
   https_proxy="http://127.0.0.1:${MITM_PORT}" \
   curl -sS --cacert "${WORKDIR}/mitm-ca.crt" -H "Authorization: Bearer demo-mitm-token" \
     "https://localhost:${UP_PORT}/v1/models"

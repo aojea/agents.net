@@ -34,21 +34,29 @@ Toda petición HTTP disparada durante una sesión con un agente nace en uno de e
 | Servidor remoto MCP, A2A, PAP o UCP | IP de la nube o red de la herramienta, agente par, empresa o comercio | Solo la llamada inicial a ese servidor | Lista blanca de endpoints, audiencia OAuth (`aud`), sesiones y mandatos firmados, filtro SSRF en servidor |
 | Nube del proveedor del modelo | Rango cloud de OpenAI, Anthropic, Google o AWS | No (viaja oculta dentro del Flujo 1) | Bloquear o eliminar herramientas del proveedor en la pasarela LLM antes de reenviar |
 
-Si tus requisitos de cumplimiento exigen que toda descarga web pase por el perímetro corporativo, aislar el cliente local no basta. Tu [pasarela LLM](/agents.net/es/stack/llm-gateways/) debe bloquear o retirar `web_search`, `web_fetch`, `url_context` y las declaraciones de `mcp` remoto antes de reenviar la petición. (Para confirmar en Etapa 2 con una clave real la salida del Flujo 3, envía una petición con `web_fetch` o `url_context` apuntando a una URL canario pública que tú controles y registra la IP origen y el `User-Agent` que llegan a tu servidor.)
+Si tus requisitos de cumplimiento exigen que toda descarga web pase por el perímetro corporativo, aislar el cliente local no basta. Tu [pasarela LLM](/agents.net/es/stack/llm-gateways/) debe bloquear o retirar `web_search`, `web_fetch`, `url_context` y las declaraciones de `mcp` remoto antes de reenviar la petición. (Para confirmar en Fase 2 con una clave real la salida del Flujo 3, envía una petición con `web_fetch` o `url_context` apuntando a una URL canario pública que tú controles y registra la IP origen y el `User-Agent` que llegan a tu servidor.)
 
 ## Comparativa en red de los protocolos de alto nivel
 
-Más allá de las APIs de inferencia, varios protocolos de capa de aplicación articulan el control del editor, las herramientas, la delegación entre agentes, las sesiones entre agentes personales y empresas, y el comercio electrónico. Cinco opciones muy extendidas muestran cómo cambian el descubrimiento, la autenticación y la autorización en red:
+Más allá de las APIs de inferencia, cinco protocolos de capa de aplicación muy extendidos cubren pares de actores distintos:
+
+- ACP conecta un editor o IDE local con un ejecutor de agente sobre `stdio`.
+- MCP conecta un ejecutor de agente con servidores de herramientas locales o remotos.
+- A2A conecta un agente autónomo con otro agente par entre servicios u organizaciones.
+- PAP (Poppy) conecta el agente personal de un usuario con cualquier empresa en la web abierta.
+- UCP + AP2 conecta un agente de compras con un comercio independiente para pagos verificables.
+
+El diagrama compara el descubrimiento, la autenticación y la autorización en los cinco, y la tabla resume el transporte y el riesgo de red principal:
 
 <ProtocolAuthDiagram lang="es" />
 
-| Protocolo | Punto de descubrimiento | Transporte en red | Mecanismo AuthN / AuthZ | Riesgo principal en red |
-| --- | --- | --- | --- | --- |
-| ACP (Agent Client Protocol) | Ninguno (el editor lanza o conecta directo) | JSON-RPC 2.0 sobre `stdio` (o túnel) | Hereda la confianza local del editor | Un agente remoto dispara callbacks `terminal/create` o `fs/*` en el portátil |
-| MCP (Model Context Protocol) | `/.well-known/oauth-protected-resource` (RFC 9728) | `stdio` local o Streamable HTTP (`/mcp`, SSE) | OAuth 2.1 + PKCE (`S256`) + RFC 8707 `resource`/`aud` + CIMD | Salida sin aislar en `stdio` (`npx`), reenvío indebido de tokens e inyección en esquemas |
-| A2A (Agent2Agent) | `/.well-known/agent-card.json` (firma JWS opcional) | JSON-RPC 2.0, HTTP+JSON/REST o gRPC (+ SSE / webhooks) | OAuth 2.0/OIDC, mTLS, claves o Biscuit en la Agent Card; estado `auth required` en mitad de tarea | SSRF saliente desde webhooks de notificación; delegado confuso al reenviar tokens entre saltos |
-| PAP (Personal Agent Protocol / Poppy) | `/.well-known/poppy.json` + RFC 9728 / 8414 | HTTPS REST, MCP, OpenAPI, conversaciones SSE y unión de navegador | CIMD + `private_key_jwt` + DPoP + JWT `Poppy-Session` (clave delegada `poppy_dlg`) | Rastreo entre empresas si se repite el identificador; reenvío de tokens en redirecciones o dominios suplantados |
-| UCP + AP2 (Universal Commerce Protocol) | `/.well-known/ucp` + cabecera de perfil `UCP-Agent` | REST, MCP, A2A o checkout embebido | Firmas HTTP RFC 9421 + JWS separado `merchant_authorization` + mandatos AP2 | Alteración de totales o direcciones, compras sin autorización o reenvío de pagos entre comercios |
+| Protocolo | Transporte en red | Riesgo principal en red |
+| --- | --- | --- |
+| ACP (Agent Client Protocol) | JSON-RPC 2.0 sobre `stdio` (o túnel) | Un agente remoto dispara callbacks `terminal/create` o `fs/*` en el portátil |
+| MCP (Model Context Protocol) | `stdio` local o Streamable HTTP (`/mcp`, SSE) | Salida sin aislar en `stdio` (`npx`/`uvx`), reenvío indebido de tokens e inyección en esquemas |
+| A2A (Agent2Agent) | JSON-RPC 2.0, HTTP+JSON/REST o gRPC (+ SSE / webhooks) | SSRF saliente desde webhooks de notificación; delegado confuso al reenviar tokens entre saltos |
+| PAP (Personal Agent Protocol / Poppy) | HTTPS REST, MCP, OpenAPI, conversaciones SSE y unión de navegador | Rastreo entre empresas si se repite el identificador; reenvío de tokens en redirecciones o dominios suplantados |
+| UCP + AP2 (Universal Commerce Protocol) | REST, MCP, A2A o checkout embebido | Alteración de totales o direcciones, compras sin autorización o reenvío de pagos entre comercios |
 
 ## Cómo invierte ACP la frontera de ejecución
 
@@ -68,9 +76,17 @@ Piensa en un despliegue corporativo muy común: mueves el agente a un contenedor
 
 El protocolo MCP (Model Context Protocol) conecta herramientas al cliente por dos transportes principales.
 
-### Servidores locales por `stdio`
+### Servidores locales por `stdio` y cadena de suministro en ejecución
 
-El cliente lanza un subproceso (`npx -y @modelcontextprotocol/server-...` o un binario local) y conversa por JSON-RPC sobre entrada y salida estándar. Como casi ningún cliente mete los servidores MCP dentro del sandbox de bash, estos subprocesos se ejecutan con acceso total a la red del host y heredan variables de entorno con claves. Incluso dentro de un contenedor cerrado, `npx` intenta descargar paquetes de `registry.npmjs.org` al vuelo salvo que preinstales la versión y bloquees la salida a red.
+El cliente lanza un subproceso (`npx -y @modelcontextprotocol/server-...`, `uvx`, `pip`, `go run ...@latest` o un binario local) y conversa por JSON-RPC sobre entrada y salida estándar. Como casi ningún cliente mete los servidores MCP dentro del sandbox de bash, estos subprocesos se ejecutan con acceso total a la red del host y heredan variables de entorno con claves.
+
+Eso abre una superficie de cadena de suministro cada vez que arranca una sesión:
+
+- Descarga y ejecución al vuelo: `npx -y`, `uvx` y `pip install` descargan código por HTTPS desde `registry.npmjs.org` o `pypi.org` y ejecutan ganchos `postinstall` o `setup.py` con la red del host y sus secretos ambientales. Un paquete alucinado por el modelo o una dependencia comprometida se ejecuta antes de que el usuario vea salida alguna.
+- Habilidades remotas, catálogos y autoactualizadores: descargar instrucciones no fijadas (`SKILL.md`), paquetes de plugins, catálogos (`models.opencode.ai`) o autoactualizadores (`agy --bg-updater`) desde un dominio permitido convierte un simple `GET` en ejecución de prompts o binarios no auditados.
+- Defensa práctica: empaqueta binarios y ficheros de bloqueo fijados dentro de imágenes offline (`npm ci --offline`, `uv --offline`, `GOPROXY=off`), dirige el tráfico restante a espejos internos de solo lectura y aplica reglas L7 por organización y ruta en la pasarela (como `GET /repos/mi-org/**`) en lugar de abrir todo `github.com` o los registros públicos.
+
+Puedes comprobar a qué destinos conecta realmente una entrada `npx` o `uvx` envolviéndola una vez con `strace -f -e trace=network,execve`.
 
 ### Servidores remotos Streamable HTTP y autorización OAuth 2.1
 
@@ -82,7 +98,7 @@ Los servidores MCP remotos (habitualmente bajo `/mcp`) actúan estrictamente com
 
 Desde el punto de vista de red, un servidor MCP remoto sigue siendo un segundo salto: llama a APIs internas usando el token OAuth que le concediste, y las descripciones de sus herramientas entran en el contexto del modelo como texto no fiable capaz de dirigir comandos del Flujo 2.
 
-## A2A descubrimiento de agentes, RPC multitransporte y SSRF en webhooks
+## Descubrimiento, RPC multitransporte y SSRF en webhooks con A2A
 
 El protocolo Agent2Agent (A2A) conecta agentes independientes entre servicios, frameworks y organizaciones sobre un modelo canónico en Protocol Buffers (`a2a.proto`).
 
@@ -91,21 +107,21 @@ Conviene vigilar cuatro detalles de red al llevar A2A a producción:
 1. Agent Cards firmadas (`/.well-known/agent-card.json`). El agente llamante descarga la tarjeta del par para descubrir endpoints, capacidades, soporte de streaming y esquemas de autenticación admitidos (OAuth 2.0/OIDC, mTLS, claves API). Las tarjetas pueden llevar una firma JSON Web Signature (JWS) para impedir alteraciones, y un servidor puede publicar una tarjeta extendida tras autenticarse para habilidades sensibles.
 2. Tres enlaces de transporte. A2A proyecta las mismas operaciones sobre JSON-RPC 2.0 (`message/send`, `message/stream`, `tasks/get`), HTTP+JSON/REST (`POST /v1/message:send`) y gRPC. Los proxies y pasarelas L7 que solo entienden JSON-RPC perderán el tráfico A2A sobre gRPC si no inspeccionan protobuf sobre HTTP/2.
 3. Ciclo de vida asíncrono y `auth required` durante la tarea. Las tareas avanzan por estados explícitos (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). El streaming usa SSE o flujos gRPC, y el agente remoto puede pausar en `auth required` para pedir credenciales acotadas justo cuando hacen falta en lugar de exigir permisos amplios por adelantado.
-4. Los webhooks de notificaciones push abren SSRF inverso. Para tareas largas, un cliente puede registrar una URL de webhook con `tasks/pushNotificationConfig/set` para que el agente remoto le envíe actualizaciones mediante `HTTP POST`. Si el agente remoto llama a URLs suministradas por el cliente sin validar y fijar la IP resuelta (bloqueando `127.0.0.1`, RFC 1918 y `169.254.169.254`), cualquier llamante puede convertir al servidor A2A en un proxy SSRF contra su propio clúster o VPC. En `github.com/a2aproject/a2a-go/v2` (`v2.9.0`), `push.NewHTTPPushSender` aplica ya este filtro al abrir el socket mediante `net.Dialer.Control` (bloqueando `loopback`, RFC 1918 y rangos link-local en cada salto y eliminando `A2A-Notification-Token` al redirigir entre hosts), salvo que se desactive con `AllowPrivateNetworks: true`.
+4. Los webhooks de notificaciones push abren SSRF inverso. Para tareas largas, un cliente puede registrar una URL de webhook con `tasks/pushNotificationConfig/set` para que el agente remoto le envíe actualizaciones mediante `HTTP POST`. Si el agente remoto llama a URLs suministradas por el cliente sin validar y fijar la IP resuelta (bloqueando `127.0.0.1`, RFC 1918 y `169.254.169.254`), cualquier llamante puede convertir al servidor A2A en un proxy SSRF contra su propio clúster o VPC. En `github.com/a2aproject/a2a-go/v2` (`v2.9.0`), `push.NewHTTPPushSender` aplica este control al abrir el socket mediante `net.Dialer.Control`. Bloquea `loopback`, RFC 1918 y rangos link-local en cada salto y elimina `A2A-Notification-Token` al redirigir entre hosts, salvo que se desactive con `AllowPrivateNetworks: true`.
 
-## PAP (Personal Agent Protocol / Poppy): sesiones y descubrimiento con empresas
+## Sesiones y descubrimiento de empresas con PAP (Poppy)
 
 El [Personal Agent Protocol](https://personalagentprotocol.org/) (PAP v1.0, conocido como Poppy) cubre la frontera entre el agente personal de un usuario y cualquier empresa en la web abierta (a través de APIs, servidores MCP, navegación web y agentes de atención de la propia empresa).
 
 Cinco decisiones de red y seguridad en PAP v1.0 resultan especialmente relevantes:
 
-1. Descubrimiento bidireccional dominio-emisor (`/.well-known/poppy.json`). La empresa publica `https://{domain}/.well-known/poppy.json` con sus canales (`apis`, `agent`, `web`), ámbitos OAuth, `scope_hints` (`changes: none|reversible|irreversible`, `personal_data`) y extensiones. El agente verifica que `organization.domain` coincide con el host final (ruta exacta `/.well-known/poppy.json`, solo HTTPS) y cruza RFC 9728 `/.well-known/oauth-protected-resource` con `protected_resources` de RFC 8414 para impedir que un dominio se apropie del emisor OAuth de otra empresa.
-2. Sesiones separadas del acceso a cuenta (`Poppy-Session` JWT). Cada petición a API o conversación lleva `Poppy-Version: 1.0` y un JWT fresco por petición en `Poppy-Session` (`typ: poppy-session+jwt`, `alg: ES256`) con un identificador de sesión aleatorio (`sid`), un identificador de usuario por pares (`sub`, opaco y distinto en cada empresa para evitar correlación), método y URL HTTP (`htm`, `htu`), y `ath` (hash SHA-256 del token OAuth cuando hay sesión iniciada). Las interacciones sin cuenta solo envían `Poppy-Session` sin necesitar servidor OAuth.
+1. Descubrimiento bidireccional dominio-emisor (`/.well-known/poppy.json`). La empresa publica `https://{domain}/.well-known/poppy.json` con sus canales (`apis`, `agent`, `web`), ámbitos OAuth, `scope_hints` (`changes: none|reversible|irreversible`, `personal_data`) y extensiones. El agente verifica que `organization.domain` coincide con el host final (ruta `/.well-known/poppy.json` sin parámetros de consulta, solo HTTPS) y cruza RFC 9728 `/.well-known/oauth-protected-resource` con `protected_resources` de RFC 8414 para impedir que un dominio se apropie del emisor OAuth de otra empresa.
+2. Sesiones separadas del acceso a cuenta (`Poppy-Session` JWT). Cada petición lleva `Poppy-Version: 1.0` y un JWT nuevo por petición en `Poppy-Session` (`typ: poppy-session+jwt`, `alg: ES256`). Ese JWT vincula un identificador aleatorio de sesión (`sid`), un identificador de usuario por pares (`sub`, distinto en cada empresa para impedir rastreo cruzado), el método y la URL HTTP (`htm`, `htu`) y `ath` (hash SHA-256 del token OAuth cuando hay cuenta iniciada). Las interacciones sin cuenta solo envían `Poppy-Session` sin necesitar servidor OAuth.
 3. Claves delegadas breves y firma ciega (`poppy_dlg`). El agente personal se identifica mediante un Client ID Metadata Document HTTPS (`client_id`) y `private_key_jwt` (RFC 7523 / `rfc7523bis`), pero firma cada `Poppy-Session` con una clave delegada efímera (como máximo 24 horas) avalada en la cabecera `poppy_dlg` (`poppy-delegation+jwt`, `cnf.jwk`). PAP admite firmas ciegas RSA `PS384` (RFC 9474) para que el dispositivo del usuario obtenga delegaciones y aserciones válidas sin revelar al servidor de claves del agente con qué empresas interactúa el usuario.
 4. Fronteras de SSRF, redirecciones y secretos en protocolo. Fuera del descubrimiento, el agente nunca debe reenviar tokens, JWT de sesión ni aserciones en redirecciones HTTP, y ambas partes deben rechazar URLs proporcionadas por el par que resuelvan a `loopback`, redes privadas o rangos link-local. Siguiendo la sección 8 de `draft-ietf-wimse-aims`, tokens de acceso y refresco, JWT de sesión, claves privadas y verificadores PKCE deben mantenerse fuera del contexto del modelo.
 5. Composición con MCP y UCP. El manifiesto `poppy.json` de una empresa puede anunciar endpoints MCP bajo `apis` (con tokens RFC 8707 por `resource`) y declarar la extensión `ucp` (`"ucp": [{"version": "1"}]`) para que PAP resuelva el descubrimiento, la sesión y el inicio de sesión OAuth mientras UCP (`/.well-known/ucp`) gestiona el catálogo, el carrito y los mandatos de pago.
 
-## UCP y AP2 comercio verificable y mandatos de pago
+## Comercio verificable y mandatos de pago con UCP y AP2
 
 El Universal Commerce Protocol (UCP) lleva la red de agentes a transacciones económicas reales: descubrimiento de catálogo, presupuestos de carrito, checkout y gestión de pedidos entre comercios independientes sin recurrir al raspado frágil de navegadores.
 
@@ -176,11 +192,11 @@ Fíjate en las diferencias reales entre estos servidores en producción:
 
 - Los tres servidores MCP remotos exigen PKCE `S256` (`code_challenge_methods_supported: ["S256"]`), pero gestionan el registro de clientes de forma distinta: Linear ya anuncia soporte activo de CIMD (`client_id_metadata_document_supported: true`) junto a `/register`, Stripe expone registro dinámico (`/mcp/oauth2/register`) y GitHub Copilot omite DCR (`registration_endpoint: null`).
 - Tanto Stripe (`https://access.stripe.com/mcp`) como GitHub (`https://github.com/login/oauth`) usan URLs de emisor con ruta, así que la inserción de la sección 3 de RFC 8414 (`https://<host>/.well-known/oauth-authorization-server/<ruta>`) es obligatoria; añadir `/.well-known/oauth-authorization-server` al final devuelve `404`.
-- El perfil real `/.well-known/ucp` de Allbirds publica UCP `2026-08-25` sobre MCP (`https://weareallbirds.myshopify.com/api/ucp/mcp`), que completa en vivo el saludo JSON-RPC `initialize` devolviendo `link: </.well-known/ucp>; rel="ucp"; version="2026-08-25"`.
+- El perfil real `/.well-known/ucp` de Allbirds publica UCP `2026-08-25` sobre MCP (`https://weareallbirds.myshopify.com/api/ucp/mcp`), que completa en vivo la inicialización JSON-RPC `initialize` devolviendo `link: </.well-known/ucp>; rel="ucp"; version="2026-08-25"`.
 
 ## Comprueba en vivo Agent Cards JWS de A2A v1.0, atenuación Biscuit y bloqueo SSRF
 
-Puedes comprobar el comportamiento real en red de A2A v1.0 en tu máquina sin credenciales externas con [`probes/a2a-biscuit/run_probe.sh`](https://github.com/aojea/agents.net/blob/site/probes/a2a-biscuit/run_probe.sh), construido directamente sobre los SDK oficiales en Go (`github.com/a2aproject/a2a-go/v2 v2.9.0` y `github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3`):
+Puedes comprobar el comportamiento real en red de A2A v1.0 en tu máquina sin credenciales externas con [`probes/a2a-biscuit/run_probe.sh`](https://github.com/aojea/agents.net/blob/site/probes/a2a-biscuit/run_probe.sh), construido directamente sobre los SDK oficiales en Go (`github.com/a2aproject/a2a-go/v2 v2.9.0` y `github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3`). Requiere Go `1.26+` (la primera ejecución descarga los dos módulos oficiales desde `proxy.golang.org`):
 
 ```bash
 bash probes/a2a-biscuit/run_probe.sh
@@ -213,7 +229,7 @@ webhook_target=http://127.0.0.1:36553/internal-admin                            
 local_loopback_trap_hits=0
 ```
 
-La misma ejecución captura cuatro secretos NSS Key Log de TLS 1.3 (`CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`, `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0`) sin CA MITM, y `probes/tls-inspection/elfscan` localiza `writeKeyLog` directamente en el binario sin símbolos (`go_ebpf_gopclntab`).
+La misma ejecución captura cuatro secretos NSS Key Log de TLS 1.3 (`CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`, `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0`) sin CA MITM, y el escáner ELF que probaremos en el [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) (`probes/tls-inspection/elfscan`) localiza `writeKeyLog` directamente en el binario sin símbolos (`go_ebpf_gopclntab`).
 
 Para revisar los puertos locales de tu equipo o inspeccionar un servidor A2A propio en tu clúster:
 
@@ -225,4 +241,13 @@ ss -tlnp | grep -E 'codex|opencode|claude|agy|gemini|node'
 curl -fsS https://<tu-host-a2a>/.well-known/agent-card.json | jq '{name, supportedInterfaces, capabilities, securitySchemes, signatures}'
 ```
 
-Siguiente capítulo: [Autenticación, autorización y fronteras de credenciales](/agents.net/es/stack/identity-and-credentials/).
+<details class="self-check">
+  <summary>Comprueba lo aprendido (2 preguntas rápidas)</summary>
+
+  1. **¿Por qué mover un agente a un contenedor remoto blindado puede seguir exponiendo tu portátil si te conectas por ACP?**
+     En ACP, el editor del portátil expone callbacks `fs/*` y `terminal/create` al agente remoto. Si el editor los aprueba automáticamente, el agente ejecuta comandos en tu portátil fuera del sandbox del servidor.
+  2. **¿Por qué los webhooks de notificación en A2A exigen validar la IP al abrir el socket?**
+     Porque el llamante proporciona la URL del webhook. Sin comprobar la IP resuelta en `connect()`, un cliente remoto puede registrar `http://169.254.169.254/...` o un dominio con DNS rebinding y convertir al servidor A2A en un proxy SSRF dentro de su propia VPC.
+</details>
+
+Siguiente capítulo: [Agentes de navegador y escritorio](/agents.net/es/stack/browser-and-computer-use/).

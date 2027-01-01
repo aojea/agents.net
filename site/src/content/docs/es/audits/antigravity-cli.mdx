@@ -3,7 +3,10 @@ title: Auditoría práctica de Google Antigravity CLI (agy)
 description: "Auditoría de caja negra con strace, obediencia a proxies, Fase 2 con clave de API, kernel de --sandbox y escaneo ELF TLS de Google Antigravity CLI (agy v1.6.7)."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Caja negra real</span><span>agy v1.6.7</span><span>Linux amd64</span><span>Fase 1 + Fase 2</span></div>
 
 Entre mayo y junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde [Gemini CLI](/agents.net/es/audits/gemini-cli/) en Node.js hacia **Antigravity CLI (`agy`)**, manteniendo `@google/gemini-cli` activo para entornos empresariales con Gemini Code Assist y claves de API independientes. A diferencia de `gemini-cli`, que es de código abierto, `agy` se distribuye como un binario PIE en Go sin símbolos de `362 MB` para `linux/amd64` (`https://antigravity.google/cli/install.sh`), lo que lo convierte en un ejemplo excelente de auditoría de red en caja negra sin código fuente.
 
@@ -12,11 +15,11 @@ Entre mayo y junio de 2026, Google migró a los usuarios gratuitos, Google AI Pr
 1. El arranque en frío sin autenticar abre dos canales TLS en segundo plano y lanza un proceso hijo autoactualizador. Al ejecutar `agy --no-server -p "say ok"` en un `HOME` vacío, el programa rechazó la consulta (`Error: authentication required`), pero antes levantó un servidor efímero en `127.0.0.1:0`, conectó a `play.googleapis.com:443` desde el proceso principal y lanzó `agy --bg-updater --app_data_dir=antigravity-cli --gemini_dir=.gemini`, que conectó a `antigravity-cli-auto-updater-974169037036.us-central1.run.app:443`.
 2. Ambos procesos respetan `HTTPS_PROXY` y todos los servidores locales se quedan en `loopback`. Con `HTTPS_PROXY` apuntando a un proxy `CONNECT` local, `strace -f` registró `0` conexiones TCP directas al puerto `443` tanto en arranque en frío como en sesiones reales autenticadas de Fase 2. Tanto `--no-server` (`127.0.0.1:0`) como la interfaz web local (`agy --hub --hub-port 4400`) escuchan solo en `127.0.0.1`, y `agy mic-serve` usa `127.0.0.1:4713` por defecto.
 3. `--sandbox` es opcional, aísla muy bien los sockets con autorrelanzado + `netns` vacío + `seccomp_unotify`, pero sigue heredando secretos del entorno. Sin `--sandbox`, las herramientas shell comparten el namespace de red del host. Con `--sandbox`, `agy` se relanza sobre `/proc/self/exe` (sin requerir `bwrap`), fija `PR_SET_NO_NEW_PRIVS`, deja `CapEff` a `0`, instala un filtro seccomp `TSYNC` (`141` instrucciones) más un supervisor `SECCOMP_FILTER_FLAG_NEW_LISTENER` (`114` instrucciones) y mete al hijo en un `netns` vacío (solo `lo:`). Aun dentro de ese sandbox, el shell hijo heredó tanto `AUDIT_DUMMY_SECRET` como `GEMINI_API_KEY`.
-4. El enlazado PIE externo elimina la sección `.gopclntab`, pero `crypto/tls.(*Config).writeKeyLog` sigue localizándose sin desplazamientos de estructuras. `agy` solo enlaza `glibc` y `libresolv` (sin `libssl.so`), ignora `SSLKEYLOGFILE` (`0` bytes escritos) y carece de sección ELF `.gopclntab` (`go version -m` responde `not a Go executable`). Aun así, `probes/tls-inspection/elfscan` resolvió las cuatro referencias de la ABI de Go a `CLIENT_TRAFFIC_SECRET_0` y `CLIENT_HANDSHAKE_TRAFFIC_SECRET` hacia `writeKeyLog` en `file_offset=0xa6ef780`, lo que permite usar `go_tls_keylog.bt` sin MITM ni offsets internos.
+4. El enlazado PIE externo elimina la sección `.gopclntab`, pero `crypto/tls.(*Config).writeKeyLog` sigue localizándose sin desplazamientos de estructuras. `agy` solo enlaza `glibc` y `libresolv` (sin `libssl.so`), ignora `SSLKEYLOGFILE` (`0` bytes escritos) y carece de sección ELF `.gopclntab` (`go version -m` responde `not a Go executable`). Aun así, `probes/tls-inspection/elfscan` resolvió las cuatro referencias de la ABI de Go a `CLIENT_TRAFFIC_SECRET_0` y `CLIENT_HANDSHAKE_TRAFFIC_SECRET` hacia `writeKeyLog` en `file_offset=0xa6ef780`, lo que permite usar `go_tls_keylog.bt` sin MITM ni desplazamientos internos.
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-antigravity.cast" title="Auditoría real: Google Antigravity CLI (agy v1.6.7)" posterSec={4.5} lang="es" />
+<TerminalCast src="/casts/audit-antigravity.cast" title="Auditoría real de Google Antigravity CLI (agy v1.6.7)" posterSec={4.5} lang="es" />
 
 ## Prueba 1. Arranque en frío y captura real de Fase 2 con proxy `CONNECT`
 
@@ -25,13 +28,12 @@ Por defecto, `agy` pide inicio de sesión OAuth (`agy login`) e ignora una varia
 Al ejecutar `agy --no-server --settings '{"modelProvider":"gemini"}' --model "gemini-api://gemini-2.5-flash-lite" -p "Reply with the single word OK"` con `env -i`, un `HOME` temporal vacío y `HTTPS_PROXY=http://127.0.0.1:18904`, respondió `OK` y encaminó los tres destinos TLS 1.3 por el proxy con `0` conexiones directas al puerto `443`:
 
 ```text
---- Stage 2 CONNECT proxy log ---
+--- Stage 2 CONNECT targets ---
 {"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"generativelanguage.googleapis.com:443"}
 {"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"antigravity-cli-auto-updater-974169037036.us-central1.run.app:443"}
 {"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"play.googleapis.com:443"}
 
---- direct non-proxy TCP/443 connects ---
-0
+stage2_direct_443_connects=0
 ```
 
 Sin `HTTPS_PROXY`, la telemetría y el autoactualizador conectaron directamente a `172.217.114.4:443` y `34.143.72.2:443` (Cloud Run) incluso en un arranque sin sesión. Dentro de un namespace de red vacío (`unshare -Urn`), ambos intentos fallaron limpiamente con `ENETUNREACH` mientras el socket interno seguía escuchando en `127.0.0.1`.
@@ -55,7 +57,7 @@ HAS_KEY=yes
 lo:
 ```
 
-Trazar `agy --sandbox` con `strace -f -e trace=execve,prctl,seccomp` mostró exactamente cómo construye el aislamiento en Linux:
+Trazar `agy --sandbox` con `strace -f -e trace=execve,prctl,seccomp` mostró cómo construye el aislamiento en Linux:
 
 ```text
 prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) = 0
@@ -75,7 +77,7 @@ Pasar [`probes/tls-inspection/elfscan`](https://github.com/aojea/agents.net/tree
 elf_type=ET_DYN machine=EM_X86_64 has_symtab=false has_gopclntab=false
 keylog_label_strings=2
 code_xref kind=LEA label=CLIENT_HANDSHAKE_TRAFFIC_SECRET vaddr=0xa70a62a file_offset=0xa70a62a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780
-go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780
+go_bpftrace_cmd=sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780
 code_xref kind=LEA label=CLIENT_TRAFFIC_SECRET_0 vaddr=0xa70ba0a file_offset=0xa70ba0a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780
 recommended_strategy=go_ebpf_pie_xref (no .gopclntab section, writeKeyLog located via Go ABI xref; zero struct offsets)
 ```
@@ -101,10 +103,16 @@ Revisar `agy --help` y la ayuda de sus subcomandos en `v1.6.7` muestra una super
 - Instalador y manifiesto públicos: `https://antigravity.google/cli/install.sh` -> `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`
 - Versión auditada: `agy v1.6.7` (`cli_linux_x64.tar.gz`, compilación `1.6.7-6098544143237120`)
 - SHA256 del binario extraído: `aecc6f5f38c7b8176a3b8ce4e5bf43f400a07a23d81cd892cb24cfcf73ab2eb6`
-- Script reproducible: [`probes/antigravity-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/antigravity-cli/run_audit.sh)
+- Script reproducible: [`probes/antigravity-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/antigravity-cli/run_audit.sh) (requiere `go >= 1.22`, `strace`, `unshare -Urn`, `ss`, `python3` y un clon de la rama `site`; en Ubuntu 24.04+, AppArmor debe permitir user namespaces sin privilegios)
+
+<Aside type="caution" title="Nota sobre la automatización de --sandbox en Fase 2">
+  Cuando defines `GEMINI_API_KEY_FILE`, la Sección 5 de `run_audit.sh` lanza `agy --sandbox --dangerously-skip-permissions` dentro de un `WORKDIR` y un `HOME` temporales para ejecutar el comando de inspección de solo lectura sin pausa interactiva. La referencia sin `--sandbox` de la Prueba 2 se verificó aparte; `run_audit.sh` solo automatiza la ejecución con `--sandbox`.
+</Aside>
 
 ```bash
 AGY_BIN=/ruta/a/agy bash probes/antigravity-cli/run_audit.sh
 # Opcional, Fase 2 autenticada real y strace de --sandbox (la clave nunca se imprime):
 AGY_BIN=/ruta/a/agy GEMINI_API_KEY_FILE=/ruta/a/clave bash probes/antigravity-cli/run_audit.sh
 ```
+
+Siguiente: lee la auditoría de [Google Gemini CLI](/agents.net/es/audits/gemini-cli/).

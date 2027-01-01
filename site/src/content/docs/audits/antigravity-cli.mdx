@@ -3,7 +3,10 @@ title: Google Antigravity CLI (agy) Live Audit
 description: "Live black-box strace, proxy-obedience, Stage 2 API-key, --sandbox kernel, and ELF TLS audit of Google Antigravity CLI (agy v1.6.7)."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Live black-box</span><span>agy v1.6.7</span><span>Linux amd64</span><span>Stage 1 + Stage 2</span></div>
 
 In May and June 2026, Google moved free, Google AI Pro, and Ultra users from Node.js [Gemini CLI](/agents.net/audits/gemini-cli/) to **Antigravity CLI (`agy`)**, while keeping `@google/gemini-cli` active for enterprise Gemini Code Assist and standalone API-key deployments. Unlike open-source `gemini-cli`, `agy` ships as a `362 MB` stripped `linux/amd64` Go PIE binary (`https://antigravity.google/cli/install.sh`), making it a strong test of black-box network auditing without source code.
 
@@ -16,7 +19,7 @@ In May and June 2026, Google moved free, Google AI Pro, and Ultra users from Nod
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-antigravity.cast" title="Live Audit: Google Antigravity CLI (agy v1.6.7)" posterSec={4.5} />
+<TerminalCast src="/casts/audit-antigravity.cast" title="Live audit of Google Antigravity CLI (agy v1.6.7)" posterSec={4.5} />
 
 ## Experiment 1. Cold startup and Stage 2 live authenticated `CONNECT` capture
 
@@ -25,13 +28,12 @@ By default, `agy` requires Google account OAuth (`agy login`) and ignores bare `
 Running `agy --no-server --settings '{"modelProvider":"gemini"}' --model "gemini-api://gemini-2.5-flash-lite" -p "Reply with the single word OK"` with `env -i`, an empty temporary `HOME`, and `HTTPS_PROXY=http://127.0.0.1:18904` returned `OK` and routed all three outbound TLS 1.3 destinations through the proxy with `0` direct `:443` connects:
 
 ```text
---- Stage 2 CONNECT proxy log ---
+--- Stage 2 CONNECT targets ---
 {"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"generativelanguage.googleapis.com:443"}
 {"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"antigravity-cli-auto-updater-974169037036.us-central1.run.app:443"}
 {"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"play.googleapis.com:443"}
 
---- direct non-proxy TCP/443 connects ---
-0
+stage2_direct_443_connects=0
 ```
 
 Without `HTTPS_PROXY`, the telemetry and auto-updater channels dialed Google's `172.217.114.4:443` and `34.143.72.2:443` (Cloud Run) directly even on an unauthenticated cold start. Inside an empty `unshare -Urn` network namespace, both outbound attempts failed cleanly with `ENETUNREACH` while the local loopback socket still bound on `127.0.0.1`.
@@ -55,7 +57,7 @@ HAS_KEY=yes
 lo:
 ```
 
-Tracing `agy --sandbox` with `strace -f -e trace=execve,prctl,seccomp` revealed the exact Linux sandbox architecture:
+Tracing `agy --sandbox` with `strace -f -e trace=execve,prctl,seccomp` showed how the Linux sandbox works:
 
 ```text
 prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) = 0
@@ -75,7 +77,7 @@ Running [`probes/tls-inspection/elfscan`](https://github.com/aojea/agents.net/tr
 elf_type=ET_DYN machine=EM_X86_64 has_symtab=false has_gopclntab=false
 keylog_label_strings=2
 code_xref kind=LEA label=CLIENT_HANDSHAKE_TRAFFIC_SECRET vaddr=0xa70a62a file_offset=0xa70a62a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780
-go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780
+go_bpftrace_cmd=sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780
 code_xref kind=LEA label=CLIENT_TRAFFIC_SECRET_0 vaddr=0xa70ba0a file_offset=0xa70ba0a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780
 recommended_strategy=go_ebpf_pie_xref (no .gopclntab section, writeKeyLog located via Go ABI xref; zero struct offsets)
 ```
@@ -101,10 +103,16 @@ Inspecting `agy --help` and subcommand help in `v1.6.7` shows a broad local and 
 - Public installer and manifest: `https://antigravity.google/cli/install.sh` -> `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`
 - Pinned release audited: `agy v1.6.7` (`cli_linux_x64.tar.gz`, build `1.6.7-6098544143237120`)
 - Extracted binary SHA256: `aecc6f5f38c7b8176a3b8ce4e5bf43f400a07a23d81cd892cb24cfcf73ab2eb6`
-- Reproducible script: [`probes/antigravity-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/antigravity-cli/run_audit.sh)
+- Reproducible script: [`probes/antigravity-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/antigravity-cli/run_audit.sh) (requires `go >= 1.22`, `strace`, `unshare -Urn`, `ss`, `python3`, and a checkout of the `site` branch; on Ubuntu 24.04+, AppArmor must permit unprivileged user namespaces)
+
+<Aside type="caution" title="Stage 2 --sandbox automation note">
+  When `GEMINI_API_KEY_FILE` is set, Section 5 of `run_audit.sh` runs `agy --sandbox --dangerously-skip-permissions` inside an isolated temporary `WORKDIR` and `HOME` so a live model can execute the read-only inspection command without an interactive prompt. The unsandboxed baseline in Experiment 2 was verified separately; `run_audit.sh` only automates the `--sandbox` run.
+</Aside>
 
 ```bash
 AGY_BIN=/path/to/agy bash probes/antigravity-cli/run_audit.sh
 # Optional Stage 2 live authenticated + --sandbox strace capture (key never printed):
 AGY_BIN=/path/to/agy GEMINI_API_KEY_FILE=/path/to/key bash probes/antigravity-cli/run_audit.sh
 ```
+
+Next: read the [Google Gemini CLI](/agents.net/audits/gemini-cli/) audit.

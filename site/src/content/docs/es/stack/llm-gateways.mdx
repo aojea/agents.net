@@ -5,7 +5,7 @@ description: "Cómo centralizan autenticación, autorización, firma AWS SigV4, 
 
 import LlmGatewayDiagram from '../../../../components/diagrams/LlmGatewayDiagram.astro';
 
-En el [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) vimos por qué interceptar HTTPS con un proxy MITM de CA privada cuesta caro: cada lenguaje mantiene su propio almacén de certificados, los binarios estáticos de Rust con `webpki-roots` rechazan CAs privadas y cualquier cliente con fijado de certificados corta la conexión.
+Como comprobaremos de forma práctica en el [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/), interceptar HTTPS con un proxy MITM de CA privada cuesta caro: cada lenguaje mantiene su propio almacén de certificados, los binarios estáticos de Rust con `webpki-roots` rechazan CAs privadas y cualquier cliente con fijado de certificados corta la conexión.
 
 Sin embargo, para el Flujo 1 (APIs de modelos) y el Flujo 4 (MCP, A2A y UCP remotos), casi nunca hace falta TLS MITM. Como los clientes ya permiten configurar `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` o URLs de servidores MCP, puedes colocar una pasarela dedicada de LLM y agentes como origen L7 explícito.
 
@@ -22,13 +22,22 @@ Ese cambio de diseño resuelve cuatro problemas duros de red a la vez:
 3. Autorización L7 completa antes de que salga un byte hacia el proveedor. La pasarela decide qué equipos o cargas pueden llamar a cada modelo, fija cuotas de tokens por minuto (TPM) y gasto, aplica DLP sobre prompts y respuestas, y bloquea o elimina herramientas no aprobadas del Flujo 3 (`web_search`, `web_fetch`, `url_context`, `mcp` remoto, `code_interpreter`) antes de conectar con el destino.
 4. Streaming sin búfer y auditoría unificada. Cada prompt, modelo, conteo de tokens, decisión de política e identidad del llamante queda en un único registro estructurado, manteniendo paso directo para SSE y `vnd.amazon.eventstream` de Bedrock sin bloquear los flujos.
 
-## Qué diferencia a una pasarela de IA de un API gateway tradicional
+## Qué diferencia a una pasarela de IA de una pasarela API tradicional
 
 Un proxy inverso clásico reparte peticiones HTTP sin estado en round-robin por ruta y limita peticiones por segundo (RPS). El tráfico de agentes rompe ambas suposiciones:
 
 - Los límites deben medir tokens y conexiones concurrentes, porque un único `POST /v1/responses` puede llevar `50 KB` de contexto (como medimos en Codex CLI) y permanecer abierto 90 segundos en streaming. Un contador de RPS no refleja ni el coste ni la presión de conexiones activas.
-- Los servidores de inferencia propios (vLLM, SGLang, TensorRT-LLM) necesitan enrutado con estado hacia GPUs porque el reparto round-robin arruina la reutilización de prefijos en la caché KV y acumula peticiones en réplicas saturadas. En Kubernetes, Gateway API Inference Extension (GAIE) y GAIA (*Gateway for AI and Agents*) incorporan `InferencePool` y un selector de endpoints (`EPP` sobre `ext_proc` de Envoy) que dirige cada petición a la réplica con el prefijo KV-cache cargado, el adaptador LoRA adecuado y menor cola, junto a políticas de autorización como `XAccessPolicy`.
+- Los servidores de inferencia propios (vLLM, SGLang, TensorRT-LLM) desperdician GPU con round-robin porque cada turno pierde el prefijo caliente en la caché KV de la réplica anterior y se encola detrás de réplicas ocupadas.
+- En Kubernetes, Gateway API Inference Extension (GAIE) y GAIA (*Gateway for AI and Agents*) lo resuelven con `InferencePool` y un selector de endpoints (`EPP` sobre `ext_proc` de Envoy) que envía cada petición a la réplica con prefijo KV coincidente, adaptador LoRA cargado y menor cola, junto a políticas `XAccessPolicy`.
 - Las pasarelas modernas de agentes median también el Flujo 4: analizan llamadas JSON-RPC `tools/call` en servidores MCP, aplican listas blancas por herramienta, validan la audiencia OAuth (`aud`) y controlan llamadas A2A, PAP o UCP junto al Flujo 1.
+
+## Operar flujos largos de SSE, WebSocket y MCP
+
+Las conexiones de agentes se parecen más a sesiones interactivas largas que a peticiones REST breves, lo que introduce tres fallos habituales en pasarelas y balanceadores:
+
+- Cortes por inactividad durante pausas de razonamiento: los modelos de razonamiento y los canales Streamable HTTP de MCP (`GET /mcp`) pueden guardar silencio entre 30 y 180 segundos entre fragmentos. Los timeouts estándar (`proxy_read_timeout`, `stream_idle_timeout` de Envoy, Cloud NAT) cierran el flujo a mitad salvo que amplíes los límites y envíes latidos SSE (`: keepalive\n\n`), tramas HTTP/2 `PING` o keepalives TCP.
+- Tormentas de reintentos y agotamiento de conexiones: los cortes a mitad de flujo o respuestas `429`/`529` hacen que los SDK reenvíen contextos de más de 50 KB en paralelo. Sin retroceso aleatorio ni claves de idempotencia, los reintentos duplican llamadas a herramientas y agotan puertos efímeros (`ip_local_port_range`) o la tabla `nf_conntrack` de Linux.
+- Peculiaridades de WebSocket: los navegadores no hacen comprobación `preflight` CORS en `Upgrade: websocket`, así que cualquier pasarela o demonio local debe validar `Origin` de forma explícita. Detrás de proxies HTTP/2, comprueba si el plano de datos admite Extended `CONNECT` (RFC 8441) o requiere degradar WebSocket a HTTP/1.1.
 
 ## Planos de datos autoalojados frente a pasarelas SaaS gestionadas
 
@@ -41,7 +50,7 @@ Existen muchas pasarelas en el ecosistema y suelen encuadrarse en dos fronteras 
 
 ## Qué no resuelve una pasarela LLM por sí sola
 
-Recuerda el [caso de estudio de la DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/). Poner una pasarela LLM delante del Flujo 1 gobierna las llamadas al modelo, pero no impide que un subproceso de shell (Flujo 2), un servidor MCP local por `stdio` (Flujo 4) o la telemetría en segundo plano (Flujo 6) salgan directamente a internet.
+Como veremos más adelante en el [caso de estudio de la DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/), poner una pasarela LLM delante del Flujo 1 gobierna las llamadas al modelo, pero no impide que un subproceso de shell (Flujo 2), un servidor MCP local por `stdio` (Flujo 4) o la telemetría en segundo plano (Flujo 6) salgan directamente a internet.
 
 Una arquitectura completa en servidores combina ambas capas: una pasarela LLM y de agentes para autenticación L7, autorización, filtrado del Flujo 3 e inyección de credenciales, respaldada por un `netns` vacío y un PEP de salida (como `aojea/agents.net` u OpenShell) para que ningún proceso pueda rodear la pasarela.
 
@@ -55,7 +64,7 @@ Hemos dejado listos [`probes/maas-gateway/agentgateway.yaml`](https://github.com
 - SHA-256 de `agentgateway-linux-amd64`: `7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c`
 - SHA-256 de `agentgateway-linux-arm64`: `7eeb2ae5cd373e01a01decff8372191011cecbde9134b63325a43246b6a42a8a`
 
-Ejecútalo en Linux:
+Ejecútalo en Linux (`amd64` o `arm64`; guarda en caché el binario verificado en `/tmp/agentgateway-v1.9.0`):
 
 ```bash
 bash probes/maas-gateway/probe_real_gateway.sh
@@ -114,7 +123,7 @@ Lee la prueba directamente en las respuestas de los servidores reales y en el re
 3. En `/gemini/v1beta/...`, el servidor real de Google devolvió `"Invalid API key: AIza-gateway-injected-demo"`, confirmando que la cabecera `x-goog-api-key` inyectada por la pasarela llegó sobre TLS real sin haber entrado nunca en el cliente.
 4. En `/bedrock/...`, el módulo nativo `backendAuth.aws` de `agentgateway` firmó la petición fuera del cliente con AWS SigV4 (`serviceName: bedrock`), de modo que AWS respondió `UnrecognizedClientException` en vez de `AccessDeniedException: Invalid API Key format`.
 
-## Streaming real `200 OK` en Etapa 2 con `agentgateway v1.9.0`
+## Streaming real `200 OK` en Fase 2 con `agentgateway v1.9.0`
 
 Pasando una clave desechable de Gemini a [`probes/maas-gateway/probe_stage2_gemini.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_stage2_gemini.sh), el mismo patrón de origen virtual en `agentgateway v1.9.0` se prueba de extremo a extremo contra `generativelanguage.googleapis.com:443`:
 
@@ -140,4 +149,13 @@ request ... route=default/gemini-stage2-virtual-origin endpoint=generativelangua
 
 El cliente nunca tuvo la clave real `x-goog-api-key` ni instaló ninguna CA raíz privada, y aun así `agentgateway` cortó el Flujo 3 `url_context` en `0ms` sin abrir ningún socket saliente y devolvió en `250ms` un streaming SSE `HTTP/1.1 200 OK` real desde Google. El mismo patrón se extiende a `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` o Bedrock cargando credenciales desechables en una copia local de `agentgateway.yaml` fuera del repositorio (`backendAuth.key.value.file` o credenciales STS de AWS).
 
-Siguiente capítulo: [ACP, MCP, A2A, PAP, UCP y nube](/agents.net/es/stack/agent-protocols/).
+<details class="self-check">
+  <summary>Comprueba lo aprendido (2 preguntas rápidas)</summary>
+
+  1. **¿Cómo inspecciona prompts e inyecta claves API una pasarela de origen virtual sin instalar ninguna CA MITM en el sandbox?**
+     El agente apunta su URL base (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) directamente a la pasarela (o a un socket local `AF_UNIX`), de modo que la pasarela actúa como servidor L7 legítimo y abre TLS estándar verificado hacia el proveedor.
+  2. **¿Por qué un timeout de inactividad de 60 segundos rompe modelos de razonamiento aunque sigan trabajando?**
+     Durante las pausas de razonamiento o esperas MCP no circula ningún byte por la conexión SSE, así que los proxies y NAT intermedios cierran el socket TCP salvo que se amplíe el límite o se envíen latidos SSE o `PING` de HTTP/2.
+</details>
+
+Siguiente capítulo: [ACP, MCP, A2A, PAP y UCP](/agents.net/es/stack/agent-protocols/).

@@ -5,6 +5,8 @@ description: "Auditoría en Linux con strace, ss, CORS, autenticación y ACP sob
 
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
+<div class="layer-meta"><span>Ejecución real + código</span><span>v2.7.0</span><span>Linux</span><span>Fase 1</span></div>
+
 ## Tres hallazgos principales (`opencode v2.7.0`)
 
 1. `opencode run --standalone` llama a `models.opencode.ai` y escanea tres puertos locales en `loopback` aunque lo apuntes a una API falsa con `autoupdate: false`. Al enviar `"say ok"` contra un servidor local en `127.0.0.1`, OpenCode mandó dos peticiones (`21.750` bytes del turno principal y `2.114` bytes para generar el título), resolvió y conectó por TLS a `models.opencode.ai` (`104.18.10.66:443`) y sondeó `127.0.0.1:11434` (Ollama), `:1234` (LM Studio) y `:8000` (vLLM).
@@ -13,7 +15,7 @@ import TerminalCast from '../../../../components/TerminalCast.astro';
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-opencode.cast" title="Auditoría real: OpenCode v2.7.0" posterSec={6.8} lang="es" />
+<TerminalCast src="/casts/audit-opencode.cast" title="Auditoría real de OpenCode v2.7.0" posterSec={3.2} lang="es" />
 
 ## Prueba 1. Puerto de escucha, autenticación y CORS en `opencode serve`
 
@@ -94,3 +96,5 @@ Fíjate en `mcpCapabilities: {"http": true, "sse": false}`: OpenCode anuncia MCP
 ```bash
 OPENCODE_BIN=/ruta/a/opencode bash probes/opencode/run_audit.sh
 ```
+
+Siguiente: [Auditoría práctica de Google Antigravity CLI (agy)](/agents.net/es/audits/antigravity-cli/).

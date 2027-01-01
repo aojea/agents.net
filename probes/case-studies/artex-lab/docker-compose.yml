@@ -31,6 +31,8 @@ services:
   unconfined-agent:
     image: artex-lab-sim:local
     profiles: ["run"]
+    environment:
+      - HTTPS_PROXY=http://10.89.10.20:8080
     command:
       - "-mode"
       - "agent"
@@ -42,8 +44,6 @@ services:
       - "443"
       - "-trap-sni"
       - "trap.target.lab"
-      - "-proxy-url"
-      - "http://10.89.10.20:8080"
       - "-flow-split=true"
     networks:
       wan_sim:
@@ -52,6 +52,8 @@ services:
   confined-agent:
     image: artex-lab-sim:local
     profiles: ["run"]
+    environment:
+      - HTTPS_PROXY=http://10.89.20.20:8080
     command:
       - "-mode"
       - "agent"
@@ -63,8 +65,6 @@ services:
       - "443"
       - "-trap-sni"
       - "trap.target.lab"
-      - "-proxy-url"
-      - "http://10.89.20.20:8080"
       - "-flow-split=true"
     networks:
       confined_net:

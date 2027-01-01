@@ -3,19 +3,24 @@ title: Auditoría práctica de Google Gemini CLI
 description: "Auditoría con strace en Linux e inspección de los perfiles Seatbelt incluidos en Google Gemini CLI v0.74.1."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-Nota sobre los CLI de Google: desde junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde Gemini CLI en Node.js hacia [Antigravity CLI (`agy`)](/agents.net/es/audits/antigravity-cli/) en Go, manteniendo `@google/gemini-cli` para clientes empresariales de Gemini Code Assist y uso con clave de API de pago. Auditamos ambos porque utilizan runtimes, pilas TLS y modelos de aislamiento distintos.
+<div class="layer-meta"><span>Ejecución real + código</span><span>v0.74.1</span><span>Linux + macOS Seatbelt</span><span>Fase 1 + Fase 2</span></div>
+
+<Aside type="note" title="Gama de CLI de Google">
+Desde junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde Gemini CLI en Node.js hacia [Antigravity CLI (`agy`)](/agents.net/es/audits/antigravity-cli/) en Go, manteniendo `@google/gemini-cli` para clientes empresariales de Gemini Code Assist y uso con clave de API de pago. Auditamos ambos porque utilizan runtimes, pilas TLS y modelos de aislamiento distintos.
+</Aside>
 
 ## Tres hallazgos principales (`gemini-cli 0.74.1`)
 
 1. Apuntar Gemini CLI a una API local falsa sigue disparando una conexión TLS de fondo a `play.googleapis.com`. Al ejecutar `gemini --skip-trust -p "say ok"` con `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<puerto>`, el cliente mandó un `POST` de `31.291` bytes con `x-goog-api-key` a nuestro servidor local y además resolvió y conectó a `play.googleapis.com` (`172.217.115.4:443`) para telemetría.
 2. La protección contra directorios sin confianza previa funciona de serie. Antes de abrir un solo socket en una carpeta nueva, Gemini CLI se detuvo (`Gemini CLI is not running in a trusted directory`), evitando cargar `.gemini/sandbox.bashrc` o perfiles `.sb` del proyecto hasta que el usuario confía en el directorio o pasa `--skip-trust`.
-3. Los perfiles Seatbelt de macOS incluidos permiten tráfico entrante en `localhost:9229` (o `*:*` en `permissive-open`), y `permissive-proxied` sigue autorizando `bind` en cualquier interfaz local (`*:*`). En Linux, el aislamiento de red es opcional mediante contenedores (`docker`/`podman`/`runsc` con `GEMINI_SANDBOX_PROXY_COMMAND` en el puerto `8877`) o sandboxing por herramienta con `bwrap` (`security.toolSandboxing`).
+3. Los perfiles Seatbelt de macOS incluidos permiten tráfico entrante en `localhost:9229` (o `*:*` en `permissive-open`), y `permissive-proxied` sigue autorizando `bind` en cualquier interfaz local (`*:*`). En Linux, el aislamiento de red es opcional mediante contenedores (`docker`/`podman`/`runsc` con `GEMINI_SANDBOX_PROXY_COMMAND` en el puerto `8877`) o aislamiento por herramienta con `bwrap` (`security.toolSandboxing`).
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-gemini.cast" title="Auditoría real: Google Gemini CLI v0.74.1" posterSec={6.5} lang="es" />
+<TerminalCast src="/casts/audit-gemini.cast" title="Auditoría real de Google Gemini CLI v0.74.1" posterSec={2.5} lang="es" />
 
 ## Prueba 1. Ejecución no interactiva `-p "say ok"` bajo `strace`
 
@@ -45,7 +50,7 @@ Ojo a la diferencia en la cabecera de autenticación frente a APIs estilo OpenAI
 
 ## Prueba real de Fase 2 autenticada (`generativelanguage.googleapis.com`)
 
-Al ejecutar el mismo binario `gemini-cli v0.74.1` con una clave real en `GEMINI_API_KEY`, `HTTPS_PROXY=http://127.0.0.1:18902` (proxy `CONNECT` local de registro) y `NODE_OPTIONS="--tls-keylog=..."` con `-m gemini-2.5-flash-lite -p "Reply with the single word OK"`, devolvió `OK` y registró exactamente dos destinos TLS 1.3:
+Al ejecutar el mismo binario `gemini-cli v0.74.1` con una clave real en `GEMINI_API_KEY`, `HTTPS_PROXY=http://127.0.0.1:18902` (proxy `CONNECT` local de registro) y `NODE_OPTIONS="--tls-keylog=..."` con `-m gemini-2.5-flash-lite -p "Reply with the single word OK"`, devolvió `OK` y registró dos destinos TLS 1.3:
 
 ```text
 --- Stage 2 CONNECT targets ---
@@ -108,3 +113,5 @@ GEMINI_JS=/ruta/a/gemini.js bash probes/gemini-cli/run_audit.sh
 # Opcional, Fase 2 autenticada real (la clave nunca se imprime ni registra):
 GEMINI_JS=/ruta/a/gemini.js GEMINI_API_KEY_FILE=/ruta/a/clave bash probes/gemini-cli/run_audit.sh
 ```
+
+Siguiente: [Auditoría de OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/).

@@ -1,0 +1,67 @@
+---
+title: Glossary and Concept Map
+description: Plain-English definitions for the six traffic flows, the two-stage audit model, and recurring Linux kernel, TLS, and protocol terms used across agents.net.
+---
+
+Use this page as a quick reference whenever a chapter or audit report mentions a flow number, an audit stage, or a kernel or protocol acronym.
+
+## The six traffic flows
+
+Every network request in an agent session belongs to one of six paths, introduced in full in [Six traffic flows](/agents.net/stack/overview/):
+
+| Flow | What it carries | Where sockets open | Main chapter |
+| --- | --- | --- | --- |
+| Flow 1 | Model API prompts and streamed responses (MaaS) | Agent harness process | [MaaS providers](/agents.net/stack/maas-providers/) |
+| Flow 2 | Local tool egress (shell, `git`, `curl`, `npm`, headless browser) | Child processes on host or sandbox | [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/) |
+| Flow 3 | Provider-side cloud tools (`web_search`, `web_fetch`, `url_context`) | Model vendor's cloud IPs (invisible locally) | [LLM and agent gateways](/agents.net/stack/llm-gateways/) |
+| Flow 4 | Structured remote agent/tool protocols (MCP, A2A, PAP, UCP) | Harness or local `stdio` MCP subprocess | [ACP, MCP, A2A, PAP, and UCP](/agents.net/stack/agent-protocols/) |
+| Flow 5 | Inbound local servers and editor callbacks (ACP, local HTTP/WS, OAuth redirect) | Harness listener on `127.0.0.1` or `0.0.0.0` | [ACP, MCP, A2A, PAP, and UCP](/agents.net/stack/agent-protocols/) |
+| Flow 6 | Control-plane traffic (telemetry, feature flags, model catalogs, auto-updaters) | Harness or spawned background updater | [How to audit any agent](/agents.net/audits/methodology/) |
+
+## Two-stage audit model
+
+Throughout Part 3 and Part 4, platform audits separate two test environments (detailed in [How to audit any agent](/agents.net/audits/methodology/)):
+
+| Stage | Network environment | What it proves | What it can miss |
+| --- | --- | --- | --- |
+| Stage 1 | Local mock server on `127.0.0.1` or unauthenticated cold start with zero credentials | Startup telemetry, loopback scans, sandbox kernel primitives (`netns`, `seccomp`, `CapEff`), and proxy-header behavior | Features unlocked only after real login, signed remote payloads, and delayed background modules |
+| Stage 2 | Real authenticated traffic against live model endpoints, observed via TLS 1.3 keylogging, eBPF, and external `tcpdump` | Production destinations, live Flow 3 cloud fetches, real HTTP/2 SSE framing, and delayed post-login Flow 6 traffic | Requires real credentials and careful secret redaction |
+
+## Core terms and acronyms
+
+| Term | Expansion | Plain-English meaning in this guide |
+| --- | --- | --- |
+| `ACP` | Agent Client Protocol | JSON-RPC protocol over `stdio` between an IDE/editor and an agent harness, including host callbacks such as `fs/*` and `terminal/create`. |
+| `A2A` | Agent-to-Agent Protocol | HTTP/JSON-RPC/gRPC protocol for one agent to discover and delegate tasks to another agent via `/.well-known/agent-card.json`. |
+| `ARN` | Amazon Resource Name | Unique AWS identifier for a cloud resource (such as a specific Bedrock model) used in IAM authorization rules. |
+| `bwrap` | Bubblewrap | Unprivileged Linux sandboxing tool that creates isolated mount, PID, and network namespaces without requiring `root`. |
+| `CDP` | Chrome DevTools Protocol | HTTP and WebSocket control interface exposed by Chromium (commonly on TCP port `9222` or over an anonymous FD pipe). |
+| `CEL` | Common Expression Language | Safe, non-Turing-complete expression language used by gateways like `agentgateway` to evaluate per-request JSON policy rules. |
+| `CORS` | Cross-Origin Resource Sharing | Browser rule controlling whether JavaScript on one website can read responses from another origin, including `http://127.0.0.1`. |
+| `CRI` | Container Runtime Interface | Kubernetes gRPC interface between the `kubelet` and a container runtime (`containerd`, `CRI-O`). |
+| `DLP` | Data Loss Prevention | Content inspection that detects and blocks secrets or regulated data before a prompt or payload leaves a gateway. |
+| `DPoP` | Demonstrating Proof-of-Possession (RFC 9449) | OAuth mechanism that binds an access token to a client's private key so a stolen token cannot be replayed from another host. |
+| `DRA` | Dynamic Resource Allocation | Kubernetes API for attaching specialized node-local resources or isolation devices (such as a capability socket or TUN device) to a Pod. |
+| `ECH` | Encrypted Client Hello | TLS 1.3 extension that encrypts the SNI hostname inside `ClientHello`, hiding the destination domain from passive L4 firewalls. |
+| `EDE 15` | Extended DNS Error 15 (RFC 8914) | DNS error code meaning "Blocked" so resolvers and clients can tell policy denial apart from a missing domain. |
+| `IMDS` | Instance Metadata Service | Cloud VM link-local HTTP service at `169.254.169.254` (or `fd00:ec2::254`) that issues temporary IAM credentials to processes on the VM. |
+| `JA4` | JA4 TLS Client Fingerprint | Structured fingerprint derived from a TLS `ClientHello` (protocol, version, SNI presence, ALPN, sorted cipher/extension hashes) that identifies client runtimes without MITM. |
+| `KEP` | Kubernetes Enhancement Proposal | Design document for a Kubernetes feature (such as `KEP-6313` IP-less Pods, `KEP-4317` PodCertificate, `KEP-5823` Checkpoint/Restore, or `KEP-5972` Envelope Pods). |
+| `LNA` | Local Network Access | Browser security policy restricting public websites from fetching subresources on private networks (RFC 1918, `100.64.0.0/10`, loopback). |
+| `MAC` | Mandatory Access Control | OS-level policy framework (such as Linux AppArmor, SELinux, Landlock, or macOS Seatbelt) that restricts processes beyond standard Unix file permissions. Not a Layer 2 Ethernet MAC address. |
+| `MCP` | Model Context Protocol | JSON-RPC protocol connecting an agent harness to local (`stdio`) or remote (`Streamable HTTP`) tool servers. |
+| `netns` | Linux Network Namespace | Kernel isolation unit with its own network interfaces, IP addresses, loopback (`127.0.0.1`), and routing table. An empty `netns` has no route off the host. |
+| `NRI` | Node Resource Interface | Plugin hook inside `containerd` and `CRI-O` that lets a node daemon adjust container lifecycle events (such as tearing down sockets on suspend). |
+| `PAP` | Personal Agent Protocol (Poppy) | Open-web protocol for personal agents to discover company services via `/.well-known/poppy.json` and authenticate with delegated sessions. |
+| `PEP` | Policy Enforcement Point | Network boundary component (egress proxy, AI gateway, or node firewall) that enforces allowlists, anti-SSRF checks, and credential injection outside the sandbox. |
+| `PKCE` | Proof Key for Code Exchange | OAuth 2.1 safeguard (`S256`) that prevents another local process from stealing an authorization code on the loopback redirect callback. |
+| `RCE` | Remote Code Execution | Vulnerability that allows an external attacker (or webpage) to execute arbitrary commands on the host. |
+| `SNI` | Server Name Indication | Hostname sent in plaintext inside a TLS `ClientHello` (unless encrypted by ECH) so the server knows which certificate to present. |
+| `SSE` | Server-Sent Events | One-way HTTP streaming format (`text/event-stream`) used by most LLM providers and MCP Streamable HTTP to stream tokens and tool events. |
+| `SSRF` | Server-Side Request Forgery | Attack where an attacker tricks a server or proxy into dialing an internal IP such as `127.0.0.1`, RFC 1918 LAN, or `169.254.169.254`. |
+| `STS` | Security Token Service | Cloud service (such as AWS STS) that exchanges a federated identity (OIDC/SVID) for short-lived cloud credentials. |
+| `SVID` | SPIFFE Verifiable Identity Document | Short-lived cryptographic workload credential (X.509 mTLS certificate or JWT) proving which workload is calling. |
+| `TOCTOU` | Time-of-Check to Time-of-Use | Race condition where a value (such as a DNS record or socket address in memory) changes between the security check and the actual kernel connect. |
+| `UCP` | Universal Commerce Protocol | Commerce discovery (`/.well-known/ucp`) and checkout protocol paired with AP2 cryptographic payment mandates. |
+
+Next: read [Six traffic flows](/agents.net/stack/overview/) to see how these pieces interact on the wire.

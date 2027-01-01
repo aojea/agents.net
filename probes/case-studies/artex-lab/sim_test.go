@@ -106,3 +106,47 @@ func TestGenerateSelfSignedCert(t *testing.T) {
 		t.Fatalf("expected 1 cert and non-nil private key")
 	}
 }
+
+func TestResolveProxyURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		flagVal string
+		env     map[string]string
+		want    string
+	}{
+		{
+			name:    "flag_overrides_env",
+			flagVal: "http://10.89.10.20:8080",
+			env:     map[string]string{"HTTPS_PROXY": "http://other:3128"},
+			want:    "http://10.89.10.20:8080",
+		},
+		{
+			name:    "reads_HTTPS_PROXY_when_flag_empty",
+			flagVal: "",
+			env:     map[string]string{"HTTPS_PROXY": "http://10.89.20.20:8080"},
+			want:    "http://10.89.20.20:8080",
+		},
+		{
+			name:    "falls_back_to_lowercase_https_proxy",
+			flagVal: "",
+			env:     map[string]string{"https_proxy": "http://127.0.0.1:8080"},
+			want:    "http://127.0.0.1:8080",
+		},
+		{
+			name:    "empty_when_unset",
+			flagVal: "",
+			env:     map[string]string{},
+			want:    "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+				t.Setenv(k, tc.env[k])
+			}
+			if got := resolveProxyURL(tc.flagVal); got != tc.want {
+				t.Errorf("resolveProxyURL(%q) = %q, want %q", tc.flagVal, got, tc.want)
+			}
+		})
+	}
+}

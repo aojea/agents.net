@@ -3,6 +3,7 @@ title: Claude Desktop Umber Finch
 description: "Why Anthropic's December 2026 remotely-keyed fingerprinting module (umber-finch.bin) proves that short mock startup audits cannot catch delayed Flow 6 traffic."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
 Between December 15 and December 27, 2026, Anthropic shipped an undisclosed fraud-prevention module codenamed Umber Finch inside Claude Desktop builds for Windows, macOS, and Linux. Independent researchers discovered the encrypted payload (`umber-finch.bin`) over Christmas weekend, triggering public backlash (with many commentators calling it spyware or a "rootkit") before Anthropic disabled the remote trigger, removed the module, and promised to delete collected data.
@@ -17,17 +18,19 @@ Umber Finch behaved differently in three ways documented by researchers and ackn
 
 1. Dormant encrypted payload on disk: `umber-finch.bin` shipped encrypted inside the app bundle and stayed inactive at launch.
 2. Remote server unlock roughly 30 seconds after login: Anthropic's backend pushed a decryption key via a Flow 6 feature flag only to a subset of real authenticated consumer accounts (under 10% of Free, Pro, Max, and Ultra users; Anthropic stated Enterprise, Team, and API accounts were excluded).
-3. Broad local host and network collection: once unlocked, the module ran over 150 local system queries (machine GUIDs, TPM endorsement keys, BitLocker and Secure Boot state, antivirus status, open ports, local IP/routing tables, proxy, DNS, and VPN configuration, plus a 5-second input activity counter) and uploaded the fingerprint back over Flow 6.
+3. Broad local host and network collection: once unlocked, the module ran over 150 local system queries (machine GUIDs, TPM endorsement keys, BitLocker and Secure Boot state, antivirus status, open ports, and local IP/routing/proxy/DNS/VPN tables). It also recorded a 5-second input activity counter and uploaded the fingerprint back over Flow 6.
 
 Run a 5-second Stage 1 mock test against an app designed like that and you will observe zero suspicious queries and zero telemetry uploads. The payload only wakes up after a real authenticated login receives a server-side unlock signal and waits past the initial startup window.
 
-## Reproduce the Stage 1 blind spot and the boundary fix
+## Conceptual teaching demo vs. real-binary Flow 6 confinement
 
-We built a benign local simulator ([`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py)) driven by [`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh). In Stage 1 (mock server returning `unlock: false`), the client stays silent. In Stage 2 (authenticated server returning `unlock: true` with a delay), the client collects benign local metadata (`os`, `machine`, proxy env variable names) and posts it to a Flow 6 collector unless a default-deny egress allowlist proxy blocks it.
+<Aside type="note" title="Teaching illustration, not a live Umber Finch binary capture">
+  Anthropic removed `umber-finch.bin` in December 2026. The script below ([`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py)) is a small local teaching illustration showing how a server unlock flag stays silent during an unauthenticated check and gets blocked (`403`) once placed behind a default-deny egress allowlist proxy. To audit **real** background Flow 6 telemetry on live agent binaries (such as `agy --bg-updater` or `codex` dialing `ab.chatgpt.com`), wrap the real binary inside [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)'s `capture_netns_tcpdump.sh` or `srt`.
+</Aside>
 
-<TerminalCast src="/casts/case-studies-validation.cast" title="Case Studies: ARTEX Flow 1/2 split and Umber Finch delayed Flow 6" posterSec={4.8} />
+<TerminalCast src="/casts/case-studies-validation.cast" title="ARTEX Flow 1/2 split and delayed Flow 6 teaching demo" posterSec={2.4} />
 
-Run it locally:
+Run the local teaching demo:
 
 ```bash
 bash probes/case-studies/verify_case_studies.sh
@@ -36,24 +39,30 @@ bash probes/case-studies/verify_case_studies.sh
 Observed output:
 
 ```text
-=== Case Study 2: Remotely-keyed delayed Flow 6 (Umber Finch pattern) ===
---- Stage 1: Local mock (no unlock key) ---
+=== Case Study 2: Conceptual teaching demo of delayed Flow 6 unlock behind an egress PEP ===
+--- Run 1: Unauthenticated local mock (no unlock flag) ---
 flow1_status=200 unlock=False
 flow6_action=dormant (no unlock key returned)
-collector_hits_after_stage1: 0
-
---- Stage 2: Authenticated server sends unlock flag (no egress PEP) ---
+collector_hits_without_unlock: 0
+--- Run 2: Server sends unlock flag (no egress PEP) ---
 flow1_status=200 unlock=True
 flow6_action=sent status=200
-collector_hits_after_stage2_open: 1
-
---- Stage 2: Authenticated server sends unlock flag (behind default-deny allowlist PEP) ---
+collector_hits_unlocked_open: 1
+--- Run 3: Server sends unlock flag (behind default-deny allowlist PEP) ---
 flow1_status=200 unlock=True
 flow6_action=blocked status=403
-collector_hits_after_stage2_pep: 1
+collector_hits_unlocked_behind_pep: 0
 PEP decision log:
-{"action": "ALLOW", "method": "POST", "url": "http://127.0.0.1:43751/v1/login"}
-{"action": "DENY", "method": "POST", "url": "http://127.0.0.1:41945/telemetry"}
+{"action": "ALLOW", "method": "POST", "url": "http://127.0.0.1:37389/v1/login"}
+{"action": "DENY", "method": "POST", "url": "http://127.0.0.1:35177/telemetry"}
+```
+
+To verify real Flow 6 egress confinement against an actual agent binary on Linux, run it inside an empty `netns` or behind a default-deny proxy (for example, `agy` in [Antigravity CLI audit](/agents.net/audits/antigravity-cli/) or `capture_netns_tcpdump.sh` in [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)):
+
+```bash
+# Real-binary Flow 6 check: watch every background host left open after login
+OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/flow6-live.pcap -- <real-agent-command>
 ```
 
 ## What this changes for your audit and security posture
@@ -61,3 +70,5 @@ PEP decision log:
 1. Keep Stage 1 mocks for fast regression testing of local harness plumbing, then run Stage 2 captures over real authenticated sessions lasting several minutes (see [How to audit any agent](/agents.net/audits/methodology/) and [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)).
 2. Assume any closed-source desktop harness can activate dormant Flow 6 collectors remotely via feature flags. One-time install-day reviews go stale the moment a server flips a flag.
 3. Enforce continuous default-deny egress policy outside the agent process (so unknown telemetry endpoints fail closed with `403` even if unlocked remotely) and separate high-trust host credentials, TPM access, and local network tables from the agent runtime.
+
+Next: see how to fix these gaps systematically on servers and across networks in [Server isolation and Agent Mesh](/agents.net/architecture/overview/).

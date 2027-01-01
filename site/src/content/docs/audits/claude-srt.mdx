@@ -3,8 +3,11 @@ title: Claude Code and Anthropic sandbox-runtime Audit
 description: "Live Linux audit of @anthropic-ai/sandbox-runtime (srt 0.0.83) paired with v0.0.84 and Claude Code v2.1.358 source inspection."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import SrtArchitectureDiagram from '../../../components/diagrams/SrtArchitectureDiagram.astro';
 import TerminalCast from '../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Live + Source</span><span>srt 0.0.83 / v0.0.84</span><span>Linux</span><span>Stage 1</span></div>
 
 ## Three sharpest findings (`srt 0.0.83` / `v0.0.84` and Claude Code `v2.1.358`)
 
@@ -16,7 +19,7 @@ import TerminalCast from '../../../components/TerminalCast.astro';
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-srt.cast" title="Live Audit: Anthropic sandbox-runtime (srt 0.0.83)" posterSec={12.5} />
+<TerminalCast src="/casts/audit-srt.cast" title="Live audit of Anthropic sandbox-runtime (srt 0.0.83)" posterSec={5.0} />
 
 ## Experiment 1. Empty `netns`, `seccomp`, and ambient secret check
 
@@ -83,7 +86,9 @@ From pinned upstream source inspection of `anthropics/claude-code` (`v2.1.358`, 
 
 - Claude Code reads proxy env vars once at startup in the order `https_proxy` > `HTTPS_PROXY` > `http_proxy` > `HTTP_PROXY` (HTTP/HTTPS only; no SOCKS proxy support in the main CLI), and supports mTLS via `CLAUDE_CODE_CLIENT_CERT` and `CLAUDE_CODE_CLIENT_KEY`.
 - Normal startup and updates contact `api.anthropic.com`, `claude.ai`, `platform.claude.com`, and `downloads.claude.ai`, plus `registry.npmjs.org` when `npx`-based MCP servers run.
-- Scope note: we ran `srt 0.0.83` live on Linux and audited `claude-code v2.1.358` from pinned source because `@anthropic-ai/claude-code` was not installed in the test environment.
+<Aside type="note" title="Audit scope">
+We ran `srt 0.0.83` live on Linux and audited `claude-code v2.1.358` from pinned source because `@anthropic-ai/claude-code` was not installed in the test environment.
+</Aside>
 
 ## Manifest and reproduction
 
@@ -94,3 +99,5 @@ From pinned upstream source inspection of `anthropics/claude-code` (`v2.1.358`, 
 ```bash
 SRT_BIN=/path/to/srt bash probes/claude-srt/run_audit.sh
 ```
+
+Next: [OpenCode Live Audit](/agents.net/audits/opencode/).

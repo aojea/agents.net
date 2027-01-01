@@ -1,4 +1,7 @@
 ---
+import fs from 'node:fs';
+import path from 'node:path';
+
 interface Props {
   src: string;
   title?: string;
@@ -6,7 +9,7 @@ interface Props {
   lang?: 'en' | 'es';
 }
 
-const { src, title = 'Terminal session', posterSec = 999, lang = 'en' } = Astro.props;
+const { src, title = 'Terminal session', posterSec = 2.0, lang = 'en' } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const castUrl = src.startsWith('http') ? src : `${base}${src.startsWith('/') ? src : `/${src}`}`;
 const labels = lang === 'es'
@@ -15,6 +18,10 @@ const labels = lang === 'es'
       pause: 'Pausar',
       replay: 'Repetir',
       download: 'Descargar .cast',
+      copy: 'Copiar',
+      copied: 'Copiado',
+      wrap: 'Ajustar',
+      unwrap: 'Sin ajuste',
       loading: 'Cargando sesión de terminal...',
       timeline: 'Línea de tiempo',
       speed: 'Velocidad de reproducción',
@@ -24,13 +31,104 @@ const labels = lang === 'es'
       pause: 'Pause',
       replay: 'Replay',
       download: 'Download .cast',
+      copy: 'Copy',
+      copied: 'Copied',
+      wrap: 'Wrap',
+      unwrap: 'No wrap',
       loading: 'Loading terminal session...',
       timeline: 'Timeline',
       speed: 'Playback speed',
     };
+
+function escapeHtmlSSR(str: string): string {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function ansiToHtmlSSR(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '');
+  const parts = normalized.split(/\x1b\[([0-9;]*)m/);
+  let html = '';
+  let open = false;
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 2 === 0) {
+      html += escapeHtmlSSR(parts[i]);
+    } else {
+      if (open) {
+        html += '</span>';
+        open = false;
+      }
+      const codes = parts[i].split(';').filter(Boolean);
+      if (codes.length === 0 || codes.includes('0')) continue;
+      const classes: string[] = [];
+      for (const c of codes) {
+        if (c === '1') classes.push('ansi-b');
+        else if (c === '2') classes.push('ansi-dim');
+        else if (['31', '32', '33', '34', '35', '36'].includes(c)) classes.push(`ansi-${c}`);
+      }
+      if (classes.length > 0) {
+        html += `<span class="${classes.join(' ')}">`;
+        open = true;
+      }
+    }
+  }
+  if (open) html += '</span>';
+  return html;
+}
+
+function fmtTimeSSR(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r < 10 ? '0' : ''}${r}`;
+}
+
+let ssrHtml = escapeHtmlSSR(labels.loading);
+let ssrTime = '0:00 / 0:00';
+let ssrScrub = '0';
+
+if (!src.startsWith('http')) {
+  try {
+    const rel = src.replace(/^\/+/, '');
+    const filePath = path.resolve(process.cwd(), 'public', rel);
+    if (fs.existsSync(filePath)) {
+      const lines = fs.readFileSync(filePath, 'utf-8').split('\n').filter((l) => l.trim().length > 0);
+      if (lines.length >= 2) {
+        const parsed: Array<{ t: number; type: string; data: string }> = [];
+        for (let i = 1; i < lines.length; i++) {
+          const [t, type, data] = JSON.parse(lines[i]);
+          parsed.push({ t: Number(t), type: String(type), data: String(data) });
+        }
+        const dur = parsed.length > 0 ? parsed[parsed.length - 1].t : 0;
+        const target = Math.max(0, Math.min(dur, posterSec));
+        let buf = '';
+        for (const ev of parsed) {
+          if (ev.t > target) break;
+          if (ev.type === 'o') buf += ev.data;
+        }
+        ssrHtml = ansiToHtmlSSR(buf || labels.loading);
+        ssrTime = `${fmtTimeSSR(target)} / ${fmtTimeSSR(dur)}`;
+        ssrScrub = dur > 0 ? String(Math.round((target / dur) * 1000)) : '0';
+      }
+    }
+  } catch {
+    // Fall back to client-side fetch if SSR preview cannot read the file.
+  }
+}
 ---
 
-<figure class="tcast" data-cast-url={castUrl} data-poster-sec={String(posterSec)} data-play-label={labels.play} data-pause-label={labels.pause} data-replay-label={labels.replay}>
+<figure
+  class="tcast"
+  data-cast-url={castUrl}
+  data-poster-sec={String(posterSec)}
+  data-play-label={labels.play}
+  data-pause-label={labels.pause}
+  data-replay-label={labels.replay}
+  data-copy-label={labels.copy}
+  data-copied-label={labels.copied}
+  data-wrap-label={labels.wrap}
+  data-unwrap-label={labels.unwrap}
+  data-speed-label={labels.speed}
+>
   <div class="tcast-header">
     <div class="tcast-dots" aria-hidden="true">
       <span class="dot dot-r"></span>
@@ -38,14 +136,18 @@ const labels = lang === 'es'
       <span class="dot dot-g"></span>
     </div>
     <span class="tcast-title">{title}</span>
-    <a class="tcast-download" href={castUrl} download>{labels.download}</a>
+    <div class="tcast-actions">
+      <button type="button" class="tcast-btn tcast-wrap" aria-pressed="false" aria-label={labels.wrap}>{labels.wrap}</button>
+      <button type="button" class="tcast-btn tcast-copy" aria-label={labels.copy}>{labels.copy}</button>
+      <a class="tcast-download" href={castUrl} download>{labels.download}</a>
+    </div>
   </div>
-  <pre class="tcast-screen" tabindex="0" aria-label={title}><code>{labels.loading}</code></pre>
+  <pre class="tcast-screen" tabindex="0" aria-label={title}><code set:html={ssrHtml} /></pre>
   <div class="tcast-controls">
     <button type="button" class="tcast-btn tcast-play" aria-label={labels.play}>{labels.play}</button>
-    <input type="range" class="tcast-scrub" min="0" max="1000" value="0" aria-label={labels.timeline} />
-    <span class="tcast-time">0:00 / 0:00</span>
-    <button type="button" class="tcast-btn tcast-speed" title={labels.speed}>1x</button>
+    <input type="range" class="tcast-scrub" min="0" max="1000" value={ssrScrub} aria-label={labels.timeline} />
+    <span class="tcast-time">{ssrTime}</span>
+    <button type="button" class="tcast-btn tcast-speed" title={labels.speed} aria-label={`${labels.speed}: 1x`}>1x</button>
   </div>
   <div class="tcast-markers" hidden></div>
 </figure>
@@ -63,7 +165,8 @@ const labels = lang === 'es'
   .tcast-header {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.6rem;
     padding: 0.5rem 0.85rem;
     background: #161b22;
     border-bottom: 1px solid #30363d;
@@ -85,9 +188,15 @@ const labels = lang === 'es'
   .tcast-title {
     color: #8b949e;
     flex: 1;
+    min-width: 10rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .tcast-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
   }
   .tcast-download {
     color: #58a6ff;
@@ -112,6 +221,10 @@ const labels = lang === 'es'
     overflow: auto;
     white-space: pre;
   }
+  .tcast-screen.is-wrapped {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
   .tcast-screen code {
     background: transparent !important;
     padding: 0 !important;
@@ -121,6 +234,7 @@ const labels = lang === 'es'
   .tcast-controls {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.65rem;
     padding: 0.5rem 0.85rem;
     background: #161b22;
@@ -132,16 +246,29 @@ const labels = lang === 'es'
     color: #e6edf3;
     border: 1px solid #30363d;
     border-radius: 0.3rem;
-    padding: 0.25rem 0.6rem;
+    padding: 0.22rem 0.55rem;
     font-family: inherit;
-    font-size: 0.75rem;
+    font-size: 0.73rem;
     cursor: pointer;
+    line-height: 1.3;
   }
   .tcast-btn:hover {
     background: #30363d;
   }
+  .tcast-btn[aria-pressed='true'] {
+    border-color: #58a6ff;
+    color: #79c0ff;
+  }
+  .tcast-btn:focus-visible,
+  .tcast-screen:focus-visible,
+  .tcast-marker:focus-visible,
+  .tcast-download:focus-visible {
+    outline: 2px solid #58a6ff;
+    outline-offset: 2px;
+  }
   .tcast-scrub {
     flex: 1;
+    min-width: 7rem;
     accent-color: #58a6ff;
     cursor: pointer;
   }
@@ -169,9 +296,11 @@ const labels = lang === 'es'
     font-size: 0.7rem;
     cursor: pointer;
   }
-  .tcast-marker:hover {
+  .tcast-marker:hover,
+  .tcast-marker[aria-current='true'] {
     color: #e6edf3;
     border-color: #58a6ff;
+    background: #172554;
   }
   .tcast :global(.ansi-b) { font-weight: 600; }
   .tcast :global(.ansi-dim) { color: #8b949e; }
@@ -186,6 +315,10 @@ const labels = lang === 'es'
 <script>
   function escapeHtml(str: string): string {
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function stripAnsi(raw: string): string {
+    return raw.replace(/\r\n/g, '\n').replace(/\r/g, '').replace(/\x1b\[[0-9;]*m/g, '');
   }
 
   function ansiToHtml(raw: string): string {
@@ -231,10 +364,15 @@ const labels = lang === 'es'
     root.dataset.initialized = '1';
 
     const url = root.dataset.castUrl || '';
-    const posterSec = Number(root.dataset.posterSec || '999');
+    const posterSec = Number(root.dataset.posterSec || '2');
     const playLabel = root.dataset.playLabel || 'Play';
     const pauseLabel = root.dataset.pauseLabel || 'Pause';
     const replayLabel = root.dataset.replayLabel || 'Replay';
+    const copyLabel = root.dataset.copyLabel || 'Copy';
+    const copiedLabel = root.dataset.copiedLabel || 'Copied';
+    const wrapLabel = root.dataset.wrapLabel || 'Wrap';
+    const unwrapLabel = root.dataset.unwrapLabel || 'No wrap';
+    const speedLabel = root.dataset.speedLabel || 'Playback speed';
 
     const screen = root.querySelector('.tcast-screen') as HTMLElement;
     const codeEl = screen.querySelector('code') as HTMLElement;
@@ -242,30 +380,64 @@ const labels = lang === 'es'
     const scrub = root.querySelector('.tcast-scrub') as HTMLInputElement;
     const timeEl = root.querySelector('.tcast-time') as HTMLElement;
     const speedBtn = root.querySelector('.tcast-speed') as HTMLButtonElement;
+    const wrapBtn = root.querySelector('.tcast-wrap') as HTMLButtonElement;
+    const copyBtn = root.querySelector('.tcast-copy') as HTMLButtonElement;
     const markersEl = root.querySelector('.tcast-markers') as HTMLElement;
 
-    const speeds = [1, 2, 4];
-    let speedIdx = 0;
+    const speeds = [0.5, 1, 2];
+    let speedIdx = 1;
     let events: Array<{ t: number; type: string; data: string }> = [];
+    let markerEntries: Array<{ t: number; btn: HTMLButtonElement }> = [];
     let duration = 0;
     let current = 0;
+    let lastRenderedCount = -1;
+    let currentRawText = '';
     let playing = false;
     let rafId = 0;
     let lastTs = 0;
 
-    function renderAt(t: number) {
-      current = Math.max(0, Math.min(duration, t));
-      let buf = '';
-      for (const ev of events) {
-        if (ev.t > current) break;
-        if (ev.type === 'o') buf += ev.data;
+    function setPlayButtonLabel(label: string) {
+      playBtn.textContent = label;
+      playBtn.setAttribute('aria-label', label);
+    }
+
+    function updateActiveMarker(t: number) {
+      let activeIdx = -1;
+      for (let i = 0; i < markerEntries.length; i++) {
+        if (markerEntries[i].t <= t + 0.06) activeIdx = i;
       }
-      codeEl.innerHTML = ansiToHtml(buf);
-      screen.scrollTop = screen.scrollHeight;
+      for (let i = 0; i < markerEntries.length; i++) {
+        if (i === activeIdx) markerEntries[i].btn.setAttribute('aria-current', 'true');
+        else markerEntries[i].btn.removeAttribute('aria-current');
+      }
+    }
+
+    function renderAt(t: number, force = false) {
+      current = Math.max(0, Math.min(duration, t));
+      let count = 0;
+      while (count < events.length && events[count].t <= current) {
+        count++;
+      }
+
+      if (force || count !== lastRenderedCount) {
+        const nearBottom = screen.scrollHeight - screen.scrollTop - screen.clientHeight < 28;
+        let buf = '';
+        for (let i = 0; i < count; i++) {
+          if (events[i].type === 'o') buf += events[i].data;
+        }
+        currentRawText = buf;
+        codeEl.innerHTML = ansiToHtml(buf);
+        lastRenderedCount = count;
+        if (nearBottom || force) {
+          screen.scrollTop = screen.scrollHeight;
+        }
+      }
+
       scrub.value = duration > 0 ? String(Math.round((current / duration) * 1000)) : '0';
       timeEl.textContent = `${fmtTime(current)} / ${fmtTime(duration)}`;
+      updateActiveMarker(current);
       if (!playing) {
-        playBtn.textContent = current >= duration && duration > 0 ? replayLabel : playLabel;
+        setPlayButtonLabel(current >= duration && duration > 0 ? replayLabel : playLabel);
       }
     }
 
@@ -288,13 +460,16 @@ const labels = lang === 'es'
       if (playing) {
         playing = false;
         cancelAnimationFrame(rafId);
-        playBtn.textContent = playLabel;
+        setPlayButtonLabel(playLabel);
         return;
       }
-      if (current >= duration) current = 0;
+      if (current >= duration) {
+        current = 0;
+        lastRenderedCount = -1;
+      }
       playing = true;
       lastTs = 0;
-      playBtn.textContent = pauseLabel;
+      setPlayButtonLabel(pauseLabel);
       rafId = requestAnimationFrame(step);
     }
 
@@ -303,15 +478,47 @@ const labels = lang === 'es'
       if (e.code === 'Space') {
         e.preventDefault();
         togglePlay();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        renderAt(current - 2, true);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        renderAt(current + 2, true);
+      } else if (e.code === 'Home') {
+        e.preventDefault();
+        renderAt(0, true);
+      } else if (e.code === 'End') {
+        e.preventDefault();
+        renderAt(duration, true);
       }
     });
     scrub.addEventListener('input', () => {
       const target = (Number(scrub.value) / 1000) * duration;
-      renderAt(target);
+      renderAt(target, true);
     });
     speedBtn.addEventListener('click', () => {
       speedIdx = (speedIdx + 1) % speeds.length;
-      speedBtn.textContent = `${speeds[speedIdx]}x`;
+      const spd = `${speeds[speedIdx]}x`;
+      speedBtn.textContent = spd;
+      speedBtn.setAttribute('aria-label', `${speedLabel}: ${spd}`);
+    });
+    wrapBtn.addEventListener('click', () => {
+      const wrapped = screen.classList.toggle('is-wrapped');
+      wrapBtn.setAttribute('aria-pressed', wrapped ? 'true' : 'false');
+      const lbl = wrapped ? unwrapLabel : wrapLabel;
+      wrapBtn.textContent = lbl;
+      wrapBtn.setAttribute('aria-label', lbl);
+    });
+    copyBtn.addEventListener('click', () => {
+      const text = currentRawText ? stripAnsi(currentRawText) : (codeEl.textContent || '');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          copyBtn.textContent = copiedLabel;
+          setTimeout(() => {
+            copyBtn.textContent = copyLabel;
+          }, 1500);
+        }).catch(() => {});
+      }
     });
 
     fetch(url)
@@ -323,6 +530,7 @@ const labels = lang === 'es'
         const lines = text.split('\n').filter((l) => l.trim().length > 0);
         if (lines.length < 2) throw new Error('Empty cast');
         events = [];
+        markerEntries = [];
         const markers: Array<{ t: number; label: string }> = [];
         for (let i = 1; i < lines.length; i++) {
           const [t, type, data] = JSON.parse(lines[i]);
@@ -341,15 +549,19 @@ const labels = lang === 'es'
             btn.addEventListener('click', () => {
               playing = false;
               cancelAnimationFrame(rafId);
-              renderAt(mk.t + 0.05);
+              renderAt(mk.t + 0.05, true);
             });
             markersEl.appendChild(btn);
+            markerEntries.push({ t: mk.t, btn });
           }
         }
-        renderAt(Math.min(posterSec, duration));
+        const initialSec = posterSec >= duration && duration > 1 ? Math.max(0.5, duration * 0.5) : Math.min(posterSec, duration);
+        renderAt(initialSec, true);
       })
       .catch((err) => {
-        codeEl.textContent = `Could not load ${url}: ${err.message}`;
+        if (!codeEl.textContent || codeEl.textContent.trim().length === 0) {
+          codeEl.textContent = `Could not load ${url}: ${err.message}`;
+        }
       });
   }
 

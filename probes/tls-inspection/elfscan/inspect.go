@@ -31,14 +31,15 @@ type StringHit struct {
 
 // CodeXref records an x86-64 instruction referencing a keylog label string.
 type CodeXref struct {
-	Kind       string // "LEA" (RIP-relative) or "MOV_IMM32" (non-PIE absolute)
-	Label      string
-	VAddr      uint64
-	FileOffset uint64
-	TargetVA   uint64
-	Pattern    string // "boringssl_ssl_log_secret", "rustls_will_log_guard", "openssl_tls13_change_cipher_state", or "unknown"
-	CallVA     uint64
-	CallOffset uint64
+	Kind          string // "LEA" (RIP-relative) or "MOV_IMM32" (non-PIE absolute)
+	Label         string
+	VAddr         uint64
+	FileOffset    uint64
+	TargetVA      uint64
+	Pattern       string // "boringssl_ssl_log_secret", "rustls_will_log_guard", "openssl_tls13_change_cipher_state", or "unknown"
+	CallVA        uint64
+	CallOffset    uint64
+	SymtabOverlap bool
 }
 
 // DataPtrHit records a 64-bit pointer in a data section pointing to a keylog label.
@@ -125,10 +126,54 @@ func InspectELF(path string) (*ELFReport, error) {
 		if err := scanTLSXrefs(f, rep); err != nil {
 			return nil, err
 		}
+		if rep.HasSymtab {
+			if syms, err := f.Symbols(); err == nil {
+				for i := range rep.CodeXrefs {
+					if rep.CodeXrefs[i].CallOffset != 0 {
+						rep.CodeXrefs[i].SymtabOverlap = symtabCoversAddr(syms, rep.CodeXrefs[i].CallOffset)
+					}
+				}
+			}
+		}
 	}
 
 	rep.Strategy = classifyStrategy(rep)
 	return rep, nil
+}
+
+// symtabCoversAddr reports whether any function symbol in syms covers addr as a
+// virtual address. When bpftrace receives a numeric hex offset on an ELF binary
+// that still has .symtab, it tries symbol vaddr resolution before falling back
+// to raw file offset, so an overlap warns that raw file_offset could resolve to
+// an unrelated symbol.
+func symtabCoversAddr(syms []elf.Symbol, addr uint64) bool {
+	for _, s := range syms {
+		if s.Value == 0 || s.Size == 0 {
+			continue
+		}
+		if addr >= s.Value && addr < s.Value+s.Size {
+			return true
+		}
+	}
+	return false
+}
+
+// formatGoBpftraceCmd returns the recommended bpftrace command for hooking
+// crypto/tls.(*Config).writeKeyLog on a Go ELF binary.
+func formatGoBpftraceCmd(path string, offset uint64, hasSymtab bool) string {
+	if hasSymtab {
+		return fmt.Sprintf("sudo bpftrace -q -e 'uprobe:%s:\"%s\" { ... }' # or raw offset: sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt %s 0x%x",
+			path, goWriteKeyLogSymbol, path, offset)
+	}
+	return fmt.Sprintf("sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt %s 0x%x",
+		path, offset)
+}
+
+// formatBoringSSLBpftraceCmd returns the recommended bpftrace command for
+// hooking bundled BoringSSL ssl_log_secret at a raw file offset.
+func formatBoringSSLBpftraceCmd(path string, offset uint64) string {
+	return fmt.Sprintf("sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt %s 0x%x 0x30 0x30",
+		path, offset)
 }
 
 func defaultLibSearchDirs() []string {

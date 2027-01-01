@@ -3,20 +3,23 @@ title: Auditoría de Claude Code y sandbox-runtime de Anthropic
 description: "Auditoría práctica en Linux de @anthropic-ai/sandbox-runtime (srt 0.0.83) combinada con revisión del código fuente de v0.0.84 y Claude Code v2.1.358."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import SrtArchitectureDiagram from '../../../../components/diagrams/SrtArchitectureDiagram.astro';
 import TerminalCast from '../../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Ejecución real + código</span><span>srt 0.0.83 / v0.0.84</span><span>Linux</span><span>Fase 1</span></div>
 
 ## Tres hallazgos principales (`srt 0.0.83` / `v0.0.84` y Claude Code `v2.1.358`)
 
 1. `srt` aísla muy bien los sockets en Linux (`bwrap --unshare-net` + `socat` + `seccomp` cortando tanto `AF_VSOCK` como `AF_UNIX`), pero sigue heredando secretos del entorno del padre. Dentro de `srt`, el TCP directo (`1.1.1.1:443`), el UDP 53, el `loopback` del host (`127.0.0.1:<trampa>`), `AF_VSOCK` y `AF_UNIX` fallan en el kernel (`ENETUNREACH`, `ECONNREFUSED`, `EPERM`), mientras `AUDIT_DUMMY_SECRET` sigue legible en `environ`.
 2. Todo proxy en el host necesita validación de IP tras resolver DNS (`resolved-address-guard.ts`). En `srt 0.0.83`, forzar `curl --noproxy '' -x "$HTTP_PROXY" http://127.0.0.1:<trampa>/probe` devolvió `403 X-Proxy-Error: blocked-by-allowlist` cuando `127.0.0.1` no estaba permitido, pero alcanzó la trampa local del host (`HTTP 200`) en cuanto se permitió `127.0.0.1`. La versión `v0.0.84` (commit `47408b19`) añadió `resolved-address-guard.ts` para bloquear `loopback`, enlace local e IPs del host tras el DNS, aunque los rangos privados RFC 1918 siguen exigiendo `deniedResolvedAddresses`.
-3. Claude Code envuelve con `srt` únicamente las herramientas de shell e inyecta variables de proxy para HTTP, gRPC, Git SSH, gcloud y Java. Las herramientas integradas de ficheros y web, los servidores MCP locales por `stdio`, los LSP y los hooks de git se ejecutan fuera del sandbox de Bash salvo que los envuelvas por fuera. Dentro de `srt`, el lanzador exporta `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, `GRPC_PROXY`, `GIT_SSH_COMMAND` (con `socat PROXY:`), `CLOUDSDK_PROXY_*` y `JAVA_TOOL_OPTIONS=-javaagent:.../srt-proxy-agent.jar`, autenticando cada ejecución con un token distinto y el comando codificado en base64.
+3. Claude Code envuelve con `srt` únicamente las herramientas de shell e inyecta variables de proxy para HTTP, gRPC, Git SSH, gcloud y Java. Las herramientas integradas de ficheros y web, los servidores MCP locales por `stdio`, los LSP y los hooks de git se ejecutan fuera del sandbox de Bash salvo que los envuelvas por fuera. Dentro de `srt`, el envoltorio exporta `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, `GRPC_PROXY`, `GIT_SSH_COMMAND` (con `socat PROXY:`), `CLOUDSDK_PROXY_*` y `JAVA_TOOL_OPTIONS=-javaagent:.../srt-proxy-agent.jar`, autenticando cada ejecución con un token distinto y el comando codificado en base64.
 
 <SrtArchitectureDiagram lang="es" />
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-srt.cast" title="Auditoría real: Anthropic sandbox-runtime (srt 0.0.83)" posterSec={12.5} lang="es" />
+<TerminalCast src="/casts/audit-srt.cast" title="Auditoría real de Anthropic sandbox-runtime (srt 0.0.83)" posterSec={5.0} lang="es" />
 
 ## Prueba 1. `netns` vacío, `seccomp` y fuga de variables de entorno
 
@@ -83,7 +86,9 @@ A partir del código fuente fijado de `anthropics/claude-code` (`v2.1.358`, comm
 
 - Claude Code lee las variables de proxy una sola vez al arrancar en orden `https_proxy` > `HTTPS_PROXY` > `http_proxy` > `HTTP_PROXY` (solo HTTP/HTTPS, sin soporte SOCKS en el CLI principal) y admite mTLS mediante `CLAUDE_CODE_CLIENT_CERT` y `CLAUDE_CODE_CLIENT_KEY`.
 - Al arrancar y comprobar actualizaciones contacta con `api.anthropic.com`, `claude.ai`, `platform.claude.com` y `downloads.claude.ai`, además de `registry.npmjs.org` si ejecutas servidores MCP con `npx`.
-- Nota de alcance: ejecutamos `srt 0.0.83` en pruebas reales en Linux y revisamos `claude-code v2.1.358` en su código fuente fijado porque `@anthropic-ai/claude-code` no estaba instalado en el entorno de pruebas.
+<Aside type="note" title="Alcance de la auditoría">
+Ejecutamos `srt 0.0.83` en pruebas reales en Linux y revisamos `claude-code v2.1.358` en su código fuente fijado porque `@anthropic-ai/claude-code` no estaba instalado en el entorno de pruebas.
+</Aside>
 
 ## Manifiesto y reproducción
 
@@ -94,3 +99,5 @@ A partir del código fuente fijado de `anthropics/claude-code` (`v2.1.358`, comm
 ```bash
 SRT_BIN=/ruta/a/srt bash probes/claude-srt/run_audit.sh
 ```
+
+Siguiente: [Auditoría práctica de OpenCode](/agents.net/es/audits/opencode/).

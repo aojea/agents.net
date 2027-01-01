@@ -22,7 +22,9 @@ Si vas a sacar agentes de los portátiles hacia clústeres de Kubernetes compart
 
 ## Parte A. Arquitectura de red en dos niveles para Kubernetes (`aojea/agents.net`)
 
-La red tradicional de Pods asume microservicios fiables de larga duración con IPs permanentes propagadas por etcd, plugins CNI, `EndpointSlice` y `NetworkPolicy` basada en IPs. Las cargas agénticas ("Actores") dan la vuelta a esas premisas: ejecutan código no fiable, se suspenden y reanudan en fracciones de segundo, se empaquetan a densidades 10 veces mayores y llaman a APIs tras CDNs rotativas por nombre de dominio en vez de por CIDR fijo.
+La red tradicional de Kubernetes asume microservicios fiables de larga duración: cada Pod recibe una IP permanente registrada en `etcd`, el plugin CNI lo conecta a una subred plana del clúster y tanto `EndpointSlice` como `NetworkPolicy` asumen IPs estables. Las cargas agénticas ("Actores") dan la vuelta a todas esas premisas: ejecutan código no fiable, se suspenden y reanudan en fracciones de segundo, se empaquetan a densidades 10 veces mayores y llaman a APIs tras CDNs rotativas por nombre de dominio en vez de por CIDR fijo.
+
+(¿Siglas de Kubernetes poco familiares? `KEP-6313` añade Pods sin IP, `KEP-4317` añade `PodCertificate`, `KEP-5823` cubre Checkpoint/Restore y `KEP-5972` cubre Envelope Pods; consulta el [Glosario](/agents.net/es/glossary/) para `DRA`, `CRI` y `NRI`.)
 
 Cinco invariantes se mantienen igual en contenedores, sandboxes y microVMs:
 
@@ -34,20 +36,20 @@ Cinco invariantes se mantienen igual en contenedores, sandboxes y microVMs:
 
 <TwoTierArchitectureDiagram lang="es" />
 
-### Nivel 1: confinamiento en el nodo
+### Confinamiento en el nodo (Nivel 1)
 
-El Nivel 1 corre en el nodo y constituye la única frontera de red del sandbox. Con KEP-6313 (`spec.podNetwork: Isolated`, integrado como Alpha en Kubernetes v1.38 mediante `kubernetes#143280`), Kubernetes omite CNI por completo y deja `Pod.status.podIP` vacío. Los clústeres que aún necesiten compatibilidad CNI (como `agent-sandbox` en versiones anteriores) pueden mantener Pods estándar y enrutar su salida hacia los mismos PEP del Nivel 2.
+El Nivel 1 se ejecuta en el nodo y constituye la única frontera de red del sandbox. Con KEP-6313 (`spec.podNetwork: Isolated`, integrado como Alpha en Kubernetes v1.38 mediante `kubernetes#143280`), Kubernetes omite CNI por completo y deja `Pod.status.podIP` vacío. Los clústeres que aún necesiten compatibilidad CNI (como `agent-sandbox` en versiones anteriores) pueden mantener Pods estándar y enrutar su salida hacia los mismos PEP del Nivel 2.
 
 El Nivel 1 expone una de dos interfaces al sandbox según el tipo de carga:
 
 - Sockets locales de capacidad explícitos: para clientes que invocan APIs estructuradas (pasarelas LLM, servidores MCP, pares A2A), el host o hipervisor monta un socket `AF_UNIX` o un puerto `AF_VSOCK` dedicado por destino. Tener acceso a ese socket otorga la capacidad de llamar al servicio por HTTP o gRPC en claro sin pila IP ni DNS en el invitado.
-- Compatibilidad IP transparente: para herramientas sin modificar (`curl`, `git`, `pip`, scripts generados) que esperan sockets TCP/UDP normales, el Nivel 1 conecta una interfaz virtual privada (`TUN`, `TAP` o `virtio-net`), bloquea en local las conexiones a IPs literales y el tráfico directo a puertos 53/853, y tuneliza todo por un canal autenticado (`mTLS` HTTP/2 `CONNECT`, `connect-udp` RFC 9298 opcional y DoH RFC 8484) hacia el Nivel 2.
+- Compatibilidad IP transparente: para herramientas sin modificar (`curl`, `git`, `pip`, scripts generados) que esperan sockets TCP/UDP normales, el Nivel 1 conecta una interfaz virtual privada (`TUN`, `TAP` o `virtio-net`) y bloquea en local las conexiones a IPs literales y el tráfico directo a puertos 53/853. Todos los flujos aprobados salen después por un túnel autenticado (`mTLS` HTTP/2 `CONNECT`, `connect-udp` RFC 9298 opcional y DoH RFC 8484) hacia el Nivel 2.
 
 Siguiendo la separación de privilegios de OpenSSH, `aojea/agents.net` aísla el análisis de paquetes crudos del sandbox en un proceso sin privilegios `kube-netstack` (filtro `seccomp` restringido a `AF_UNIX`, cero capacidades Linux, sin tokens del clúster ni claves mTLS), separado mediante `AF_UNIX SOCK_SEQPACKET` (`SCM_RIGHTS`) del controlador privilegiado `kube-net-driver`. Así ningún paquete generado por un agente no fiable entra en la pila de red del kernel del host (`conntrack`, `nf_tables`, tablas de rutas).
 
-### Nivel 2: política, credenciales y pasarelas (GAIA)
+### Política, credenciales y pasarelas en Nivel 2 (GAIA)
 
-El Nivel 2 ejecuta fuera del host la política L7, la protección anti-SSRF, la inyección de credenciales y el enrutado. Los proxies y pasarelas existentes encajan sobre la misma frontera: Envoy Gateway, Istio, kgateway, Linkerd, `agentgateway`, proxies basados en Pingora o Secure Web Gateways corporativos. Dentro de Kubernetes Gateway API, **GAIA** (Gateway for AI and Agents) unifica `InferencePool` y `XAccessPolicy` en una capa de políticas portable e independiente del cableado del nodo.
+El Nivel 2 ejecuta fuera del host la política L7, la protección anti-SSRF, la inyección de credenciales y el enrutado. Los proxies y pasarelas existentes encajan sobre la misma frontera: Envoy Gateway, Istio, kgateway, Linkerd, `agentgateway`, proxies basados en Pingora o Secure Web Gateways corporativos. Dentro de Kubernetes Gateway API, GAIA (Gateway for AI and Agents) unifica `InferencePool` y `XAccessPolicy` en una capa de políticas portable e independiente del cableado del nodo.
 
 El Nivel 2 admite tres modos de salida con compromisos bien definidos:
 
@@ -59,9 +61,15 @@ El Nivel 2 admite tres modos de salida con compromisos bien definidos:
 
 ### Política antes del DNS y DoH unificado en el PEP
 
-Tanto en `CONNECT` como en DoH, el Nivel 2 debe comprobar la lista blanca del dominio **antes** de lanzar cualquier consulta DNS saliente. De lo contrario, un Actor puede exfiltrar datos codificados en subdominios (`<hex>.atacante.example`) incluso cuando la conexión TCP posterior se bloquee.
+Tanto en `CONNECT` como en DoH, el Nivel 2 debe comprobar la lista blanca del dominio antes de lanzar cualquier consulta DNS saliente. De lo contrario, un Actor puede exfiltrar datos codificados en subdominios (`<hex>.atacante.example`) incluso cuando la conexión TCP posterior se bloquee.
 
-Cuando el Nivel 1 delega el DNS al Nivel 2 mediante DoH unificado en el PEP (RFC 8484), las denegaciones de política devuelven **`NXDOMAIN` con un registro SOA de TTL cero y Extended DNS Error 15 (`Blocked`, RFC 8914)** en vez de `REFUSED`. Este detalle evita fallos reales de resolución en Linux bajo `ClusterFirst` (`ndots:5`): `musl` ignora respuestas UDP `REFUSED` hasta agotar el timeout (`EAI_AGAIN`) y corta la búsqueda de sufijos antes de probar nombres permitidos, mientras `glibc` y Go reintentan entre servidores ante `REFUSED`. Con `NXDOMAIN`, el resolver recorre limpiamente los sufijos y falla al instante en nombres bloqueados, el SOA con TTL cero evita caché negativa obsoleta tras cambios de política y `EDE 15` distingue un bloqueo de política de un dominio inexistente.
+Cuando el Nivel 1 delega el DNS al Nivel 2 mediante DoH unificado en el PEP (RFC 8484), las denegaciones de política devuelven `NXDOMAIN` junto a un registro SOA de TTL cero y Extended DNS Error 15 (`Blocked`, RFC 8914) en vez de `REFUSED`. Este formato evita fallos reales bajo `ClusterFirst` (`ndots:5`) en los distintos resolutores Linux:
+
+| Resolutor | Comportamiento ante `REFUSED` | Comportamiento ante `NXDOMAIN` + `SOA TTL 0` + `EDE 15` |
+| --- | --- | --- |
+| `musl` (Alpine) | Ignora `REFUSED` por UDP hasta agotar timeout (`EAI_AGAIN`) y corta la búsqueda de sufijos | Avanza limpiamente por los sufijos y falla al instante en nombres bloqueados |
+| `glibc` y Go | Reintenta de forma innecesaria contra todos los servidores DNS | Se detiene de inmediato sin caché negativa obsoleta (gracias al `SOA TTL 0`) |
+| Observabilidad / clientes | Error genérico ambiguo | `EDE 15` distingue bloqueos por política de dominios inexistentes |
 
 Cuando el Nivel 1 responde en local con IPs sintéticas (como `198.18.0.0/15` de RFC 2544 para IPv4 y un prefijo IPv6 no enrutable elegido por el operador solo cuando IPv6 está activo), cualquier conexión a una IP literal fuera del rango falla cerrada en el nodo. Nota para navegadores sin interfaz: Local Network Access (LNA) en Chromium trata RFC 1918 y `100.64.0.0/10` como direcciones no públicas, por lo que conviene elegir el rango sintético teniendo eso en cuenta.
 
@@ -72,9 +80,9 @@ pod: DoH A ab.chatgpt.com         -> PEP Nivel 2 autoriza ANTES del DNS -> NXDOM
 pod: TCP 169.254.169.254:80       -> kube-netstack descarta al instante (IP literal sin mapeo DNS sintético)
 ```
 
-### Pod frente a Actor: Warm-Pool, Envelope Pods e identidad en dos capas
+### Warm-Pool, Envelope Pods e identidad en dos capas
 
-Crear un Pod, un ResourceClaim DRA y un `EndpointSlice` en etcd para cada Actor efímero no escala. Dos modelos están consolidándose junto al trabajo de Process Layer en SIG Node:
+Crear un Pod, una petición de Dynamic Resource Allocation (DRA) y un `EndpointSlice` en etcd para cada Actor efímero no escala. Dos modelos están consolidándose junto al trabajo de Process Layer en SIG Node:
 
 | Dimensión | Modelo A: Warm-Pool Pod (ej. `agent-sandbox`) | Modelo B: Envelope Pod (ej. Agent Substrate, KEP-5972) |
 | --- | --- | --- |
@@ -83,7 +91,7 @@ Crear un Pod, un ResourceClaim DRA y un `EndpointSlice` en etcd para cada Actor 
 | Red virtual | 1 interfaz aislada + 1 tabla DNS virtual por Pod | 1 interfaz aislada + 1 tabla DNS virtual por Actor |
 | Arranque y coste en etcd | El claim asigna un Pod precalentado; el Nivel 1 cambia la identidad del Actor y limpia estado | El nodo arranca o reanuda el Actor en local dentro del Pod envoltorio; cero escrituras en etcd |
 
-Como `KEP-4317` (`PodCertificate`) monta certificados dentro del Pod donde un Actor comprometido podría leerlos, el Nivel 1 mantiene dos capas de identidad fuera del sandbox: **identidad de Pod** inmutable (certificado guardado en el host y atestiguado por el nodo con `node`, `namespace`, `pod`, `podUID`, `serviceAccount`) e **identidad de Actor** dinámica (token o certificado por Actor firmado fuera de etcd para el nodo donde corre, o sello de confinamiento verificado por ubicación en Nivel 2, conservando una frontera equivalente a `NodeRestriction` para impedir que un nodo comprometido suplante Actores de otro nodo).
+Como `KEP-4317` (`PodCertificate`) monta certificados dentro del Pod donde un Actor comprometido podría leerlos, el Nivel 1 mantiene dos capas de identidad fuera del sandbox. Primero, una identidad de Pod inmutable (certificado guardado en el host y atestiguado por el nodo con `node`, `namespace`, `pod`, `podUID` y `serviceAccount`). Segundo, una identidad de Actor dinámica (token o certificado por Actor firmado fuera de etcd para el nodo donde se ejecuta, o sello de confinamiento verificado por Nivel 2), conservando la frontera de `NodeRestriction` para impedir que un nodo comprometido suplante Actores de otro nodo.
 
 ### Entrada sin IP (Wake-on-Traffic) y Checkpoint/Restore (KEP-5823)
 
@@ -95,15 +103,15 @@ Un Actor aparcado no consume IP de Pod ni `EndpointSlice`. Cuando un usuario u o
 
 Soportar pausa y checkpoint/restore de Pods (KEP-5823) introduce tres casos límite importantes en red:
 
-- Congelar un cgroup hoy no dispara hooks NRI `StopPodSandbox`, así que hacen falta hooks explícitos de suspensión y reanudación en CRI/NRI para cerrar túneles activos y emitir TCP `RST` al reanudar, obligando a reautorizar sin arrastrar permisos caducados ni tickets de sesión TLS.
-- Al restaurar instantáneas clonadas previas a la asignación, el runtime debe resembrar la entropía CSPRNG del invitado y de la pila en espacio de usuario para evitar reutilización de nonces TLS, y conservar el mapa DNS virtual o servir registros con `TTL=0`.
+- Congelar un cgroup hoy no dispara ganchos de Node Resource Interface (NRI) `StopPodSandbox`. Hacen falta ganchos explícitos de suspensión y reanudación en Container Runtime Interface (CRI) y NRI para cerrar túneles activos y emitir TCP `RST` al reanudar, obligando a reautorizar sin arrastrar permisos caducados ni tickets de sesión TLS.
+- Al restaurar instantáneas clonadas previas a la asignación, el runtime debe resembrar los generadores criptográficos de entropía (CSPRNG) del invitado y de la pila en espacio de usuario para evitar reutilización de nonces TLS, y conservar el mapa DNS virtual o servir registros con `TTL=0`.
 - Los checkpoints posteriores a la asignación pueden conservar en RAM tokens o cookies recibidos en respuestas y sirven solo para migración de un único propietario, nunca para clonar entre inquilinos distintos.
 
 `aojea/agents.net` valida este modelo en dos niveles con código Go real en cuatro baterías de pruebas de extremo a extremo: contenedores `runc` (`test/smoke.sh`), Envoy sin modificar (`test/envoy/run.sh`), sandboxes `gVisor` (`test/gvisor/run.sh`) y microVMs KVM cubriendo tanto QEMU L2 `virtio-net` sin agente interno como Firecracker sin NIC de host sobre `AF_VSOCK` (`test/microvm/run.sh`).
 
 ## Parte B. Identidad entre redes y delegación local (`google/agentmesh`)
 
-El confinamiento del Nivel 1 y los PEP del Nivel 2 impiden que salgan paquetes no autorizados de un clúster, pero por sí solos no gobiernan qué ocurre cuando un agente en un portátil llama a un servidor MCP en una VPC y este delega una subtarea por A2A en un trabajador de otro clúster.
+El confinamiento del Nivel 1 y los PEP del Nivel 2 impiden que salgan paquetes no autorizados de un clúster, pero por sí solos no gobiernan qué ocurre cuando un agente en un portátil llama a un servidor MCP en una VPC y este delega una subtarea por A2A en un worker de otro clúster.
 
 Esa es la capa que cubre [`google/agentmesh`](https://github.com/google/agentmesh):
 
@@ -112,11 +120,19 @@ Esa es la capa que cubre [`google/agentmesh`](https://github.com/google/agentmes
 - Atenuación local por tarea con Eclipse Biscuit: dentro de la malla las credenciales son Biscuits. Antes de pasar una subtarea al Agente B, el Agente A añade un bloque firmado con Ed25519 en memoria sin ninguna llamada extra al emisor. Ni siquiera un subagente completamente secuestrado puede quitar esa restricción criptográficamente.
 - Salida por nombre e integración con pasarelas: `agentmesh-node` convive con Envoy `ext_authz`/`ext_proc`, Istio y `agentgateway`, aplicando denegación por defecto sobre nombres de destino.
 
-Puedes ejecutar en tu propia máquina la verificación real de atenuación offline con Biscuit y A2A v1.0 con firma JWS en [`probes/a2a-biscuit`](https://github.com/aojea/agents.net/tree/site/probes/a2a-biscuit) (construido sobre los SDK oficiales `a2a-go/v2` y `biscuit-go/v2` sobre TLS 1.3):
+Puedes ejecutar en tu propia máquina la verificación real de atenuación offline con Biscuit y A2A v1.0 con firma JWS en [`probes/a2a-biscuit`](https://github.com/aojea/agents.net/tree/site/probes/a2a-biscuit) (construido sobre los SDK oficiales `a2a-go/v2` y `biscuit-go/v2` sobre TLS 1.3; requiere Go `1.26+`):
 
 ```bash
 bash probes/a2a-biscuit/run_probe.sh
 ```
+
+### Aislamiento este-oeste, cruce de NAT (relés frente a P2P) y bucles de delegación
+
+Conectar varios agentes entre clústeres, VPCs y portátiles introduce tres problemas multiagente que las reglas de salida de un solo agente no cubren:
+
+- Aislamiento lateral este-oeste: en una red plana de Pods en Kubernetes, un Agente A comprometido puede escanear directamente los puertos A2A, MCP o de administración del Agente B. Los pods sin IP (`spec.podNetwork: Isolated`) junto a pasarelas este-oeste basadas en identidad (y el aislamiento por Actor en Envelope Pods) eliminan por completo la conectividad lateral por IP.
+- Cruce de NAT en cortafuegos corporativos: los relés y túneles inversos exclusivamente salientes y autenticados (HTTP/2, WebSocket, gRPC, MASQUE o Tailscale DERP, como usan puentes remotos al estilo de `agy remote-control` y relés de malla) atraviesan sin fricción proxies `HTTPS_PROXY` que bloquean UDP y conservan la auditoría perimetral. El agujereado directo P2P (ICE/STUN/TURN, QUIC/libp2p DCUtR, WireGuard) reduce la latencia, pero expone IPs de pares y puede sortear la inspección corporativa salvo que se fije dentro de una malla autenticada.
+- Bucles recursivos y amplificación en abanico: grafos multiagente (`Agente A -> Agente B -> Agente A` o un agente lanzando 100 subagentes) pueden agotar presupuestos de tokens y cuotas de API en segundos. Impón límites de saltos en cabeceras o comprobaciones Biscuit, presupuestos distribuidos de llamadas y tokens por tarea raíz y disyuntores en las pasarelas este-oeste.
 
 ## Cómo encajan ambas capas frente a lo medido
 

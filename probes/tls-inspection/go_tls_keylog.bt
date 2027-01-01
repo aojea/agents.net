@@ -13,10 +13,11 @@
  *   r8  = clientRandom.cap
  *   r9  = secret.ptr,       r10 = secret.len (32 bytes SHA-256 or 48 bytes SHA-384)
  *
- * 1. Find the offset (even on a stripped binary):
- *      go run probes/tls-inspection/find_go_uprobe_offset.go /path/to/go-binary
- * 2. Run this keylogger and redirect to a keylog file for Wireshark/tshark:
- *      sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /path/to/go-binary 0x<file_offset> > /tmp/tls.keys
+ * 1. Find the offset (works on stripped binaries and cgo Go PIE builds):
+ *      (cd probes/tls-inspection/elfscan && go run . /path/to/go-binary)
+ * 2. Run this keylogger with --unsafe for stripped raw offsets and redirect to a keylog file:
+ *      sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt /path/to/go-binary 0x<file_offset> > /tmp/tls.keys
+ *    (For unstripped Go binaries with .symtab, attach directly by symbol name without --unsafe.)
  * 3. Decrypt an external tcpdump capture without MITM:
  *      tshark -r /tmp/agent.pcap -o tls.keylog_file:/tmp/tls.keys -Y 'http or http2'
  *

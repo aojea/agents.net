@@ -3,8 +3,11 @@ title: Auditoría práctica de OpenAI Codex CLI
 description: "Auditoría en Linux con strace, sondas de sockets, proxy y OAuth sobre OpenAI Codex CLI rust-v0.180.0."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import CodexTopologyDiagram from '../../../../components/diagrams/CodexTopologyDiagram.astro';
 import TerminalCast from '../../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Pruebas reales + Código</span><span>rust-v0.180.0</span><span>Linux</span><span>Fase 1</span></div>
 
 ## Tres hallazgos principales (`codex-cli 0.180.0`)
 
@@ -16,7 +19,7 @@ import TerminalCast from '../../../../components/TerminalCast.astro';
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-codex.cast" title="Auditoría real: OpenAI Codex CLI rust-v0.180.0" posterSec={15.1} lang="es" />
+<TerminalCast src="/casts/audit-codex.cast" title="Auditoría real. OpenAI Codex CLI rust-v0.180.0" posterSec={4.8} lang="es" />
 
 ## Prueba 1. `codex sandbox linux` por defecto frente a `network_access=true`
 
@@ -48,7 +51,7 @@ connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      CONNECTED
 socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)
 ```
 
-Una sola opción eliminó el aislamiento de namespace de red. En el código fuente fijado de Codex (`codex-rs/network-proxy`, construido sobre la pila Rust `rama`), Codex incluye también un proxy empotrado en el host (`codex-network-proxy`) con dos salidas desde el `bwrap` aislado: reenvío explícito por loopback (`ProxyRouting` con trama `attribution_token`) y un relé TUN `TransparentTcp` en Linux con pools DNS sintéticos `198.18.0.0/15` (IPv4) y `fdc0:de00::/32` (IPv6). Ese proxy admite `ManagedMitmCa` opcional en L7 (reglas de solo lectura, sustitución de secretos, firma AWS SigV4 e inyección JWT) y aplica anti-SSRF en el momento de conectar mediante `TargetCheckedTcpConnector` (bloqueando loopback, RFC 1918, `::ffff:127.0.0.1` y NAT64 `64:ff9b::/96`). Activar `network_access=true` a secas no enciende ese proxy gestionado.
+Una sola opción eliminó el aislamiento de namespace de red. En el código fuente fijado de Codex (`codex-rs/network-proxy`, construido sobre `rama` en Rust), Codex incluye un proxy empotrado en el host (`codex-network-proxy`) con dos salidas desde `bwrap`: reenvío explícito por `loopback` (`ProxyRouting` con trama `attribution_token`) y un relé TUN `TransparentTcp` en Linux con rangos DNS sintéticos `198.18.0.0/15` (IPv4) y `fdc0:de00::/32` (IPv6). Ese proxy admite `ManagedMitmCa` opcional en L7 (reglas de solo lectura, sustitución de secretos, firma AWS SigV4 e inyección JWT) y aplica anti-SSRF al conectar mediante `TargetCheckedTcpConnector` (bloqueando `loopback`, RFC 1918, `::ffff:127.0.0.1` y NAT64 `64:ff9b::/96`). Activar `network_access=true` a secas no enciende ese proxy gestionado.
 
 ## Prueba 2. Frontera de credenciales en `codex-responses-api-proxy`
 
@@ -91,7 +94,7 @@ Apuntamos `codex exec --ephemeral` a `http://127.0.0.1:41955` bajo `strace -f -s
 140.82.121.4:443    (github.com)
 ```
 
-Incluso en modo efímero contra un proveedor en `127.0.0.1`, el lanzador externo mantuvo dos comprobaciones TLS externas. En entornos aislados o con auditoría estricta de salida, esas llamadas del Flujo 6 saltarán en las alertas o provocarán tiempos de espera (timeouts) si el cortafuegos descarta los paquetes.
+Incluso en modo efímero contra un proveedor en `127.0.0.1`, el ejecutor externo mantuvo dos comprobaciones TLS externas. En entornos aislados o con auditoría estricta de salida, esas llamadas del Flujo 6 saltarán en las alertas o provocarán tiempos de espera (timeouts) si el cortafuegos descarta los paquetes.
 
 ## Manifiesto y reproducción
 
@@ -107,4 +110,8 @@ AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit" \
   bash probes/codex/run_audit.sh
 ```
 
-Nota: mantén `AUDIT_WORKDIR_BASE` fuera de `/tmp`, porque `codex-cli 0.180.0` rechaza crear alias auxiliares si `CODEX_HOME` cuelga de `/tmp`.
+<Aside type="caution" title="Mantén CODEX_HOME fuera de /tmp">
+  Mantén `AUDIT_WORKDIR_BASE` fuera de `/tmp`, porque `codex-cli 0.180.0` rechaza crear alias auxiliares si `CODEX_HOME` cuelga de `/tmp`.
+</Aside>
+
+Siguiente: lee la auditoría de [Claude Code y srt](/agents.net/es/audits/claude-srt/).

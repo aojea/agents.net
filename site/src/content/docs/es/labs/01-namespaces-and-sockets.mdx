@@ -3,9 +3,12 @@ title: Lab 1. Namespaces vacíos y puentes sobre sockets Unix
 description: "Crea un namespace de red vacío en Linux sin root, comprueba con strace que la salida directa falla con ENETUNREACH y abre un único paso por AF_UNIX."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-Lectura previa: [Sockets y aislamiento en el sistema operativo](/agents.net/es/stack/sockets-and-isolation/).
+<div class="layer-meta"><span>~3 min</span><span>Linux</span><span>Sin root</span><span>Comandos directos</span></div>
+
+Lectura previa: [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/).
 
 ## Qué vas a comprobar
 
@@ -16,18 +19,22 @@ Lectura previa: [Sockets y aislamiento en el sistema operativo](/agents.net/es/s
 
 - Equipo Linux con user namespaces sin privilegios habilitados (`unshare`, `ip`, `strace`, `socat`, `curl`, `python3`; en macOS o WSL1 necesitarás una máquina virtual Linux)
 - Sin `root` ni `sudo`, unos 3 minutos
-- Comprobación previa: ejecuta `command -v unshare ip strace socat curl python3` y `unshare -Urn true`. En Ubuntu 24.04+ o Debian endurecidos con `sysctl kernel.apparmor_restrict_unprivileged_userns=1`, `unshare -Urn` devuelve `Operation not permitted` salvo que habilites un perfil de AppArmor.
+
+<Aside type="caution" title="Comprobación de AppArmor en Ubuntu 24.04+ y Debian">
+  Ejecuta `command -v unshare ip strace socat curl python3` y `unshare -Urn true` primero. Donde `sysctl kernel.apparmor_restrict_unprivileged_userns` vale `1`, `unshare -Urn` devuelve `Operation not permitted` salvo que habilites un perfil de AppArmor.
+</Aside>
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/lab-01-netns.cast" title="Lab 1: unshare -Urn, ENETUNREACH y puente AF_UNIX" posterSec={11.2} lang="es" />
+<TerminalCast src="/casts/lab-01-netns.cast" title="Lab 1. unshare -Urn, ENETUNREACH y puente AF_UNIX" posterSec={5.2} lang="es" />
 
 ## Paso 1. Observa qué toca un proceso normal en el host
 
-Levanta un servidor HTTP de prueba en el `loopback` del host para tener un objetivo seguro:
+Levanta un servidor HTTP de prueba en el `loopback` del host sirviendo un directorio temporal vacío (nunca tu carpeta de trabajo actual):
 
 ```bash
-python3 -m http.server 18080 --bind 127.0.0.1 >/tmp/lab1-srv.log 2>&1 &
+mkdir -p /tmp/lab1-www
+python3 -m http.server 18080 --bind 127.0.0.1 -d /tmp/lab1-www >/tmp/lab1-srv.log 2>&1 &
 SRV_PID=$!
 sleep 0.5
 ```
@@ -38,7 +45,7 @@ Traza ahora un comando normal en el namespace del host (usando `--noproxy '*'` p
 strace -f -e trace=socket,connect curl --noproxy '*' -sS -o /dev/null http://127.0.0.1:18080/
 ```
 
-Salida esperada (los descriptores varían):
+Salida esperada (los descriptores varían; `curl` moderno usa sockets no bloqueantes, así que tanto `= 0` como `= -1 EINPROGRESS` confirman que el kernel permitió la conexión):
 
 ```text
 connect(5, {sa_family=AF_INET, sin_port=htons(18080), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
@@ -128,7 +135,7 @@ PASS: direct IP blocked, Unix bridge HTTP 200
 
 ```bash
 kill "$SOCAT_PID" "$SRV_PID" 2>/dev/null || true
-rm -f /tmp/lab1-bridge.sock /tmp/lab1-srv.log
+rm -rf /tmp/lab1-bridge.sock /tmp/lab1-srv.log /tmp/lab1-www
 ```
 
 Esta separación es la base de sandboxes Linux como `srt` de Anthropic. Quédate también con el reverso de la moneda: si un sandbox monta `/var/run/docker.sock` o cualquier socket Unix del host sin bloquear `AF_UNIX` mediante `seccomp`, el `netns` vacío por sí solo no frena al subproceso.

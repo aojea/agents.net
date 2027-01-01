@@ -288,3 +288,84 @@ func TestInspectELFSelfTestBinary(t *testing.T) {
 		t.Errorf("expected HasGoPCLNTab=true for Go test binary")
 	}
 }
+
+func TestSymtabCoversAddr(t *testing.T) {
+	syms := []elf.Symbol{
+		{Name: "zero_size", Value: 0x1000, Size: 0},
+		{Name: "func_a", Value: 0x2000, Size: 0x100},
+		{Name: "func_b", Value: 0x266c400, Size: 0x200},
+	}
+	tests := []struct {
+		name string
+		addr uint64
+		want bool
+	}{
+		{name: "inside_func_b", addr: 0x266c4d0, want: true},
+		{name: "at_start", addr: 0x2000, want: true},
+		{name: "at_exclusive_end", addr: 0x2100, want: false},
+		{name: "zero_size_ignored", addr: 0x1000, want: false},
+		{name: "outside", addr: 0x9000, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := symtabCoversAddr(syms, tc.addr); got != tc.want {
+				t.Errorf("symtabCoversAddr(0x%x) = %v, want %v", tc.addr, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatGoBpftraceCmd(t *testing.T) {
+	tests := []struct {
+		name      string
+		path      string
+		offset    uint64
+		hasSymtab bool
+		want      string
+	}{
+		{
+			name:      "stripped_binary_uses_unsafe_offset",
+			path:      "/usr/local/bin/agy",
+			offset:    0xa6ef780,
+			hasSymtab: false,
+			want:      "sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780",
+		},
+		{
+			name:      "unstripped_binary_prefers_symbol_with_fallback",
+			path:      "/tmp/agent",
+			offset:    0x18c720,
+			hasSymtab: true,
+			want:      `sudo bpftrace -q -e 'uprobe:/tmp/agent:"crypto/tls.(*Config).writeKeyLog" { ... }' # or raw offset: sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt /tmp/agent 0x18c720`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatGoBpftraceCmd(tc.path, tc.offset, tc.hasSymtab); got != tc.want {
+				t.Errorf("formatGoBpftraceCmd() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatBoringSSLBpftraceCmd(t *testing.T) {
+	tests := []struct {
+		name   string
+		path   string
+		offset uint64
+		want   string
+	}{
+		{
+			name:   "opencode_boringssl",
+			path:   "/usr/local/bin/opencode",
+			offset: 0x266c4d0,
+			want:   "sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt /usr/local/bin/opencode 0x266c4d0 0x30 0x30",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatBoringSSLBpftraceCmd(tc.path, tc.offset); got != tc.want {
+				t.Errorf("formatBoringSSLBpftraceCmd() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

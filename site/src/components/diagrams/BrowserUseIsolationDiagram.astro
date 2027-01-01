@@ -1,0 +1,92 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const es = lang === 'es';
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 880 356" role="img" aria-labelledby="browser-use-title">
+    <title id="browser-use-title">
+      {es
+        ? 'Riesgos de red en agentes de navegador (CDP, DNS/DoH, QUIC, WebRTC y cookies) frente a aislamiento en netns vacío'
+        : 'Browser-use agent networking risks (CDP, DoH, QUIC, WebRTC, and cookies) vs empty netns confinement'}
+    </title>
+    <defs>
+      <marker id="bu-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-rose)" />
+      </marker>
+      <marker id="bu-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-emerald)" />
+      </marker>
+    </defs>
+
+    <rect x="0" y="0" width="880" height="356" rx="8" fill="var(--diag-bg)" />
+
+    <!-- LEFT: Unconfined Browser Agent -->
+    <rect x="16" y="16" width="416" height="324" rx="8" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.3" />
+    <rect x="16" y="16" width="416" height="38" rx="8" fill="var(--diag-rose-bg)" />
+    <text x="30" y="39" fill="var(--diag-rose)" font-size="11" font-weight="700" class="mono">
+      {es ? 'A. NAVEGADOR SIN CONFINAR EN EL HOST' : 'A. UNCONFINED BROWSER ON HOST'}
+    </text>
+
+    <rect x="30" y="68" width="388" height="62" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
+    <text x="44" y="88" fill="var(--diag-text)" font-size="11.5" font-weight="700">Chromium / Playwright / MCP</text>
+    <text x="44" y="106" fill="var(--diag-rose)" font-size="10" class="mono">--remote-debugging-port=9222  (HTTP/WS sin auth)</text>
+    <text x="44" y="121" fill="var(--diag-muted)" font-size="9.8">{es ? 'Perfil del usuario con cookies SSO, IndexedDB y mTLS' : 'Shared user profile with live SSO cookies & mTLS certs'}</text>
+
+    <g transform="translate(30, 144)">
+      <rect width="388" height="40" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
+      <text x="12" y="17" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{es ? '1. EVASIÓN DE DNS Y QUIC (UDP/443)' : '1. ASYNC DNS / DoH & QUIC (UDP/443)'}</text>
+      <text x="12" y="32" fill="var(--diag-muted)" font-size="9.8">{es ? 'Sondea UDP/443 y UDP/53 fuera de proxies TCP' : 'Probes UDP/443 and DoH around TCP-only proxies'}</text>
+    </g>
+
+    <g transform="translate(30, 192)">
+      <rect width="388" height="40" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
+      <text x="12" y="17" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{es ? '2. WEBRTC STUN / ICE (UDP DIRECTO)' : '2. WEBRTC STUN / ICE (DIRECT UDP)'}</text>
+      <text x="12" y="32" fill="var(--diag-muted)" font-size="9.8">{es ? 'Expone IP LAN/WAN saltándose HTTP_PROXY' : 'Leaks LAN/WAN IP around HTTP_PROXY'}</text>
+    </g>
+
+    <g transform="translate(30, 240)">
+      <rect width="388" height="40" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
+      <text x="12" y="17" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{es ? '3. NAVEGACIÓN CDP A IMDS Y LOOPBACK' : '3. CDP NAVIGATION TO IMDS & LOOPBACK'}</text>
+      <text x="12" y="32" fill="var(--diag-muted)" font-size="9.8">{es ? 'LNA frena subrecursos, no Page.navigate a 169.254.169.254' : 'LNA checks subresources, not top-level CDP navigation'}</text>
+    </g>
+
+    <g transform="translate(30, 288)">
+      <rect width="388" height="40" rx="5" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="0.9" />
+      <text x="12" y="17" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{es ? '4. SECUESTRO WS DE CDP (:9222)' : '4. CDP CSWSH & DNS REBINDING (:9222)'}</text>
+      <text x="12" y="32" fill="var(--diag-muted)" font-size="9.8">{es ? '--remote-allow-origins=* entrega control total a cualquier tab' : '--remote-allow-origins=* hands browser control to any tab'}</text>
+    </g>
+
+    <!-- RIGHT: Confined Browser Sandbox -->
+    <rect x="448" y="16" width="416" height="324" rx="8" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.4" />
+    <rect x="448" y="16" width="416" height="38" rx="8" fill="var(--diag-emerald-bg)" />
+    <text x="462" y="39" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">
+      {es ? 'B. NAVEGADOR CONFINADO (netns + PIPE)' : 'B. CONFINED BROWSER (netns + PIPE)'}
+    </text>
+
+    <rect x="464" y="68" width="384" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.1" />
+    <text x="478" y="88" fill="var(--diag-emerald)" font-size="10.8" font-weight="700" class="mono">{es ? 'CONTROL SIN PUERTO TCP' : 'NO-PORT CONTROL CHANNEL'}</text>
+    <text x="478" y="107" fill="var(--diag-text)" font-size="10.2" class="mono">--remote-debugging-pipe (FD 3/4, 0 bind TCP)</text>
+    <text x="478" y="125" fill="var(--diag-muted)" font-size="10">{es ? 'Perfil temporal limpio (--user-data-dir=/tmp/...)' : 'Fresh ephemeral profile (--user-data-dir=/tmp/...)'}</text>
+
+    <line x1="656" y1="142" x2="656" y2="168" stroke="var(--diag-emerald)" stroke-width="1.7" marker-end="url(#bu-emerald)" />
+
+    <rect x="464" y="174" width="384" height="74" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.1" />
+    <text x="478" y="194" fill="var(--diag-teal)" font-size="10.8" font-weight="700" class="mono">{es ? 'RED VACÍA EN KERNEL (unshare -Urn / VM)' : 'EMPTY KERNEL NETNS (unshare -Urn / VM)'}</text>
+    <text x="478" y="213" fill="var(--diag-text)" font-size="10" class="mono">--proxy-server + --host-resolver-rules="MAP * ~NOTFOUND"</text>
+    <text x="478" y="231" fill="var(--diag-muted)" font-size="10">{es ? 'UDP/443 QUIC, DoH y WebRTC STUN fallan con ENETUNREACH' : 'UDP/443 QUIC, DoH, and WebRTC STUN fail with ENETUNREACH'}</text>
+
+    <line x1="656" y1="248" x2="656" y2="274" stroke="var(--diag-emerald)" stroke-width="1.7" marker-end="url(#bu-emerald)" />
+
+    <rect x="464" y="280" width="384" height="46" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-emerald)" stroke-width="1.1" />
+    <text x="478" y="299" fill="var(--diag-emerald)" font-size="10.5" font-weight="700">{es ? 'PEP externo por nombre + anti-SSRF' : 'External Name-Based PEP + Anti-SSRF'}</text>
+    <text x="478" y="316" fill="var(--diag-muted)" font-size="9.8">{es ? 'Bloquea RFC 1918, loopback e IMDS aunque CDP navegue a ellos' : 'Blocks RFC 1918, loopback, and IMDS even on direct CDP nav'}</text>
+  </svg>
+  <figcaption>
+    {es
+      ? 'Un agente de navegador abre dos superficies propias: el canal de control CDP (:9222) y la pila interna de Chromium (DoH, QUIC y WebRTC). El confinamiento real combina --remote-debugging-pipe, perfil efímero y un netns vacío detrás de un PEP.'
+      : 'A browser-use agent adds two surfaces beyond CLI harnesses: the CDP control port (:9222) and Chromium’s internal network stack (DoH, QUIC, and WebRTC). Real confinement combines --remote-debugging-pipe, an ephemeral profile, and an empty netns behind a PEP.'}
+  </figcaption>
+</figure>

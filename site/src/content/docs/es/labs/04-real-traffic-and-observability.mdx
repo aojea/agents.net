@@ -3,10 +3,13 @@ title: Lab 4. Límites de strace, uprobes TLS con eBPF y tcpdump externo
 description: "Demuestra dónde queda ciego strace (PR_SET_DUMPABLE=0 y evasión por TracerPid), comprueba en qué binarios reales funcionan los uprobes SSL de eBPF (30-sslsniff) y captura tráfico real con bpftrace y tcpdump."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import ObservabilityLayersDiagram from '../../../../components/diagrams/ObservabilityLayersDiagram.astro';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-Lectura previa: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/).
+<div class="layer-meta"><span>~5 min</span><span>Linux</span><span>Sin root (Pasos 1-3)</span><span>sudo opcional (Pasos 4-5)</span></div>
+
+Lectura previa: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) (para distinguir Fase 1 local frente a Fase 2 autenticada).
 
 ## Qué vas a comprobar
 
@@ -18,18 +21,29 @@ Lectura previa: [Cómo auditar cualquier agente](/agents.net/es/audits/methodolo
 
 ## Requisitos
 
-- Pasos 1 a 3 (sin `root`): Linux con `python3`, `strace`, `ldd` y `curl` (~4 minutos)
-- Pasos 4 y 5 (opcionales, para capturar sesiones reales de Fase 2): Linux con `sudo` (`CAP_BPF` + `CAP_PERFMON` para `bpftrace`, `CAP_NET_ADMIN` + `CAP_NET_RAW` para `ip netns` y `tcpdump`)
+- Pasos 1 a 3 (sin `root`): Linux con `python3`, `strace`, `readelf` (u `objdump`) y `curl` (~4 minutos)
+- Pasos 4 y 5 (opcionales, para capturar sesiones reales de Fase 2): Linux con `sudo`, kernel `>= 5.1` (`CONFIG_IO_URING=y`), `linux-headers-$(uname -r)` instalado en disco, `bpftrace >= 0.18` (por `bswap()`), `iptables` (para `--nat`), `ip` y `tcpdump`
+
+<Aside type="tip" title="Requisito del repositorio">
+  Los Labs 4 y 5 ejecutan scripts en `probes/` dentro de la rama `site`:
+
+  ```bash
+  git clone --branch site --single-branch https://github.com/aojea/agents.net
+  cd agents.net
+  ```
+</Aside>
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/lab-04-observability.cast" title="Lab 4: límites de strace y cobertura de uprobes 30-sslsniff" posterSec={6.8} lang="es" />
+<TerminalCast src="/casts/lab-04-observability.cast" title="Lab 4. Límites de strace y cobertura de uprobes 30-sslsniff" posterSec={3.4} lang="es" />
 
 ## Paso 1. Comprueba cómo `PR_SET_DUMPABLE=0` y `yama.ptrace_scope` bloquean `strace -p`
 
-Ejecuta el script del repositorio [`probes/observability/verify_blindspots.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/verify_blindspots.sh) (puedes pasarle además las rutas de los binarios de agentes descargados para revisar su enlace TLS):
+Ejecuta el script del repositorio [`probes/observability/verify_blindspots.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/verify_blindspots.sh) primero sin argumentos, o añade rutas de binarios de agentes descargados para revisar también su enlace TLS:
 
 ```bash
+bash probes/observability/verify_blindspots.sh
+# Opcional: inspecciona además binarios de agentes descargados
 bash probes/observability/verify_blindspots.sh /ruta/a/codex /ruta/a/opencode /ruta/a/openshell
 ```
 
@@ -58,13 +72,13 @@ TracerPid=0: connected to 127.0.0.1:36897
 trap hits after untraced run: 1
 ```
 
-Cualquier binario evasivo, módulo antifraude o paquete MCP malicioso burla `strace` con cinco líneas de código.
+Cualquier binario evasivo, módulo antitrampas o paquete MCP malicioso burla `strace` con cinco líneas de código.
 
 ## Paso 3. Comprueba qué binarios reales alcanzan los uprobes TLS de `30-sslsniff`
 
 Proyectos como [`eunomia-bpf/30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md) instalan sondas eBPF `uprobe` y `uretprobe` en `SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex`, `gnutls_record_send`/`recv` y `PR_Write`/`PR_Read` de NSS (requieren `CAP_BPF` y `CAP_PERFMON`). Así puedes leer búferes TLS en claro (HTTP/1.1, tokens OAuth y cuerpos de API; decodificar tramas binarias HTTP/2 exige un analizador como `ecapture`) durante una sesión real de Fase 2 sin instalar una CA MITM ni romper el fijado de certificados.
 
-La tercera sección de `verify_blindspots.sh` ejecutó `ldd` sobre `curl`, el `node` de la distribución (usado por `gemini-cli` y `srt`), `codex`, `opencode` y `openshell`:
+La tercera sección de `verify_blindspots.sh` inspecciona las entradas `DT_NEEDED` de forma segura con `readelf -d` (sin ejecutar binarios no fiables con `ldd`) sobre `curl`, el `node` de la distribución (usado por `gemini-cli` y `srt`), `codex`, `opencode` y `openshell`:
 
 | Binario analizado | Enlace ELF y biblioteca TLS | `30-sslsniff` (uprobe en `libssl.so`) |
 | --- | --- | --- |
@@ -88,14 +102,15 @@ Intercepta `kprobe:tcp_v4_connect`, `kprobe:tcp_v6_connect`, `kprobe:udp_sendmsg
 
 ## Paso 5. Captura el tráfico real fuera del sandbox con `tcpdump` (con `sudo`)
 
-Para ver nombres DNS completos, SNI de TLS, QUIC (UDP 443) y sockets directos desde fuera del namespace de red del agente, ejecuta [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh):
+Localiza primero la interfaz de salida de tu host (`OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')`) y ejecuta [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh) para ver nombres DNS completos, SNI de TLS, QUIC (UDP 443) y sockets directos desde fuera del namespace de red del agente (ajusta `NETNS_DNS=<ip>` si tu red corporativa bloquea `1.1.1.1`):
 
 ```bash
 # Captura sin salida a internet (sin NAT; registra cada intento de salida)
 sudo bash probes/observability/capture_netns_tcpdump.sh /tmp/agent-stage2.pcap -- <comando-agente>
 
-# Captura real de Fase 2 con internet (activa NAT temporal en eth0 + DNS externo y vuelve a $SUDO_USER)
-sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/agent-stage2.pcap -- <comando-agente>
+# Captura real de Fase 2 con internet (activa NAT temporal en $OUT_IF + DNS y vuelve a $SUDO_USER)
+OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent-stage2.pcap -- <comando-agente>
 ```
 
 Como `tcpdump` escucha en el extremo `veth` del host fuera del `netns` del agente (o mejor aún, en la interfaz TAP del hipervisor o en un PEP externo si te proteges frente a un kernel de la máquina virtual comprometido), ninguna evasión en espacio de usuario puede esconder un paquete del PCAP.
@@ -109,5 +124,15 @@ bash probes/observability/verify_blindspots.sh | grep -E 'Operation not permitte
 ```
 
 La salida confirmará `Operation not permitted` sobre `PR_SET_DUMPABLE=0`, `0` frente a `1` conexiones recibidas en la evasión por `TracerPid` y el estado `COVERED` frente a `BLIND` de tus binarios instalados.
+
+## Limpieza y conclusión
+
+Si ejecutaste el Paso 5, borra el fichero de captura perteneciente a `root` al terminar:
+
+```bash
+sudo rm -f /tmp/agent-stage2.pcap
+```
+
+`strace` es ideal para comprobaciones rápidas sin privilegios, pero las auditorías reales de Fase 2 exigen atribución en el kernel (`bpftrace`) y captura fuera del namespace (`tcpdump`) para que los procesos evasivos y los runtimes TLS estáticos no oculten conexiones.
 
 Siguiente: [Lab 5. Keyloggers TLS 1.3 frente a proxy MITM](/agents.net/es/labs/05-tls-keylog-and-mitm/).

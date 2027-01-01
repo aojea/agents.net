@@ -3,7 +3,10 @@ title: Auditoría de OpenClaw y OpenShell
 description: "Por qué las empresas envuelven agentes con controles en JS como OpenClaw dentro de pasarelas de sistema operativo como OpenShell, con pruebas reales sobre OpenShell v0.1.15."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>CLI real + código</span><span>OpenShell 0.1.15</span><span>OpenClaw v2026.12.25</span></div>
 
 ## Tres hallazgos principales (`OpenShell 0.1.15` y `OpenClaw v2026.12.25`)
 
@@ -11,11 +14,13 @@ import TerminalCast from '../../../../components/TerminalCast.astro';
 2. `openshell v0.1.15` valida políticas sin abrir un solo socket y exige mTLS antes de conectar con cualquier pasarela. Al trazar `openshell policy lint` con `strace` registramos cero conexiones `AF_INET`, y `openshell --gateway-endpoint https://127.0.0.1:19443 status` abortó de forma segura sin abrir TCP al faltar `mtls/ca.crt`.
 3. Las pruebas negativas reales destaparon un fallo de validación en `openshell policy lint`. Rechazó correctamente un campo obsoleto `tls: terminate` con un aviso claro (*"omit the field to keep automatic TLS termination"*), pero dio por bueno `host: "https://api.github.com/extra"` (`Policy is valid (offline)`) en vez de rechazar una URL completa dentro de un nombre de host.
 
-*Nota de transparencia: ejecutamos OpenShell (`v0.1.15`) en pruebas reales en Linux. OpenClaw independiente (`v2026.12.25`) y NemoClaw (`v0.1.3`) se auditaron únicamente sobre código fuente en commits fijados porque las políticas de seguridad de equipos prohíben instalar o ejecutar OpenClaw en local.*
+<Aside type="note" title="Alcance de la auditoría">
+Ejecutamos OpenShell (`v0.1.15`) en pruebas reales en Linux. OpenClaw independiente (`v2026.12.25`) y NemoClaw (`v0.1.3`) se auditaron únicamente sobre código fuente en commits fijados porque las políticas de seguridad de equipos prohíben instalar o ejecutar OpenClaw en local.
+</Aside>
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-openshell.cast" title="Auditoría real: OpenShell v0.1.15 (lint sin red y mTLS estricto)" posterSec={9.2} lang="es" />
+<TerminalCast src="/casts/audit-openshell.cast" title="Auditoría real de OpenShell v0.1.15 (lint sin red y mTLS estricto)" posterSec={3.3} lang="es" />
 
 ## Prueba 1. `openshell policy lint` bajo `strace`
 
@@ -90,7 +95,7 @@ Comparar el código fijado de `openclaw/openclaw` (`v2026.12.25`, HEAD `084f4d42
 
 | Superficie de control | OpenClaw independiente (`v2026.12.25`) | Envoltorio OpenShell (`v0.1.15`) |
 | --- | --- | --- |
-| Aislamiento de sockets | Proxy gestionado en `undici` (`managed-proxy-undici.ts`); los sockets `net`/`tls`/`http2`, IRC, módulos nativos y binarios hijos lo esquivan | `netns` aislado en Linux, Landlock, `seccomp_notify` y `socket_confinement.rs` (`crates/openshell-sandbox/src/linux/`) |
+| Aislamiento de sockets | Proxy gestionado en `undici` (`managed-proxy-undici.ts`); los sockets `net`/`tls`/`http2`, IRC, módulos nativos y binarios hijos lo esquivan | `netns` aislado en Linux, Landlock, `seccomp_unotify` y `socket_confinement.rs` (`crates/openshell-sandbox/src/linux/`) |
 | Aplicación de políticas | Filtro SSRF en JavaScript (`src/infra/net/ssrf.ts`), afectado por evasión IPv4-en-IPv6 (`CVE-2026-26324`) y huecos de fijación DNS (`CVE-2026-100567`) | Proxy HTTP CONNECT y L7 en el supervisor que cruza dominio destino y ruta del binario (`proxy.rs`, `l7/`) con analizadores REST, GraphQL, JSON-RPC, MCP y WS |
 | Frontera de credenciales | Entorno y estado en el propio proceso; la conexión automática por WebSocket a `gatewayUrl` filtró tokens (`CVE-2026-25253`) | `openshell provider` inyecta credenciales en la pasarela L7; `v0.1.15` rechaza credenciales sobre `http://` o `protocol: tcp` sin inspección por defecto |
 | Identidad y motor de reglas | Pasarela local (`127.0.0.1:18789`) y `NO_PROXY` (el formato `::1` sin corchetes filtra cabeceras locales en algunos clientes) | Identidad SPIFFE (`openshell-spiffe`), OPA/Rego (por defecto) o Cedar experimental, y sandboxes hijos con `--parent` que heredan un subconjunto de proveedores |
@@ -108,3 +113,5 @@ Un apunte sobre `NVIDIA/NemoClaw` (`v0.1.3`, HEAD `c03c439c`, que empaqueta Open
 ```bash
 OPENSHELL_BIN=/ruta/a/openshell bash probes/openshell/run_audit.sh
 ```
+
+Siguiente: [La DGT y el asistente ARTEX](/agents.net/es/case-studies/dgt-artex/).

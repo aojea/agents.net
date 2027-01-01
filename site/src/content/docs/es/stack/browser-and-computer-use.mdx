@@ -1,0 +1,108 @@
+---
+title: Agentes de navegador y escritorio
+description: Cómo cambian la frontera de red los agentes con Playwright, Chrome DevTools Protocol (CDP), la pila DNS/QUIC/WebRTC de Chromium, los perfiles SSO y Local Network Access.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import BrowserUseIsolationDiagram from '../../../../components/diagrams/BrowserUseIsolationDiagram.astro';
+
+Muchos agentes en producción no se limitan al shell. Los agentes de navegador y escritorio controlan instancias reales de Chromium o Firefox mediante Playwright, Puppeteer, WebDriver BiDi o servidores MCP de navegador. Desde el punto de vista de red, un navegador no es un cliente HTTP ligero como `curl`: trae su propio servidor de control, sus propias pilas DNS y UDP y un almacén persistente de credenciales.
+
+<BrowserUseIsolationDiagram lang="es" />
+
+## El plano de control CDP (`:9222` frente a `--remote-debugging-pipe`)
+
+La mayoría de ejecutores de navegador controlan Chromium con el Chrome DevTools Protocol (CDP). Los tutoriales suelen pasar `--remote-debugging-port=9222`, que abre un servidor HTTP y WebSocket sin autenticación en `127.0.0.1:9222`.
+
+- Cualquier proceso local puede llamar a `GET http://127.0.0.1:9222/json/version`, obtener `webSocketDebuggerUrl`, abrir pestañas, leer cookies o ejecutar JavaScript en cualquier sitio con sesión iniciada.
+- Añadir `--remote-allow-origins=*` convierte ese puerto local en una vulnerabilidad de secuestro de WebSocket entre sitios (CSWSH): cualquier web maliciosa abierta en otra pestaña puede abrir `ws://127.0.0.1:9222/...` porque las actualizaciones WebSocket no disparan comprobación `preflight` de CORS. El DNS rebinding contra `127.0.0.1:9222` también burla filtros basados solo en `Origin` si no se valida la cabecera `Host`.
+- Desde Chrome 136, Chromium rechaza `--remote-debugging-port` sobre el directorio de perfil por defecto del usuario para frenar el robo de sesiones reales.
+- Usa `--remote-debugging-pipe` siempre que el ejecutor lance el navegador directamente. Habla CDP por descriptores de archivo heredados (`FD 3` y `FD 4`) y no abre ningún puerto TCP, cerrando a la vez el secuestro local y el CSWSH desde pestañas del navegador.
+
+## La pila de red de Chromium sortea el proxy del sistema operativo
+
+Aunque pases `HTTP_PROXY` o `--proxy-server` a Chromium, un motor de navegador completo tiene varias rutas que esquivan los proxies TCP en un host sin confinar:
+
+- DNS asíncrono integrado y DNS-over-HTTPS (DoH) automático: Chromium resuelve nombres con su propio cliente UDP/53 y puede escalar automáticamente a DoH (`UDP/443` o `TCP/443`) contra resolutores públicos, saltándose trampas en `/etc/resolv.conf`.
+- HTTP/3 y QUIC (`UDP/443`): Chromium sondea QUIC por `UDP/443`. Un proxy TCP transparente o una regla basada solo en `HTTP_PROXY` nunca ve datagramas UDP salvo que bloquees QUIC en Capa 3 o elimines la ruta directa del host.
+- WebRTC STUN e ICE (`UDP`): el JavaScript de una página visitada puede abrir una `RTCPeerConnection` contra un servidor STUN atacante y filtrar la IP local, de VPN o pública del equipo sorteando `HTTP_PROXY`. Pasa `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` y ejecuta el navegador dentro de un `netns` vacío para que el UDP directo falle en el kernel.
+
+## Perfiles ambientales del navegador y cookies de delegado confuso
+
+Apuntar un agente de navegador al `--user-data-dir` habitual de un desarrollador invalida todas las fronteras de credenciales de Flujo 1 y Flujo 4. Ese perfil ya contiene cookies SSO corporativas, tokens en IndexedDB, autenticación Kerberos/NTLM y certificados cliente mTLS. Una sola inyección de prompt escondida en una web externa puede ordenar al agente abrir un panel interno en otra pestaña y exfiltrar datos con la sesión real del desarrollador.
+
+Lanza siempre los agentes de navegador con un `--user-data-dir` temporal y limpio por tarea, y asigna solo la cuenta mínima necesaria para ese trabajo.
+
+## Qué bloquea Local Network Access (LNA) y qué deja pasar
+
+La política Local Network Access (LNA) de Chromium impide que una página pública (`https://attacker.example`) lance peticiones silenciosas de subrecursos en JavaScript contra direcciones privadas (RFC 1918, `100.64.0.0/10` y `127.0.0.1`). LNA es también el motivo por el que los rangos DNS virtuales en servidor usan `198.18.0.0/15` (RFC 2544) en lugar de `10.0.0.0/8`: `10.0.0.0/8` dispara controles de red privada en el navegador.
+
+<Aside type="caution" title="LNA no frena la navegación directa por CDP">
+  LNA protege frente a páginas públicas que sondean tu LAN, pero **no** impide que un agente con control CDP llame directamente a `Page.navigate("http://169.254.169.254/latest/meta-data/")` o `Page.navigate("http://127.0.0.1:4096/")`. La navegación de nivel superior desde CDP queda fuera de LNA, por lo que sigues necesitando un `netns` vacío y un PEP externo con defensa anti-SSRF.
+</Aside>
+
+## Compruébalo tú mismo con Chrome sin interfaz real
+
+En Linux con `google-chrome` o `chromium`, compara `--remote-debugging-port=9222` frente a `--remote-debugging-pipe` dentro de un `netns` vacío (`unshare -Urn`) bajo `strace`. No requiere `root` ni tráfico de internet:
+
+```bash
+WORKDIR=$(mktemp -d /tmp/chrome-net-probe.XXXXXX)
+
+# 1. Con --remote-debugging-port=9222, Chrome abre un puerto TCP y además
+#    sondea UDP/443 (2001:4860:4860::8888) y UDP/53 al arrancar.
+timeout -k 2 5 unshare -Urn sh -c "
+  ip link set lo up
+  exec strace -f -e trace=bind,listen,connect -s 120 -o '$WORKDIR/cdp.strace' \
+    google-chrome --headless --no-sandbox --disable-gpu \
+      --user-data-dir='$WORKDIR/p1' --remote-debugging-port=9222 about:blank >/dev/null 2>&1
+" || true
+
+echo "--- Escuchas TCP con --remote-debugging-port=9222 ---"
+grep -E 'htons\(9222\)|listen\(' "$WORKDIR/cdp.strace" | head -n 5
+echo "--- Sondeos en segundo plano UDP/443 y UDP/53 ---"
+grep -E 'sin6?_port=htons\((53|443)\)' "$WORKDIR/cdp.strace" | head -n 5
+
+# 2. Con --remote-debugging-pipe, Chrome no abre ningún socket TCP en escucha.
+timeout -k 2 5 unshare -Urn sh -c "
+  ip link set lo up
+  exec strace -f -e trace=bind,listen -s 120 -o '$WORKDIR/pipe.strace' \
+    google-chrome --headless --no-sandbox --disable-gpu \
+      --user-data-dir='$WORKDIR/p2' --remote-debugging-pipe about:blank >/dev/null 2>&1
+" || true
+
+echo "--- Escuchas TCP con --remote-debugging-pipe (debe salir vacío) ---"
+grep -E 'bind\(.*AF_INET|listen\(' "$WORKDIR/pipe.strace" | head -n 5 || true
+rm -rf "$WORKDIR"
+```
+
+Salida observada en `Google Chrome 159` real dentro de `unshare -Urn` (incluso cargando solo `about:blank`):
+
+```text
+--- Escuchas TCP con --remote-debugging-port=9222 ---
+2690919 listen(17, 5)                   = 0
+--- Sondeos en segundo plano UDP/443 y UDP/53 ---
+2691005 connect(20, {sa_family=AF_INET6, sin6_port=htons(443), ..., inet_pton(AF_INET6, "2001:4860:4860::8888", ...)}, 28) = -1 ENETUNREACH
+2691005 connect(20, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+--- Escuchas TCP con --remote-debugging-pipe (debe salir vacío) ---
+```
+
+En entornos de producción, combina aislamiento de kernel (`unshare -Urn` o una microVM) con opciones estrictas de Chromium para que toda conexión atraviese el PEP externo:
+
+```bash
+google-chrome --headless --user-data-dir="$WORKDIR/profile" \
+  --remote-debugging-pipe \
+  --proxy-server="http://127.0.0.1:3128" \
+  --host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1" \
+  --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+```
+
+<details class="self-check">
+  <summary>Comprueba lo aprendido (2 preguntas rápidas)</summary>
+
+  1. **¿Por qué es peligroso `--remote-allow-origins=*` aunque Chromium escuche solo en `127.0.0.1:9222`?**
+     Porque las actualizaciones WebSocket no pasan comprobaciones `preflight` de CORS. Cualquier web maliciosa abierta en una pestaña normal del mismo portátil puede abrir `ws://127.0.0.1:9222/...` y tomar el control completo por CDP.
+  2. **Si Chromium tiene activo Local Network Access (LNA), ¿puede un agente comprometido leer igualmente `http://169.254.169.254`?**
+     Sí. LNA bloquea subrecursos cargados por páginas públicas, pero no la navegación de primer nivel ordenada por CDP (`Page.navigate`). Sigue haciendo falta un `netns` vacío y un PEP externo anti-SSRF.
+</details>
+
+Siguiente: lee [AuthN, AuthZ y credenciales](/agents.net/es/stack/identity-and-credentials/) para ver cómo atraviesan las credenciales estas fronteras.

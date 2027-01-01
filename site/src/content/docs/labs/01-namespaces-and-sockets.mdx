@@ -3,7 +3,10 @@ title: Lab 1. Empty Namespaces and Unix-Socket Bridges
 description: "Create an unprivileged empty Linux network namespace, verify with strace that direct egress fails with ENETUNREACH, and bridge one local service over AF_UNIX."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>~3 min</span><span>Linux</span><span>No root</span><span>Inline commands</span></div>
 
 Background reading: [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/).
 
@@ -16,18 +19,22 @@ Background reading: [Sockets and OS isolation](/agents.net/stack/sockets-and-iso
 
 - Linux host with unprivileged user namespaces enabled (`unshare`, `ip`, `strace`, `socat`, `curl`, `python3`; macOS and WSL1 users need a Linux VM)
 - No `root` or `sudo` needed, about 3 minutes
-- Preflight check: run `command -v unshare ip strace socat curl python3` and `unshare -Urn true`. On Ubuntu 24.04+ or hardened Debian hosts where `sysctl kernel.apparmor_restrict_unprivileged_userns` is `1`, `unshare -Urn` returns `Operation not permitted` unless an AppArmor profile allows it.
+
+<Aside type="caution" title="Ubuntu 24.04+ and hardened Debian AppArmor check">
+  Run `command -v unshare ip strace socat curl python3` and `unshare -Urn true` first. Where `sysctl kernel.apparmor_restrict_unprivileged_userns` is `1`, `unshare -Urn` returns `Operation not permitted` unless an AppArmor profile allows it.
+</Aside>
 
 ## Terminal replay
 
-<TerminalCast src="/casts/lab-01-netns.cast" title="Lab 1: unshare -Urn, ENETUNREACH, and AF_UNIX bridge" posterSec={11.2} />
+<TerminalCast src="/casts/lab-01-netns.cast" title="Lab 1. unshare -Urn, ENETUNREACH, and AF_UNIX bridge" posterSec={5.2} />
 
 ## Step 1. Watch what a normal child touches on the host
 
-Start a tiny HTTP trap on host loopback so you have a safe local target to test against:
+Start a tiny HTTP trap on host loopback serving an empty temp directory (never your current working directory):
 
 ```bash
-python3 -m http.server 18080 --bind 127.0.0.1 >/tmp/lab1-srv.log 2>&1 &
+mkdir -p /tmp/lab1-www
+python3 -m http.server 18080 --bind 127.0.0.1 -d /tmp/lab1-www >/tmp/lab1-srv.log 2>&1 &
 SRV_PID=$!
 sleep 0.5
 ```
@@ -38,7 +45,7 @@ Now trace a normal child command in the host network namespace (passing `--nopro
 strace -f -e trace=socket,connect curl --noproxy '*' -sS -o /dev/null http://127.0.0.1:18080/
 ```
 
-Expected trace output (line numbers and fds vary):
+Expected trace output (line numbers and fds vary; modern `curl` uses non-blocking sockets, so both `= 0` and `= -1 EINPROGRESS` mean the kernel permitted the connection):
 
 ```text
 connect(5, {sa_family=AF_INET, sin_port=htons(18080), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
@@ -128,7 +135,7 @@ PASS: direct IP blocked, Unix bridge HTTP 200
 
 ```bash
 kill "$SOCAT_PID" "$SRV_PID" 2>/dev/null || true
-rm -f /tmp/lab1-bridge.sock /tmp/lab1-srv.log
+rm -rf /tmp/lab1-bridge.sock /tmp/lab1-srv.log /tmp/lab1-www
 ```
 
 This split is the foundation of Linux sandboxes like Anthropic's `srt`. Notice the sharp edge too: if a sandbox bind-mounts `/var/run/docker.sock` or another host Unix socket without blocking `AF_UNIX` via `seccomp`, the empty `netns` alone does not stop the child from talking across it.

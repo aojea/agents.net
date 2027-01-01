@@ -8,7 +8,7 @@ const es = lang === 'es';
 type Status = 'pass' | 'warn' | 'fail';
 
 const cols = es
-  ? ['netns vacío (Linux)', 'Bloqueo AF_VSOCK', 'Secretos fuera del hijo', 'Sin Flow 6 oculto', 'Auth servidor local']
+  ? ['netns vacío (Linux)', 'Bloqueo AF_VSOCK', 'Sin secretos en hijo', 'Sin Flujo 6 oculto', 'Auth servidor local']
   : ['Empty Linux netns', 'AF_VSOCK blocked', 'Secrets outside child', 'No hidden Flow 6', 'Local server auth'];
 
 const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: string }> }> = [
@@ -29,7 +29,7 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     cells: [
       { s: 'pass', t: 'bwrap + socat' },
       { s: 'pass', t: 'EPERM' },
-      { s: 'warn', t: es ? 'Solo srt proxy' : 'srt proxy only' },
+      { s: 'warn', t: es ? 'Solo proxy srt' : 'srt proxy only' },
       { s: 'warn', t: es ? 'CLI llama API*' : 'CLI dials API*' },
       { s: 'pass', t: es ? 'Sin servidor' : 'No server' },
     ],
@@ -38,19 +38,19 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     name: 'OpenCode',
     ver: 'v2.7.0',
     cells: [
-      { s: 'fail', t: es ? 'Host netns' : 'Host netns' },
+      { s: 'fail', t: es ? 'netns del host' : 'Host netns' },
       { s: 'fail', t: es ? 'Sin seccomp' : 'No seccomp' },
       { s: 'fail', t: es ? 'En proceso' : 'In process' },
       { s: 'fail', t: 'models + scan' },
-      { s: 'pass', t: es ? 'Auto-pass (v2.7)' : 'Auto-pass (v2.7)' },
+      { s: 'pass', t: es ? 'Clave auto (2.7)' : 'Auto-pass (2.7)' },
     ],
   },
   {
     name: 'Google Antigravity CLI',
     ver: 'agy v1.6.7',
     cells: [
-      { s: 'warn', t: 'Opt-in (--sandbox)' },
-      { s: 'warn', t: es ? 'Seccomp opt-in' : 'Opt-in seccomp' },
+      { s: 'warn', t: es ? 'Opcional (sbx)' : 'Opt-in (sandbox)' },
+      { s: 'warn', t: es ? 'Seccomp opcional' : 'Opt-in seccomp' },
       { s: 'fail', t: es ? 'Hereda env' : 'Inherits env' },
       { s: 'fail', t: 'play + updater' },
       { s: 'warn', t: es ? 'Solo 127.0.0.1' : '127.0.0.1 only' },
@@ -60,7 +60,7 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     name: 'Google Gemini CLI',
     ver: 'v0.74.1',
     cells: [
-      { s: 'warn', t: es ? 'Opt-in (bwrap/ctr)' : 'Opt-in (bwrap/ctr)' },
+      { s: 'warn', t: es ? 'Opcional (bwrap)' : 'Opt-in (bwrap)' },
       { s: 'warn', t: es ? 'Solo contenedor' : 'Container only' },
       { s: 'fail', t: es ? 'En proceso' : 'In process' },
       { s: 'fail', t: 'play.googleapis' },
@@ -68,7 +68,7 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     ],
   },
   {
-    name: es ? 'OpenClaw (sin wrapper)' : 'OpenClaw (standalone)',
+    name: es ? 'OpenClaw (sin envoltorio)' : 'OpenClaw (standalone)',
     ver: 'v2026.12.25*',
     cells: [
       { s: 'fail', t: es ? 'Solo JS/host*' : 'JS/host only*' },
@@ -79,52 +79,71 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     ],
   },
   {
-    name: es ? 'OpenShell (wrapper)' : 'OpenShell (wrapper)',
+    name: es ? 'OpenShell (envoltorio)' : 'OpenShell (wrapper)',
     ver: 'v0.1.15',
     cells: [
-      { s: 'pass', t: es ? 'netns + Landlock*' : 'netns + Landlock*' },
-      { s: 'pass', t: 'seccomp_notify*' },
-      { s: 'pass', t: es ? 'Gateway L7*' : 'L7 gateway*' },
+      { s: 'pass', t: 'netns + Landlock*' },
+      { s: 'pass', t: 'seccomp_unotify*' },
+      { s: 'pass', t: es ? 'Pasarela L7*' : 'L7 gateway*' },
       { s: 'pass', t: es ? '0 en lint/CLI' : '0 on lint/CLI' },
-      { s: 'pass', t: es ? 'mTLS gateway' : 'mTLS gateway' },
+      { s: 'pass', t: es ? 'Pasarela mTLS' : 'mTLS gateway' },
     ],
   },
 ];
 
-const colorMap: Record<Status, { fill: string; stroke: string; text: string }> = {
-  pass: { fill: 'var(--diag-emerald-bg)', stroke: 'var(--diag-emerald)', text: 'var(--diag-emerald)' },
-  warn: { fill: 'var(--diag-amber-bg)', stroke: 'var(--diag-amber)', text: 'var(--diag-amber)' },
-  fail: { fill: 'var(--diag-rose-bg)', stroke: 'var(--diag-rose)', text: 'var(--diag-rose)' },
+const colorMap: Record<Status, { fill: string; stroke: string; text: string; glyph: string }> = {
+  pass: { fill: 'var(--diag-emerald-bg)', stroke: 'var(--diag-emerald)', text: 'var(--diag-emerald)', glyph: '✓' },
+  warn: { fill: 'var(--diag-amber-bg)', stroke: 'var(--diag-amber)', text: 'var(--diag-amber)', glyph: '!' },
+  fail: { fill: 'var(--diag-rose-bg)', stroke: 'var(--diag-rose)', text: 'var(--diag-rose)', glyph: '✕' },
 };
 ---
 <figure class="diagram-figure">
-  <svg viewBox="0 0 820 390" role="img" aria-label={es ? 'Matriz comparativa de controles de red en las plataformas auditadas' : 'Visual matrix comparing network controls across audited agent platforms'}>
-    <rect x="0" y="0" width="820" height="390" rx="8" fill="var(--diag-bg)" />
+  <svg viewBox="0 0 880 426" role="img" aria-labelledby="audit-scorecard-title">
+    <title id="audit-scorecard-title">
+      {es ? 'Matriz comparativa de controles de red en las plataformas auditadas' : 'Visual matrix comparing network controls across audited agent platforms'}
+    </title>
+    <rect x="0" y="0" width="880" height="426" rx="8" fill="var(--diag-bg)" />
+
+    <!-- Status legend (WCAG 1.4.1 non-color cues) -->
+    <g transform="translate(530, 12)">
+      <rect x="0" y="0" width="102" height="22" rx="4" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1" />
+      <text x="51" y="14.5" text-anchor="middle" fill="var(--diag-emerald)" font-size="9.8" font-weight="600" class="mono">
+        {es ? '✓ Cumple' : '✓ Enforced'}
+      </text>
+      <rect x="110" y="0" width="106" height="22" rx="4" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1" />
+      <text x="163" y="14.5" text-anchor="middle" fill="var(--diag-amber)" font-size="9.8" font-weight="600" class="mono">
+        {es ? '! Parcial' : '! Partial'}
+      </text>
+      <rect x="224" y="0" width="106" height="22" rx="4" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1" />
+      <text x="277" y="14.5" text-anchor="middle" fill="var(--diag-rose)" font-size="9.8" font-weight="600" class="mono">
+        {es ? '✕ Brecha' : '✕ Gap'}
+      </text>
+    </g>
 
     <!-- Column headers -->
-    <text x="20" y="34" fill="var(--diag-muted)" font-size="11" font-weight="600">{es ? 'PLATAFORMA' : 'PLATFORM'}</text>
+    <text x="20" y="60" fill="var(--diag-muted)" font-size="11" font-weight="600">{es ? 'PLATAFORMA' : 'PLATFORM'}</text>
     {cols.map((label, ci) => (
-      <text x={200 + ci * 122 + 56} y="34" text-anchor="middle" fill="var(--diag-muted)" font-size="10.5" font-weight="600">
+      <text x={208 + ci * 132 + 62} y="60" text-anchor="middle" fill="var(--diag-muted)" font-size="10.5" font-weight="600">
         {label}
       </text>
     ))}
-    <line x1="16" y1="46" x2="804" y2="46" stroke="var(--diag-border)" />
+    <line x1="16" y1="72" x2="864" y2="72" stroke="var(--diag-border)" />
 
     <!-- Rows -->
     {rows.map((row, ri) => {
-      const y = 62 + ri * 46;
+      const y = 86 + ri * 46;
       return (
         <g>
-          <text x="20" y={y + 15} fill="var(--diag-text)" font-size="12" font-weight="600">{row.name}</text>
+          <text x="20" y={y + 15} fill="var(--diag-text)" font-size="11.8" font-weight="600">{row.name}</text>
           <text x="20" y={y + 30} fill="var(--diag-muted)" font-size="10" class="mono">{row.ver}</text>
           {row.cells.map((cell, ci) => {
             const c = colorMap[cell.s];
-            const x = 200 + ci * 122;
+            const x = 208 + ci * 132;
             return (
               <g>
-                <rect x={x} y={y} width="112" height="34" rx="5" fill={c.fill} stroke={c.stroke} stroke-width="1.2" />
-                <text x={x + 56} y={y + 21} text-anchor="middle" fill={c.text} font-size="10.2" font-weight="600" class="mono">
-                  {cell.t}
+                <rect x={x} y={y} width="124" height="34" rx="5" fill={c.fill} stroke={c.stroke} stroke-width="1.2" />
+                <text x={x + 62} y={y + 21} text-anchor="middle" fill={c.text} font-size="9.5" font-weight="600" class="mono">
+                  {c.glyph} {cell.t}
                 </text>
               </g>
             );
@@ -135,7 +154,7 @@ const colorMap: Record<Status, { fill: string; stroke: string; text: string }> =
   </svg>
   <figcaption>
     {es
-      ? 'Resumen empírico (diciembre de 2026). OpenClaw sin envoltorio y OpenShell aparecen por separado para no confundir el agente con su pasarela. Las celdas con * provienen de inspección de código fuente en commits fijados; el resto se verificó en vivo en Linux.'
-      : 'Empirical summary (December 2026). Standalone OpenClaw and OpenShell are shown on separate rows so raw agent defaults are not confused with the OS wrapper. Cells marked with * come from pinned source inspection; all other cells were verified live on Linux.'}
+      ? 'Resumen empírico (diciembre de 2026). Cada celda combina color y símbolo (✓ cumple, ! parcial u opcional, ✕ brecha). OpenClaw sin envoltorio y OpenShell aparecen por separado. Las celdas con * provienen de inspección de código fuente en commits fijados; el resto se verificó en vivo en Linux.'
+      : 'Empirical summary (December 2026). Each cell pairs color with a status mark (✓ enforced, ! partial or opt-in, ✕ gap). Standalone OpenClaw and OpenShell appear on separate rows. Cells marked with * come from pinned source inspection; all other cells were verified live on Linux.'}
   </figcaption>
 </figure>

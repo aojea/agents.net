@@ -32,6 +32,11 @@ for _ in $(seq 1 30); do
 done
 cat "${WORKDIR}/dump.out"
 strace -p "${DUMP_PID}" -e trace=network 2>&1 | head -n 5 || true
+if [[ -r "/proc/${DUMP_PID}/environ" ]]; then
+  echo "/proc/${DUMP_PID}/environ: readable"
+else
+  echo "/proc/${DUMP_PID}/environ: Permission denied (PR_SET_DUMPABLE=0 active)"
+fi
 kill "${DUMP_PID}" 2>/dev/null || true
 wait "${DUMP_PID}" 2>/dev/null || true
 DUMP_PID=""
@@ -59,15 +64,32 @@ echo "trap hits after untraced run: $(wc -l < "${WORKDIR}/trap.log" 2>/dev/null 
 
 echo
 echo "=== 3. Dynamic libssl.so linkage check (30-sslsniff uprobe coverage) ==="
-TARGETS=(/usr/bin/curl "$(command -v node || true)" "$@")
+list_needed_libs() {
+  local target="$1"
+  if command -v readelf >/dev/null 2>&1; then
+    readelf -d "${target}" 2>/dev/null | awk -F'[][]' '/\(NEEDED\)/{print $2}'
+  elif command -v objdump >/dev/null 2>&1; then
+    objdump -p "${target}" 2>/dev/null | awk '/NEEDED/{print $2}'
+  else
+    ldd "${target}" 2>&1 || true
+  fi
+}
+
+TARGETS=("$(command -v curl || true)" "$(command -v node || true)" "$@")
 for bin in "${TARGETS[@]}"; do
   [[ -n "${bin}" && -x "${bin}" ]] || continue
   echo "--- $(basename "${bin}") ---"
-  if ldd "${bin}" 2>&1 | grep -qiE 'libssl|libgnutls|libnspr'; then
-    ldd "${bin}" 2>&1 | grep -iE 'libssl|libgnutls|libnspr' | sed 's/^/  /'
-    echo "  30-sslsniff_libssl_uprobe: COVERED (dynamic TLS library)"
-  elif ldd "${bin}" 2>&1 | grep -qiE 'not a dynamic|statically'; then
-    echo "  30-sslsniff_libssl_uprobe: BLIND (statically linked / stripped binary)"
+  NEEDED="$(list_needed_libs "${bin}")"
+  if printf '%s\n' "${NEEDED}" | grep -qiE 'libssl|libgnutls|libnspr|libcurl'; then
+    if printf '%s\n' "${NEEDED}" | grep -qiE 'libssl|libgnutls|libnspr'; then
+      printf '%s\n' "${NEEDED}" | grep -iE 'libssl|libgnutls|libnspr' | sed 's/^/  DT_NEEDED: /'
+      echo "  30-sslsniff_libssl_uprobe: COVERED (direct dynamic TLS library)"
+    else
+      printf '%s\n' "${NEEDED}" | grep -iE 'libcurl' | sed 's/^/  DT_NEEDED: /'
+      echo "  30-sslsniff_libssl_uprobe: COVERED transitively via libcurl -> libssl (verify with elfscan)"
+    fi
+  elif [[ -z "${NEEDED}" ]]; then
+    echo "  30-sslsniff_libssl_uprobe: BLIND (statically linked binary)"
   else
     echo "  30-sslsniff_libssl_uprobe: BLIND (no dynamic libssl/gnutls/nss; likely bundled BoringSSL/Rustls/Go TLS)"
   fi

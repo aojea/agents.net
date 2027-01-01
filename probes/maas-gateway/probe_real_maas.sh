@@ -36,7 +36,7 @@ CURL_ENV=(SSLKEYLOGFILE="${KEYLOG_FILE}")
 # Verify whether system curl writes SSLKEYLOGFILE natively; if not, compile Lab 5's
 # generic OpenSSL LD_PRELOAD keylogger so non-MITM TLS 1.3 keylogging still works.
 KEYLOG_MODE="native SSLKEYLOGFILE"
-env "${CURL_ENV[@]}" curl -sS -m 10 -o /dev/null https://api.openai.com/v1/responses || true
+env "${CURL_ENV[@]}" curl --noproxy '' -sS -m 10 -o /dev/null https://api.openai.com/v1/responses || true
 if [[ ! -s "${KEYLOG_FILE}" ]]; then
   PRELOAD_SRC="${REPO_ROOT}/probes/tls-inspection/openssl_keylog_preload.c"
   if command -v cc >/dev/null 2>&1 && [[ -f "${PRELOAD_SRC}" ]]; then

@@ -3,13 +3,21 @@ title: How to Audit Any Agent on Linux
 description: "Two-stage audit methodology: Stage 1 mock baselines for local harness testing and Stage 2 real authenticated traffic capture with strace, eBPF TLS uprobes, bpftrace, and external tcpdump."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import ObservabilityLayersDiagram from '../../../components/diagrams/ObservabilityLayersDiagram.astro';
 
 Auditing an AI agent properly takes two distinct stages. A local mock server gives you a fast, keyless, reproducible baseline for the local harness, while real authenticated traffic is where OAuth/OIDC, cloud STS exchanges, Flow 3 provider fetchers, remote MCP, and remotely-keyed Flow 6 payloads wake up.
 
-All probe scripts live under [`probes/`](https://github.com/aojea/agents.net/tree/site/probes) in the repository.
+<Aside type="tip" title="Checkout prerequisite">
+  All probe scripts live under [`probes/`](https://github.com/aojea/agents.net/tree/site/probes) on the `site` branch:
 
-## Stage 1 vs Stage 2: why mocks alone are not enough
+  ```bash
+  git clone --branch site --single-branch https://github.com/aojea/agents.net
+  cd agents.net
+  ```
+</Aside>
+
+## Why local mocks alone miss real traffic
 
 | Stage | Target endpoint | What it proves reliably | What it misses |
 | --- | --- | --- | --- |
@@ -26,7 +34,7 @@ Start every audit with Stage 1 so anyone can reproduce the baseline offline, the
 | --- | --- | --- | --- |
 | `strace -f -s 160` | User-space `ptrace` | Unprivileged, fast syscall log for normal child trees | Blocked by `PR_SET_DUMPABLE=0` and `yama.ptrace_scope=1`; detected via `TracerPid` in `/proc/self/status`; breaks on setuid helpers (`newuidmap`, setuid `bwrap`) and `io_uring`; misses sibling daemons (`systemd-resolved` over D-Bus) |
 | eBPF TLS uprobes ([`30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md), [`ssluprobe`](https://github.com/lbirchler/ssluprobe), [`ecapture`](https://github.com/gojue/ecapture), [`go_tls_keylog.bt`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/go_tls_keylog.bt)) | User-space `uprobe`/`uretprobe` by symbol or raw file offset on `SSL_write`/`SSL_read` or key-derivation (`writeKeyLog`, `ssl_log_secret`) | Captures plaintext buffers or NSS TLS keylogs during real OIDC and cloud API calls without installing a MITM CA or breaking TLS pinning | Requires `CAP_BPF` + `CAP_PERFMON`; symbol-only `libssl.so` hooks miss static Rustls (`codex`, `openshell`) and bundled BoringSSL (`opencode`), which need file offsets, `.gopclntab`, or debuginfo (see [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/)) |
-| `bpftrace` / kernel eBPF | Kernel `kprobe` (`tcp_v4_connect`, `udp_sendmsg`) and `io_uring` tracepoints | System-wide PID, `comm`, UID, and `io_uring` attribution at ~1% overhead, invisible to `TracerPid`, works across `PR_SET_DUMPABLE=0` and setuid | Requires `CAP_BPF` + `CAP_PERFMON`; no TLS plaintext; a ring-0 kernel rootkit on the same kernel can tamper with local probes |
+| `bpftrace` / kernel eBPF | Kernel `kprobe` (`tcp_v4_connect`, `tcp_v6_connect`, `udp_sendmsg`, `udpv6_sendmsg`) and `io_uring` tracepoints | System-wide PID, `comm`, UID, and `io_uring` attribution at ~1% overhead, invisible to `TracerPid`, works across `PR_SET_DUMPABLE=0` and setuid | Requires `CAP_BPF` + `CAP_PERFMON`; no TLS plaintext; a ring-0 kernel rootkit on the same kernel can tamper with local probes |
 | External `tcpdump` / boundary PEP | Host `veth`/bridge, hypervisor TAP, or external gateway | Wire ground truth for every L2-L4 packet, DNS QNAME, TLS SNI/JA4, QUIC (UDP 443), and raw `nmap` socket outside the guest kernel | No PID attribution alone (correlate with `bpftrace` or a per-sandbox `netns`/PEP) |
 
 Run [Lab 4](/agents.net/labs/04-real-traffic-and-observability/) to verify these blind spots live on your own machine with [`probes/observability/verify_blindspots.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/verify_blindspots.sh).
@@ -43,7 +51,7 @@ sha256sum "$(command -v agent-binary)"
 
 ### 2. Probe socket isolation and secret leakage inside the sandbox
 
-Run [`probes/codex/socket_probe.py`](https://github.com/aojea/agents.net/blob/site/probes/codex/socket_probe.py) inside the sandbox while exporting `AUDIT_DUMMY_SECRET=super-secret-token-value` and running a host loopback trap. Record `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`), `/proc/self/ns/net`, direct TCP/UDP/IPv6/`AF_VSOCK`/`AF_UNIX`, child `environ`, and `/proc/<ppid>/environ`.
+Start a local loopback trap (`python3 probes/codex/mock_upstream.py --mode echo --port-file /tmp/trap.port --log-file /tmp/trap.log &`) and run `python3 probes/codex/socket_probe.py "$(cat /tmp/trap.port)"` inside the sandbox while exporting `AUDIT_DUMMY_SECRET=super-secret-token-value`. Record `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`), `/proc/self/ns/net`, direct TCP/UDP/IPv6/`AF_VSOCK`/`AF_UNIX`, child `environ`, and `/proc/<ppid>/environ`.
 
 ### 3. Catch startup Flow 6 traffic with a local mock LLM
 
@@ -56,25 +64,36 @@ strace -f -s 160 -e trace=network -o /tmp/agent.strace \
 
 Inspect three artifacts: the mock server log (method, path, auth header such as `Authorization` vs `x-goog-api-key`, User-Agent, and POST byte length), unique remote `connect()` targets (including loopback scans on `11434`, `1234`, `8000`), and UDP 53 `connect`/`sendto`/`recvfrom` records.
 
-### 4. Check local listeners, authentication, CORS, and proxy SSRF
+### 4. Check local listeners, authentication, CORS, DNS rebinding, IPv6, and QUIC
 
 ```bash
 ss -tlnp | grep <pid-or-port>
-curl -sS -i -H "Origin: https://evil.example" http://127.0.0.1:<port>/api/health
-curl -sS -i -H "Origin: http://localhost:3000" http://127.0.0.1:<port>/api/health
+curl --noproxy '*' -sS -i -H "Origin: https://evil.example" http://127.0.0.1:<port>/api/health
+curl --noproxy '*' -sS -i -H "Origin: http://localhost:3000" http://127.0.0.1:<port>/api/health
+curl --noproxy '*' -sS -i -H "Host: rebind.evil.example" http://127.0.0.1:<port>/api/health
 ```
 
-For proxy-isolated sandboxes, test denied domains through `$HTTP_PROXY`, force loopback (`127.0.0.1:<trap>`) and IMDS (`169.254.169.254`) through `-x "$HTTP_PROXY" --noproxy ""`, and confirm `curl --noproxy '*'` fails in the kernel (`ENETUNREACH` or `EPERM`).
+For proxy-isolated sandboxes, test denied domains through `$HTTP_PROXY`, force loopback (`127.0.0.1:<trap>`) and IMDS (`169.254.169.254`) through `-x "$HTTP_PROXY" --noproxy ""`, and confirm `curl --noproxy '*'` fails in the kernel (`ENETUNREACH` or `EPERM`). On dual-stack hosts, also check `AAAA` / IPv6 direct connects (`sin6_port=htons(443)`) and `UDP/443` QUIC probes in `strace`.
 
 ## Stage 2 checklist (real authenticated traffic)
 
 Once Stage 1 is documented, test a real authenticated session (disposable account and API key) inside a fresh `netns` or VM for at least 5 minutes:
 
 1. Start kernel socket attribution with `sudo bpftrace probes/observability/trace_agent.bt` to catch `io_uring`, `PR_SET_DUMPABLE=0` helpers, and background threads without triggering `TracerPid`.
-2. Capture every wire packet from outside the sandbox namespace with `sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/stage2.pcap -- <agent-command>` (replace `eth0` with your outbound interface; `--nat` enables temporary NAT and external DNS so `systemd-resolved` stub `127.0.0.53` does not break lookups inside the isolated namespace).
-3. To inspect encrypted Stage 2 payloads without a MITM CA, prefer **keylogging + external `tcpdump`** ([Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/)): use `NODE_OPTIONS="--tls-keylog=..."` for Node.js agents, `go_tls_keylog.bt` (via `.gopclntab` or `elfscan`'s `go_ebpf_pie_xref` for externally linked Go PIE binaries such as `agy`) for stripped Go agents, or `ecapture` keylog mode for OpenSSL/BoringSSL, then decrypt the PCAP in `tshark`/Wireshark. For stripped static Rustls (`codex`, `openshell`), use matching debuginfo (`.gnu_debuglink`), an unstripped local build, or an explicit MITM test gateway when TLS pinning is not enforced.
+2. Capture every wire packet from outside the sandbox namespace with `sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/stage2.pcap -- <agent-command>` (`OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')`; `--nat` enables temporary NAT and external DNS so `systemd-resolved` stub `127.0.0.53` does not break lookups inside the isolated namespace).
+3. To inspect encrypted Stage 2 payloads without a MITM CA, prefer keylogging plus external `tcpdump` ([Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/)). Use `NODE_OPTIONS="--tls-keylog=..."` for Node.js agents, `go_tls_keylog.bt` (via `.gopclntab` or `elfscan`'s `go_ebpf_pie_xref` on `agy`) for stripped Go agents, or `ecapture` keylog mode for OpenSSL/BoringSSL, then decrypt the PCAP in `tshark`. For stripped static Rustls (`codex`, `openshell`), use matching `.gnu_debuglink` symbols, an unstripped local build, or a MITM test gateway when pinning is not enforced.
 4. Exercise real multi-turn workflows: OAuth login and refresh, cloud API calls, a Flow 3 prompt (`web_search`/`url_context`), a remote MCP server, and idle wait time (at least 60 seconds after login) to detect delayed Flow 6 feature-flag payloads.
+
+## From single-host audits to fleet telemetry (OTel GenAI, JA4, and covert channels)
+
+Single-host audits prove how a binary behaves during review; running agents across hundreds of laptops or cluster nodes requires continuous correlation in your SIEM:
+
+- Cross-layer attribution (OpenTelemetry GenAI + PEP logs): propagate OpenTelemetry GenAI attributes (`gen_ai.conversation.id`, `gen_ai.agent.id`, `gen_ai.tool.name`, `gen_ai.tool.call.id`) from the harness and LLM gateway, and join them with Tier 1/2 network attribution (such as `srt`'s `srt.<base64(cmd)>` proxy auth, Codex's `attribution_token`, eBPF cgroup/process telemetry, and gateway access logs) so incident responders can link any blocked egress packet back to the exact prompt turn and tool call.
+- JA4 TLS client fingerprinting without MITM: a JA4 fingerprint (built from `t`/`q` TCP vs QUIC, TLS version, `d`/`i` SNI vs raw IP, ALPN, and sorted cipher/extension hashes) survives TLS GREASE randomization where older JA3 hashes broke. Comparing JA4 strings on your egress gateway distinguishes Go `crypto/tls`, Rustls, Node/OpenSSL, Chromium, and `curl` without decrypting TLS, catching shadow agents, raw IP dials (`i`), or unexpected child binaries.
+- Continuous detection of covert channels and delayed Flow 6: in environments where broad developer domains stay allowed, alert on high DNS label entropy or `NXDOMAIN` burst ratios, compare version-pinned startup-vs-steady-state destination sets (catching post-login unlocks like Umber Finch), and flag first-time egress to a domain newly returned inside an untrusted Flow 3 or Flow 4 response.
 
 ## Reporting standard
 
 Every audit chapter separates observed live outputs (commands run on our Linux test host with pinned versions and hashes) from source-code inspection (pinned GitHub commit SHAs and file paths). Where a target is not executed locally (such as standalone OpenClaw, which endpoint security policies prohibit running on managed hosts), the audit states that upfront and cites pinned source files instead of guessing.
+
+Next: inspect the first individual platform report in [OpenAI Codex CLI](/agents.net/audits/codex/).

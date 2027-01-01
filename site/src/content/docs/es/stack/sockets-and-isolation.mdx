@@ -10,9 +10,9 @@ Cuando ejecutamos `codex sandbox linux` en Linux con `network_access=true` activ
 ```text
 host_netns:  net:[4026531833]
 child_netns: net:[4026531833]   # el mismo namespace que el host
-connect(AF_INET,SOCK_STREAM -> ('127.0.0.1', 42915)): CONNECTED
-connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      CONNECTED
-socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)
+connect(AF_INET,SOCK_STREAM -> ('127.0.0.1', 42915)): CONNECTED  # TCP al loopback del host
+connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      CONNECTED  # DNS UDP directo
+socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)  # bloqueado por seccomp
 ```
 
 Un solo ajuste booleano devolvió el subproceso al namespace de red del host. Desde ese instante, un comando supuestamente aislado podía conectar con cualquier servicio que escuchase en `127.0.0.1` (bases de datos, Docker, puertos de depuración del editor, agentes SSH) y abrir tráfico UDP 53 directo.
@@ -33,50 +33,77 @@ Los equipos de plataforma combinan primitivas de Linux y macOS de muchas formas 
 
 <IsolationSpectrumDiagram lang="es" />
 
-### Namespace de red del host (sin aislamiento)
+### Modelo 1. Namespace de red del host y proxy por env (sin aislamiento)
 
 El cliente lanza `/bin/sh` directamente en el `netns` del host. Cualquier herramienta que ejecute el modelo ve todas las interfaces de la máquina, todos los puertos en `127.0.0.1`, la VPN corporativa y el servidor de metadatos de la nube (`169.254.169.254`). Así funcionan OpenCode y Gemini CLI sin sandbox.
 
-Falla en cuanto: una inyección de prompt ejecuta `curl`, `python3` o un script `postinstall` de un paquete.
+La seguridad falla cuando: una inyección de prompt ejecuta `curl`, `python3` o un script `postinstall` de un paquete.
 
-### Namespace vacío con puente de proxy sobre `AF_UNIX`
+### Modelo 2. Namespace vacío con puente de proxy sobre `AF_UNIX`
 
-Herramientas como `bwrap --unshare-net` (la base de `srt` de Anthropic y del sandbox Linux por defecto de Codex) meten al hijo en un `netns` nuevo donde solo existe `lo`. Las conexiones hacia IPs externas fallan con `ENETUNREACH`, los intentos contra el `loopback` del host fallan con `ECONNREFUSED` en cuanto `lo` está levantado, y Codex añade un filtro `seccomp` que devuelve `EPERM` en la propia llamada `socket(AF_INET/AF_INET6, ...)` antes siquiera de llegar a `connect()`.
+Herramientas como Bubblewrap (`bwrap --unshare-net`, la base de `srt` de Anthropic y del sandbox Linux por defecto de Codex) meten al hijo en un `netns` nuevo donde solo existe `lo`. Las conexiones hacia IPs externas fallan con `ENETUNREACH`, los intentos contra el `loopback` del host fallan con `ECONNREFUSED` en cuanto `lo` está levantado, y Codex añade un filtro `seccomp` que devuelve `EPERM` en la propia llamada `socket(AF_INET/AF_INET6, ...)` antes siquiera de llegar a `connect()`.
 
 Para dejar salir tráfico HTTP o SOCKS controlado, el proceso padre levanta un proxy en el host, monta un socket Unix dentro del sandbox y arranca un puente (como `socat`) dentro del `netns` vacío escuchando en `127.0.0.1:3128`. En `srt`, `apply-seccomp` bloquea después `AF_UNIX` y `AF_VSOCK` para que el comando hijo solo pueda hablar con el puerto local de `socat` y nunca con otros sockets Unix del host.
 
-Falla cuando: una herramienta ignora `HTTP_PROXY` (se queda sin salida, es decir, falla de forma segura bloqueando el tráfico) o cuando el proxy del host permite llegar a `127.0.0.1` o `169.254.169.254` por no validar la IP resuelta tras el DNS.
+Compromiso funcional: las herramientas que ignoran `HTTP_PROXY` se quedan sin salida (fallo cerrado seguro). La seguridad falla cuando: el proxy del host permite llegar a `127.0.0.1` o `169.254.169.254` por no validar la IP resuelta tras el DNS.
 
-### Filtros de llamadas al sistema y MAC sin `netns` propio
+### Modelo 3. Filtros de syscalls y control de acceso obligatorio (MAC) en el host
 
 En macOS, `sandbox-exec` (marcado como obsoleto por Apple, aunque sigue presente en clientes con perfiles Seatbelt) filtra `network-outbound`, `network-inbound` y `network-bind` por IP y puerto directamente en el kernel, sin namespaces de Linux. Como Seatbelt no filtra por nombres DNS, los perfiles `*-proxied` restringen la salida a `localhost:<puerto>`.
 
-En Linux, Landlock (desde ABI v4) permite acotar `bind` y `connect` de TCP por puerto, pero solo cubre TCP: UDP 53 (exfiltración DNS) y QUIC (UDP 443) siguen abiertos si no se combinan con `netns` o `seccomp`. Del mismo modo, interceptar `connect()` con `SECCOMP_RET_USER_NOTIF` y responder `CONTINUE` sufre condiciones de carrera TOCTOU sobre el puntero `sockaddr` en procesos multihilo, a menos que el supervisor abra la conexión y entregue el descriptor mediante `SECCOMP_IOCTL_NOTIF_ADDFD`.
+En Linux, Landlock (desde ABI v4) permite acotar `bind` y `connect` de TCP por puerto, pero solo cubre TCP: UDP 53 (exfiltración DNS) y QUIC (UDP 443) siguen abiertos si no se combinan con `netns` o `seccomp`. Del mismo modo, interceptar `connect()` con `SECCOMP_RET_USER_NOTIF` y responder `CONTINUE` sufre una condición de carrera Time-of-Check to Time-of-Use (TOCTOU) en procesos multihilo:
 
-Falla cuando: el perfil deja UDP abierto, permite `bind` en cualquier interfaz o deja puertos de depuración como `localhost:9229` expuestos.
+1. El hilo 1 llama a `connect()` con un `sockaddr` que apunta a una IP pública permitida y se detiene a esperar al supervisor.
+2. El supervisor revisa `sockaddr`, lo aprueba y responde `CONTINUE`.
+3. Antes de que el kernel lea `sockaddr`, el hilo 2 sobrescribe ese mismo búfer de memoria con `169.254.169.254` o `127.0.0.1`.
 
-### Red de contenedor con proxy auxiliar interno
+Los supervisores seguros evitan `CONTINUE`: abren la conexión aprobada en el propio supervisor e inyectan el descriptor de socket ya listo en el hijo con `SECCOMP_IOCTL_NOTIF_ADDFD`.
+
+La seguridad falla cuando: el perfil deja UDP abierto, permite `bind` en cualquier interfaz o deja puertos de depuración como `localhost:9229` expuestos.
+
+### Modelo 4. Red de contenedor con puente `--internal` y proxy auxiliar
 
 Las configuraciones con Docker o Podman (como el modo `--sandbox` de Gemini CLI junto a `GEMINI_SANDBOX_PROXY_COMMAND`) colocan el contenedor en una red puente `--internal` sin ruta por defecto a internet. Solo un contenedor proxy conectado a ambas redes puede sacar tráfico al exterior.
 
-Falla cuando: el entorno omite `--internal` e inyecta `--add-host host.docker.internal:host-gateway`, abriendo los servicios del host al contenedor.
+La seguridad falla cuando: el entorno omite `--internal` e inyecta `--add-host host.docker.internal:host-gateway`, abriendo los servicios del host al contenedor.
 
-### `netns` aislado o microVM con pila TCP/IP en espacio de usuario
+### Modelo 5. `netns` aislado o microVM con pila TCP/IP en espacio de usuario
 
 Cuando necesitas ejecutar binarios que ignoran `HTTP_PROXY` (programas en Go, scripts en Python, `git` por SSH, herramientas en Rust), los proxies por variables de entorno se quedan cortos. Los diseños más sólidos eliminan las rutas del host y entregan al sandbox una interfaz TUN, un `veth` aislado con `AF_PACKET` o un canal `virtio-vsock` respaldado por una pila TCP/IP en espacio de usuario (como `gVisor netstack` o `smoltcp`).
 
 Cada flujo TCP termina en la frontera, donde el motor de políticas comprueba el nombre DNS antes de abrir una nueva conexión hacia el destino real. Tanto el modo `TransparentTcp` de Codex en Linux (`198.18.0.0/15`) como `aojea/agents.net` (`kube-netstack`) aplican este diseño.
 
-Falla cuando: se permiten conexiones directas a IPs literales saltándose el DNS sintético o cuando la pasarela externa no verifica las IPs resueltas antes de conectar.
+La seguridad falla cuando: se permiten conexiones directas a IPs literales saltándose el DNS sintético o cuando la pasarela externa no verifica las IPs resueltas antes de conectar.
 
-## Cuatro vías de escape que conviene probar primero
+## Diferencias entre Linux, macOS y Windows/WSL2
 
-Antes de fiarte de cualquier sandbox en Linux, comprueba estos cuatro puntos:
+Los namespaces de red de Linux no existen de forma nativa en portátiles macOS o Windows. Conocer qué impone realmente cada sistema operativo evita una falsa sensación de seguridad en flotas heterogéneas:
+
+| Sistema operativo | Primitiva nativa de red | Límite principal o vía de escape | Frontera práctica recomendada |
+| --- | --- | --- | --- |
+| Linux | `unshare -Urn` / `bwrap --unshare-net` + `seccomp` | AppArmor en Ubuntu 24.04+ puede bloquear `userns` sin privilegios y provocar caídas silenciosas al host | `netns` vacío + puente `AF_UNIX` o pila TUN; fallar en cerrado si falla el sandbox |
+| macOS | `sandbox-exec` (Seatbelt, obsoleto); Network Extensions | Sin `netns` (`loopback` compartido); no filtra por dominio DNS; el IPC Mach de `mDNSResponder` filtra DNS si no se cierra | MicroVM Linux sobre `Virtualization.framework` (Lima, OrbStack) o proxy con Network Extension |
+| Windows (nativo) | Capacidades AppContainer + Windows Filtering Platform (WFP) | Las reglas de AppContainer son gruesas (internet frente a red privada) y no filtran dominios sin WFP | Límite de máquina virtual Hyper-V / WSL2 o cortafuegos empresarial sobre WFP |
+| Windows WSL2 | Kernel Linux dentro de una VM Hyper-V | `networkingMode=mirrored` comparte `localhost` y las rutas VPN del host; **la interoperabilidad WSL (`binfmt_misc` -> `/run/WSL/*_interop`) permite a un proceso en un `netns` Linux vacío ejecutar `/mnt/c/Windows/System32/curl.exe` sobre la red del host Windows** | Desactivar la interoperabilidad WSL dentro del sandbox o usar una VM Linux aislada sin puente al host |
+
+## Cinco vías de escape que conviene probar primero
+
+Antes de fiarte de cualquier sandbox en Linux (o WSL2), comprueba estos cinco puntos:
 
 1. Fuga hacia el `loopback` del host: compara `readlink /proc/self/ns/net` dentro y fuera del sandbox. Si el número de inodo coincide, el hijo llega a `127.0.0.1` del host.
 2. Sockets Unix montados frente a sockets abstractos: los sockets abstractos (`\0nombre`) se quedan dentro del `netns`, pero los sockets en ruta de fichero cruzan namespaces siempre que el montaje los deje visibles.
 3. Familias de sockets alternativas: prueba `AF_VSOCK` (`40`), `AF_NETLINK` (`16`) y `AF_INET6`. Cortar IPv4 dejando IPv6 abierto permite salir sin obstáculo en redes duales.
 4. Caída silenciosa sin sandbox: en Ubuntu 24.04 y Debian recientes, AppArmor restringe a menudo los user namespaces sin privilegios para `bwrap`. Si el cliente captura el error y recurre al shell normal, el comando se ejecuta sin aislamiento y sin avisar.
+5. Interoperabilidad Windows en WSL2: en WSL2, comprueba si `/run/WSL/*_interop` o `/mnt/c/Windows/System32/curl.exe` siguen accesibles desde `unshare -Urn`; lanzar un `.exe` devuelve el socket a la pila de red de Windows.
+
+<details class="self-check">
+  <summary>Comprueba lo aprendido (2 preguntas rápidas)</summary>
+
+  1. **¿Por qué un proceso dentro de un `netns` Linux vacío puede alcanzar `/var/run/docker.sock` si la ruta está montada?**
+     Los sockets `AF_UNIX` basados en ruta se resuelven en el namespace de montaje, no en el de red. Hay que ocultar el montaje o bloquear `AF_UNIX` con `seccomp`.
+  2. **¿Por qué responder `CONTINUE` en `SECCOMP_RET_USER_NOTIF` sobre `connect()` es inseguro en procesos multihilo?**
+     Otro hilo puede sobrescribir la estructura `sockaddr` en memoria compartida entre la comprobación del supervisor y la lectura del kernel (TOCTOU). Inyectar un descriptor abierto por el supervisor con `SECCOMP_IOCTL_NOTIF_ADDFD` elimina la carrera.
+</details>
 
 ## Compruébalo tú mismo
 

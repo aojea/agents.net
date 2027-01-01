@@ -3,7 +3,10 @@ title: OpenClaw and OpenShell Audit
 description: "Why enterprises wrap app-level autonomous agents like OpenClaw inside kernel-enforced gateways like OpenShell, backed by live OpenShell v0.1.15 testing and pinned source inspection."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TerminalCast from '../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Live CLI + Source</span><span>OpenShell 0.1.15</span><span>OpenClaw v2026.12.25</span></div>
 
 ## Three sharpest findings (`OpenShell 0.1.15` and `OpenClaw v2026.12.25`)
 
@@ -11,11 +14,13 @@ import TerminalCast from '../../../components/TerminalCast.astro';
 2. `openshell v0.1.15` runs offline policy validation with zero network syscalls and enforces mTLS before dialing a gateway. Tracing `openshell policy lint` with `strace` showed zero `AF_INET` connects, and `openshell --gateway-endpoint https://127.0.0.1:19443 status` failed before opening a TCP socket because `mtls/ca.crt` was absent.
 3. Live negative testing caught an input-validation gap in `openshell policy lint`. It rejected an obsolete `tls: terminate` field with a clear error (*"omit the field to keep automatic TLS termination"*), yet marked `host: "https://api.github.com/extra"` as `Policy is valid (offline)` instead of rejecting a full URL inside a hostname field.
 
-*Audit transparency note: OpenShell (`v0.1.15`) was executed live on Linux. Standalone OpenClaw (`v2026.12.25`) and NemoClaw (`v0.1.3`) were audited strictly via pinned upstream source inspection because endpoint security policies prohibit installing or executing OpenClaw locally.*
+<Aside type="note" title="Audit scope">
+OpenShell (`v0.1.15`) was executed live on Linux. Standalone OpenClaw (`v2026.12.25`) and NemoClaw (`v0.1.3`) were audited strictly via pinned upstream source inspection because endpoint security policies prohibit installing or executing OpenClaw locally.
+</Aside>
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-openshell.cast" title="Live Audit: OpenShell v0.1.15 offline lint and mTLS fail-closed" posterSec={9.2} />
+<TerminalCast src="/casts/audit-openshell.cast" title="Live audit of OpenShell v0.1.15 offline lint and mTLS fail-closed" posterSec={3.3} />
 
 ## Experiment 1. Live `openshell policy lint` under `strace`
 
@@ -90,10 +95,10 @@ Comparing pinned source in `openclaw/openclaw` (`v2026.12.25`, HEAD `084f4d42`) 
 
 | Control surface | Standalone OpenClaw (`v2026.12.25`) | OpenShell wrapper (`v0.1.15`) |
 | --- | --- | --- |
-| Socket isolation | Node.js `undici` managed proxy (`managed-proxy-undici.ts`); raw `net`/`tls`/`http2`, IRC, native addons, and child binaries bypass it | Isolated Linux `netns`, Landlock, `seccomp_notify`, and `socket_confinement.rs` (`crates/openshell-sandbox/src/linux/`) |
+| Socket isolation | Node.js `undici` managed proxy (`managed-proxy-undici.ts`); raw `net`/`tls`/`http2`, IRC, native addons, and child binaries bypass it | Isolated Linux `netns`, Landlock, `seccomp_unotify`, and `socket_confinement.rs` (`crates/openshell-sandbox/src/linux/`) |
 | Policy enforcement | JS SSRF guard (`src/infra/net/ssrf.ts`), historically hit by IPv4-mapped IPv6 bypass (`CVE-2026-26324`) and DNS pinning gaps (`CVE-2026-100567`) | Supervisor HTTP CONNECT + L7 proxy matching both destination domain and calling binary path (`proxy.rs`, `l7/`) with REST, GraphQL, JSON-RPC, MCP, and WS parsers |
 | Credential boundary | In-process env/state; WebSocket `gatewayUrl` auto-connect leaked gateway tokens (`CVE-2026-25253`) | `openshell provider` injects credentials at the L7 gateway; `v0.1.15` refuses plaintext `http://` and uninspected `tcp` credentials by default |
-| Identity and policy engine | Local gateway auth (`127.0.0.1:18789`) and `NO_PROXY` (unbracketed `::1` quirk leaks local headers in some child clients) | SPIFFE workload identity (`openshell-spiffe`), OPA/Rego (default) or experimental Cedar policies, and hierarchical `--parent` child sandboxes |
+| Identity and policy engine | Local gateway auth (`127.0.0.1:18789`) and `NO_PROXY` (unbracketed `::1` quirk leaks local headers in some child clients) | SPIFFE workload identity (`openshell-spiffe`), OPA/Rego (default) or experimental Cedar policies, and hierarchical `--parent` child sandboxes (inheriting a subset of providers) |
 
 One packaging caveat from `NVIDIA/NemoClaw` (`v0.1.3`, HEAD `c03c439c`, which packages OpenClaw inside OpenShell `0.1.12`): its own `docs/resources/limits.md` notes that private destination CA bundles work only on Docker gateways (not Podman or Kubernetes yet), and upstream `proxy_auth_file` and `proxy_ca_bundle` are not mounted on managed gateways.
 
@@ -108,3 +113,5 @@ One packaging caveat from `NVIDIA/NemoClaw` (`v0.1.3`, HEAD `c03c439c`, which pa
 ```bash
 OPENSHELL_BIN=/path/to/openshell bash probes/openshell/run_audit.sh
 ```
+
+Next: [DGT Spain and ARTEX](/agents.net/case-studies/dgt-artex/).

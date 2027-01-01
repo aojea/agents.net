@@ -7,6 +7,10 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'agents.net',
+      logo: {
+        src: './src/assets/logo.svg',
+        alt: 'agents.net logo',
+      },
       tagline: 'How AI agents use the network, tested on real Linux kernels',
       description:
         'A hands-on technical reference on AI agent networking, isolation, and identity, backed by live strace captures, runnable labs, and empirical platform audits.',
@@ -50,11 +54,16 @@ export default defineConfig({
               translations: { es: 'Guía general' },
               slug: 'index',
             },
+            {
+              label: 'Glossary and Concept Map',
+              translations: { es: 'Glosario y mapa conceptual' },
+              slug: 'glossary',
+            },
           ],
         },
         {
-          label: 'How Agent Networking Works',
-          translations: { es: 'La pila de red' },
+          label: 'Part 1. How Agent Networking Works',
+          translations: { es: 'Parte 1. La pila de red' },
           items: [
             {
               label: 'Six Traffic Flows',
@@ -73,7 +82,7 @@ export default defineConfig({
             },
             {
               label: 'MaaS Providers and Cloud Auth',
-              translations: { es: 'Proveedores MaaS y autenticación' },
+              translations: { es: 'Proveedores MaaS y auth cloud' },
               slug: 'stack/maas-providers',
             },
             {
@@ -82,9 +91,14 @@ export default defineConfig({
               slug: 'stack/llm-gateways',
             },
             {
-              label: 'ACP, MCP, A2A, PAP, UCP, and Cloud Calls',
-              translations: { es: 'ACP, MCP, A2A, PAP, UCP y nube' },
+              label: 'ACP, MCP, A2A, PAP, and UCP',
+              translations: { es: 'ACP, MCP, A2A, PAP y UCP' },
               slug: 'stack/agent-protocols',
+            },
+            {
+              label: 'Browser and Computer-Use Agents',
+              translations: { es: 'Agentes de navegador y escritorio' },
+              slug: 'stack/browser-and-computer-use',
             },
             {
               label: 'AuthN, AuthZ, and Credentials',
@@ -94,44 +108,52 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Hands-On Labs',
-          translations: { es: 'Laboratorios prácticos' },
+          label: 'Part 2. Hands-On Labs',
+          translations: { es: 'Parte 2. Laboratorios prácticos' },
           items: [
             {
-              label: 'Lab 1: Empty Namespaces and Bridges',
-              translations: { es: 'Lab 1: Namespaces vacíos y puentes' },
+              label: 'Lab 1. Empty Namespaces and Bridges',
+              translations: { es: 'Lab 1. Namespaces vacíos y puentes' },
               slug: 'labs/01-namespaces-and-sockets',
+              badge: { text: { en: 'No root', es: 'Sin root' }, variant: 'tip' },
             },
             {
-              label: 'Lab 2: Proxy Bypasses and DNS Leaks',
-              translations: { es: 'Lab 2: Evasión de proxies y fugas DNS' },
+              label: 'Lab 2. Proxy Bypasses and DNS Leaks',
+              translations: { es: 'Lab 2. Evasión de proxies y DNS' },
               slug: 'labs/02-proxies-dns-and-leaks',
+              badge: { text: { en: 'No root', es: 'Sin root' }, variant: 'tip' },
             },
             {
-              label: 'Lab 3: Secret-Injecting Boundaries',
-              translations: { es: 'Lab 3: Fronteras de credenciales' },
+              label: 'Lab 3. Secret-Injecting Boundaries',
+              translations: { es: 'Lab 3. Fronteras de credenciales' },
               slug: 'labs/03-credential-boundaries',
+              badge: { text: { en: 'No root', es: 'Sin root' }, variant: 'tip' },
             },
             {
-              label: 'Lab 4: strace Blind Spots, eBPF, and tcpdump',
-              translations: { es: 'Lab 4: Límites de strace, eBPF y tcpdump' },
+              label: 'Lab 4. strace, eBPF, and tcpdump',
+              translations: { es: 'Lab 4. strace, eBPF y tcpdump' },
               slug: 'labs/04-real-traffic-and-observability',
             },
             {
-              label: 'Lab 5: TLS Keyloggers vs MITM Proxies',
-              translations: { es: 'Lab 5: Keyloggers TLS frente a proxy MITM' },
+              label: 'Lab 5. TLS Keyloggers vs MITM',
+              translations: { es: 'Lab 5. Keyloggers TLS frente a MITM' },
               slug: 'labs/05-tls-keylog-and-mitm',
             },
           ],
         },
         {
-          label: 'Live Platform Audits',
-          translations: { es: 'Auditorías reales' },
+          label: 'Part 3. Live Platform Audits',
+          translations: { es: 'Parte 3. Auditorías reales' },
           items: [
             {
               label: 'Cross-Platform Comparison',
               translations: { es: 'Comparativa de plataformas' },
               slug: 'audits/comparison',
+            },
+            {
+              label: 'How to Audit Any Agent',
+              translations: { es: 'Cómo auditar cualquier agente' },
+              slug: 'audits/methodology',
             },
             {
               label: 'OpenAI Codex CLI',
@@ -162,17 +184,13 @@ export default defineConfig({
               label: 'OpenClaw and OpenShell',
               translations: { es: 'OpenClaw y OpenShell' },
               slug: 'audits/openclaw-openshell',
-            },
-            {
-              label: 'How to Audit Any Agent',
-              translations: { es: 'Cómo auditar cualquier agente' },
-              slug: 'audits/methodology',
+              badge: { text: { en: 'Source + CLI', es: 'Código + CLI' }, variant: 'note' },
             },
           ],
         },
         {
-          label: 'Case Studies',
-          translations: { es: 'Casos de estudio' },
+          label: 'Part 4. Case Studies',
+          translations: { es: 'Parte 4. Casos de estudio' },
           items: [
             {
               label: 'DGT Spain and ARTEX',
@@ -187,8 +205,8 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Fixing the Stack',
-          translations: { es: 'Cómo resolverlo' },
+          label: 'Part 5. Fixing the Stack',
+          translations: { es: 'Parte 5. Cómo resolverlo' },
           items: [
             {
               label: 'Server Isolation and Agent Mesh',

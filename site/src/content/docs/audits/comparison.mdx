@@ -7,6 +7,14 @@ import AuditScorecardDiagram from '../../../components/diagrams/AuditScorecardDi
 
 We tested six major AI agent platforms using the same Linux `strace`, `ss`, mock-API, proxy, and `/proc` probe suite. Six binaries ran live on Linux (`codex-cli 0.180.0`, `@anthropic-ai/sandbox-runtime 0.0.83`, `opencode 2.7.0`, `agy 1.6.7`, `gemini-cli 0.74.1`, and `openshell 0.1.15`), paired with pinned upstream source inspection for `claude-code v2.1.358`, `sandbox-runtime v0.0.84`, `openclaw v2026.12.25`, and `NemoClaw v0.1.3`.
 
+How to read the five scorecard columns (see the [Glossary](/agents.net/glossary/) for any unfamiliar term):
+
+- Empty Linux `netns`: whether child shell tools run inside an isolated Linux network namespace with no host routes ([Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/)).
+- `AF_VSOCK` blocked: whether kernel `seccomp` filters block non-IP VM sockets alongside raw TCP/UDP ([Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/)).
+- Secrets outside child: whether API keys stay in an external proxy or gateway instead of the child shell's `environ` ([AuthN, AuthZ, and credentials](/agents.net/stack/identity-and-credentials/)).
+- No hidden Flow 6: whether the CLI stays silent on startup instead of dialing telemetry, catalogs, or updaters when pointed at `127.0.0.1` ([Six traffic flows](/agents.net/stack/overview/)).
+- Local server auth: whether local HTTP/WebSocket listeners require credentials and block cross-origin browser requests ([ACP, MCP, A2A, PAP, and UCP](/agents.net/stack/agent-protocols/)).
+
 <AuditScorecardDiagram />
 
 ## Developer laptop policy for tomorrow
@@ -23,14 +31,14 @@ If you manage security for developer laptops and need an actionable starting pol
 
 1. Every coding CLI opened unrequested background TLS connections even when pointed at `127.0.0.1` or run unauthenticated. Sending `"say ok"` to a local mock server triggered `ab.chatgpt.com` and `github.com` in Codex (`--ephemeral`), `models.opencode.ai` plus local scans on ports `11434`, `1234`, and `8000` in OpenCode (`autoupdate: false`), and `play.googleapis.com` in Gemini CLI; cold unauthenticated Antigravity CLI (`agy`) dialed `play.googleapis.com` and spawned `--bg-updater` to Cloud Run.
 2. A two-word prompt ships 21 to 50 KB of context on the first POST. Codex sent `50,265` bytes, Gemini CLI sent `31,291` bytes, and OpenCode sent `21,750` bytes plus a `2,114`-byte second call for title generation.
-3. Standalone OS sandboxes isolate sockets well, yet still inherit ambient secrets. Both `codex sandbox linux` and `srt` created an empty Linux `netns`, dropped `CapEff` to zero, and blocked `AF_VSOCK` with `EPERM`, yet both exposed `AUDIT_DUMMY_SECRET` in the child's environment. Keeping keys out of the child requires a separate boundary proxy (`codex-responses-api-proxy`, `srt proxy`, or OpenShell's gateway).
+3. Standalone OS sandboxes isolate sockets well, yet still inherit ambient secrets. `codex sandbox linux`, `srt`, and `agy --sandbox` all created an empty Linux `netns` and dropped `CapEff` to zero (with `codex` and `srt` also blocking `AF_VSOCK` with `EPERM`), yet all three exposed `AUDIT_DUMMY_SECRET` in the child's environment. Keeping keys out of the child requires a separate boundary proxy (`codex-responses-api-proxy`, `srt proxy`, or OpenShell's gateway).
 4. Application-level guards fail where kernel boundaries hold. OpenClaw's history of WebSocket and SSRF CVEs (`CVE-2026-25253`, `CVE-2026-26324`) and OpenCode's pre-v2.7 unauthenticated local API (`CVE-2026-22812`) drove the shift toward auto-generated server passwords, post-DNS IP pinning (`resolved-address-guard.ts`), and external OS gateways like OpenShell.
 
 ## Detailed comparison matrix
 
 | Capability | OpenAI Codex CLI (`0.180.0`) | Claude Code / `srt` (`0.0.83` / `v0.0.84`) | OpenCode (`v2.7.0`) | Google Antigravity CLI (`agy 1.6.7`) | Google Gemini CLI (`0.74.1`) | OpenClaw (`v2026.12.25`) + OpenShell (`0.1.15`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| Default Linux child `netns` | Empty `netns` + `seccomp` (`EPERM` on IP/vsock) | Empty `netns` (`bwrap`) + `socat` bridges + `seccomp` (`EPERM` on `AF_UNIX`/`AF_VSOCK`) | Host `netns` (no built-in sandbox) | Host `netns` by default; opt-in `--sandbox` creates empty `netns` (`lo:` only) + `CapEff=0` + `seccomp_unotify` supervisor | Host `netns` unless `--sandbox` (`docker`/`podman`/`runsc`) or `security.toolSandboxing` (`bwrap`) | OpenClaw: app-level only; OpenShell: isolated `netns` + Landlock + `seccomp_notify` |
+| Default Linux child `netns` | Empty `netns` + `seccomp` (`EPERM` on IP/vsock) | Empty `netns` (`bwrap`) + `socat` bridges + `seccomp` (`EPERM` on `AF_UNIX`/`AF_VSOCK`) | Host `netns` (no built-in sandbox) | Host `netns` by default; opt-in `--sandbox` creates empty `netns` (`lo:` only) + `CapEff=0` + `seccomp_unotify` supervisor | Host `netns` unless `--sandbox` (`docker`/`podman`/`runsc`) or `security.toolSandboxing` (`bwrap`) | OpenClaw: app-level only; OpenShell: isolated `netns` + Landlock + `seccomp_unotify` |
 | Enabling network inside sandbox | `network_access=true` returns child to host `netns` and exposes host `127.0.0.1` | Host HTTP (`:3128`) and SOCKS5 (`:1080`) proxies with per-run credentials | Full host network by default | Obeys `HTTPS_PROXY` cleanly (`0` direct `:443` connects across Stage 2 and `--bg-updater`); `--remote-agent` / `--remote-control` optional | Container `--internal` + `GEMINI_SANDBOX_PROXY_COMMAND` (`:8877`); macOS `*-proxied` Seatbelt pins to `:8877` | Supervisor HTTP CONNECT + L7 proxy bound to binary path, with automatic TLS termination |
 | Initial `"say ok"` POST size | `50,265` bytes (`/v1/responses`) | Not measured live (audited from pinned source) | `21,750` bytes + `2,114` bytes (`/v1/chat/completions`) | Verified live Stage 2 (`generativelanguage.googleapis.com:443`) via `--settings '{"modelProvider":"gemini"}'` + `GEMINI_API_KEY` | `31,291` bytes (`:streamGenerateContent`) | Gateway-routed by provider config |
 | Observed Flow 6 on local mock / cold start | `ab.chatgpt.com`, `github.com` | Depends on host Claude Code CLI (`api.anthropic.com`, `claude.ai`, `downloads.claude.ai`) | `models.opencode.ai` + loopback probes (`:11434`, `:1234`, `:8000`) | `play.googleapis.com:443` + `--bg-updater` to `antigravity-cli-auto-updater-*.us-central1.run.app:443` | `play.googleapis.com` | `openshell policy lint`: 0 `AF_INET` connects; `status` enforces mTLS `ca.crt` before dialing |
@@ -45,3 +53,5 @@ If you manage security for developer laptops and need an actionable starting pol
 - [Google Antigravity CLI (`agy v1.6.7`)](/agents.net/audits/antigravity-cli/)
 - [Google Gemini CLI (`v0.74.1`)](/agents.net/audits/gemini-cli/)
 - [OpenClaw (`v2026.12.25`) and OpenShell (`v0.1.15`)](/agents.net/audits/openclaw-openshell/)
+
+Next: learn the two-stage method behind these measurements in [How to audit any agent](/agents.net/audits/methodology/).

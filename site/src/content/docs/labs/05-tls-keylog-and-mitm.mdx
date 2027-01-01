@@ -1,28 +1,46 @@
 ---
 title: Lab 5. TLS 1.3 Principles, Multi-ELF Keyloggers, and MITM Proxies
-description: "How TLS 1.3 Perfect Forward Secrecy works, why no single eBPF uprobe keylogs every ELF binary, how to inspect Go, dynamic OpenSSL, stripped BoringSSL, and Rustls binaries, and when a MITM CA proxy is still required."
+description: "How TLS 1.3 Perfect Forward Secrecy works, how to extract session keys across Node, dynamic OpenSSL, stripped Go, and BoringSSL binaries, why stripped Rustls resists generic keylogging, and when a MITM CA proxy is still required."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import TlsInspectionModesDiagram from '../../../components/diagrams/TlsInspectionModesDiagram.astro';
 import TerminalCast from '../../../components/TerminalCast.astro';
 
+<div class="layer-meta"><span>~5 min</span><span>Linux x86-64</span><span>No root (Steps 1-4)</span><span>sudo optional (Step 5)</span></div>
+
 Background reading: [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/) and [Lab 4](/agents.net/labs/04-real-traffic-and-observability/).
 
-Point `tcpdump` at a TLS 1.3 connection and hand Wireshark the server's RSA or ECDSA private key. Wireshark still shows ciphertext.
+## What you will prove
 
-That surprises engineers who last decrypted traffic in the TLS 1.2 RSA-key-exchange era. In TLS 1.3 (RFC 8446), every handshake uses ephemeral Elliptic Curve Diffie-Hellman (ECDHE). The server's long-term certificate key only signs the handshake to prove identity; it never encrypts the session keys.
+1. Handing Wireshark a TLS 1.3 server's private key cannot decrypt a capture, while five client-side NSS Key Log lines decrypt HTTP/1.1, HTTP/2, gRPC, WebSockets, and QUIC with zero MITM CA changes.
+2. `NODE_OPTIONS="--tls-keylog=..."` and a tiny `LD_PRELOAD` wrapper (`openssl_keylog_preload.c`) capture TLS 1.3 secrets without `root` or struct offsets on Node and dynamic OpenSSL clients.
+3. [`elfscan`](https://github.com/aojea/agents.net/tree/site/probes/tls-inspection/elfscan) classifies real ELF binaries (stripped Go, cgo Go PIE, dynamic OpenSSL, bundled BoringSSL, and stripped Rustls) to pick the right inspection method.
+4. A MITM CA proxy fails closed (`curl: (60)`) until trusted, yet remains necessary whenever you must block L7 paths or inject credentials outside the sandbox.
+
+## Requirements
+
+- Steps 1 to 4 (no root required): Linux x86-64 with `cc` (`gcc` or `clang`), `openssl >= 1.1.1`, `node >= 18`, `go >= 1.22`, `python3`, and `curl` (~5 minutes)
+- Step 5 (optional live eBPF attach and PCAP decryption): `sudo`, kernel `>= 5.3`, `bpftrace >= 0.14`, `iptables`, `tcpdump`, `tshark` (or Wireshark), and `editcap` (`wireshark-common`)
+
+<Aside type="tip" title="Checkout prerequisite">
+  Clone the `site` branch before running the Lab 5 scripts:
+
+  ```bash
+  git clone --branch site --single-branch https://github.com/aojea/agents.net
+  cd agents.net
+  ```
+</Aside>
 
 ## How TLS 1.3 derives session keys
 
-TLS 1.3 does not encrypt HTTP traffic with asymmetric cryptography. All application data in both directions uses fast **symmetric** encryption (AEAD ciphers such as `TLS_AES_256_GCM_SHA384` or `TLS_CHACHA20_POLY1305_SHA256`), and both client and server hold the same symmetric keys.
+Point `tcpdump` at a TLS 1.3 connection and hand Wireshark the server's RSA or ECDSA private key. Wireshark still shows ciphertext. In TLS 1.3 (RFC 8446), every handshake uses ephemeral Elliptic Curve Diffie-Hellman (ECDHE) and fast symmetric encryption (AEAD ciphers such as `TLS_AES_256_GCM_SHA384`):
 
-The handshake combines three pieces of cryptography, each with a single job:
+1. Ephemeral Diffie-Hellman (key agreement): the client picks a throwaway secret `a` and sends `A = g^a` plus a plaintext 32-byte `client_random` and SNI in `ClientHello`. The server picks `b` and sends `B = g^b` in `ServerHello`. Both derive the same shared secret `S = g^(ab)` locally and delete `a` and `b`. Anyone recording `A` and `B` with `tcpdump` cannot compute `S`.
+2. HKDF and AEAD (symmetric keys): both sides feed `S` and the handshake transcript hash into HKDF, deriving identical symmetric keys for both directions (`CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`, `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0`, and `EXPORTER_SECRET`).
+3. Server certificate key (signing only): the server signs the handshake transcript (`CertificateVerify`) with its long-term RSA or ECDSA private key to prove identity. That private key never encrypts `S` or any symmetric key, so it cannot decrypt recorded TLS 1.3 packets.
 
-1. Ephemeral Diffie-Hellman (asymmetric key agreement): neither side sends a symmetric key over the wire. Instead, the client picks a throwaway secret `a`, computes its public half `A = g^a`, and sends `A` in `ClientHello` alongside a plaintext 32-byte `client_random` and the SNI hostname (unless Encrypted Client Hello is enabled). The server picks its own throwaway secret `b`, computes `B = g^b`, and sends `B` in `ServerHello`. Locally, the client computes `S = B^a = g^(ab)` and the server computes `S = A^b = g^(ab)`. Both sides arrive at the same shared secret `S` without ever transmitting it, then delete `a` and `b`. Anyone recording `A` and `B` with `tcpdump` cannot compute `S`.
-2. HKDF and AEAD (symmetric encryption): both sides feed the same inputs (the shared secret `S` plus a hash of `ClientHello` and `ServerHello`) into HKDF, a deterministic key-derivation function. Because both sides run HKDF on identical inputs, both derive the same symmetric keys locally: `CLIENT_HANDSHAKE_TRAFFIC_SECRET` and `SERVER_HANDSHAKE_TRAFFIC_SECRET` (which encrypt the rest of the handshake), followed by `CLIENT_TRAFFIC_SECRET_0` and `SERVER_TRAFFIC_SECRET_0` (which encrypt HTTP/1.1, HTTP/2, gRPC, WebSockets, or QUIC application data), plus `EXPORTER_SECRET`. Each direction uses its own symmetric key so nonce counters never collide and packets cannot be replayed in reverse, yet both client and server hold both keys: the client encrypts requests and decrypts responses, and the server does the opposite.
-3. Server certificate key (asymmetric signing only): Diffie-Hellman stops a passive listener, not an active attacker who swaps `B` for their own key. To prove identity, the server signs the handshake transcript (`CertificateVerify`) with its long-term RSA or ECDSA certificate private key, and the client verifies that signature against the server certificate. That private key only signs; it never encrypts `S` or any symmetric traffic key, which is why handing Wireshark the server's `.key` file cannot decrypt TLS 1.3 traffic.
-
-Because the client process holds the symmetric keys for **both** directions in RAM (`CLIENT_TRAFFIC_SECRET_0` to encrypt requests and `SERVER_TRAFFIC_SECRET_0` to decrypt responses), dumping five lines of text from the client in the standard NSS Key Log format lets Wireshark or `tshark` decrypt the full PCAP after the fact without altering a single packet or certificate:
+Because the client process holds both directional symmetric keys in RAM (`CLIENT_TRAFFIC_SECRET_0` to encrypt requests and `SERVER_TRAFFIC_SECRET_0` to decrypt responses), dumping five NSS Key Log lines from the client lets Wireshark or `tshark` decrypt the entire PCAP offline without changing a single packet or certificate:
 
 ```text
 CLIENT_HANDSHAKE_TRAFFIC_SECRET <64-hex-client-random> <64-or-96-hex-secret>
@@ -32,13 +50,9 @@ SERVER_TRAFFIC_SECRET_0         <64-hex-client-random> <64-or-96-hex-secret>
 EXPORTER_SECRET                 <64-hex-client-random> <64-or-96-hex-secret>
 ```
 
-## Three ways to inspect TLS traffic
-
 <TlsInspectionModesDiagram />
 
 ### How existing eBPF tools compare (`sslsniff`, `lbirchler/ssluprobe`, `ecapture`)
-
-Engineers often group all eBPF TLS tools together, yet they take two distinct approaches:
 
 | Tool | Mechanism | What it captures | Best fit and limits |
 | --- | --- | --- | --- |
@@ -47,58 +61,9 @@ Engineers often group all eBPF TLS tools together, yet they take two distinct ap
 | [`gojue/ecapture`](https://github.com/gojue/ecapture) | Multi-backend eBPF TLS keylogger (`-m keylog` / `-m pcap` with PCAPng Decryption Secrets Block) plus text mode | Session secrets across OpenSSL, BoringSSL, GnuTLS, NSS, and Go `crypto/tls` | Decrypts full `tcpdump` captures (including HTTP/2, gRPC, WebSockets, QUIC) without MITM; maintains per-version struct offset tables for OpenSSL and BoringSSL |
 | [`probes/tls-inspection/go_tls_keylog.bt`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/go_tls_keylog.bt) and [`boringssl_keylog.bt`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/boringssl_keylog.bt) | Minimal eBPF keyloggers paired with [`elfscan`](https://github.com/aojea/agents.net/tree/site/probes/tls-inspection/elfscan) and [`openssl_keylog_preload.c`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/openssl_keylog_preload.c) | Standard NSS Key Log lines on Go binaries, dynamically linked OpenSSL clients, and stripped BoringSSL binaries | Covers three major ELF families with small, auditable code; exposes why stripped static Rustls still resists generic keylogging |
 
-## Why one eBPF probe cannot keylog every ELF binary
-
-A natural follow-up question is why we started with a Go keylogger instead of writing a single eBPF script for any Linux ELF binary.
-
-The constraint comes from where TLS runs. Session key derivation happens inside user-space RAM. Unless an application explicitly offloads keys to the Linux kernel through `kTLS` (`setsockopt(SOL_TLS, TLS_TX, ...)`), those secrets never cross a syscall boundary. Today Go, Rustls, BoringSSL, and standard `curl` or `node` builds do not enable `kTLS` by default.
-
-Without a universal kernel hook, an eBPF keylogger must attach a `uprobe` inside the target ELF and read the four values needed for an NSS Key Log line (`label`, `client_random`, `secret_ptr`, `secret_len`) using that TLS library's calling convention and internal struct layout. Those layouts differ sharply across runtimes.
-
-We tested this directly by running [`probes/tls-inspection/elfscan`](https://github.com/aojea/agents.net/tree/site/probes/tls-inspection/elfscan) across real Linux binaries and disassembling the code sites that reference `"CLIENT_TRAFFIC_SECRET_0"` and `"CLIENT_HANDSHAKE_TRAFFIC_SECRET"`:
-
-| Real binary tested | ELF type and TLS stack | What `elfscan` and `objdump` showed | Non-MITM keylog path |
-| --- | --- | --- | --- |
-| Stripped Go client (`-ldflags="-s -w"`) | `ET_EXEC`, `has_symtab=false`, `has_gopclntab=true` | `.gopclntab` resolves `crypto/tls.(*Config).writeKeyLog` (`vaddr=0x58c720`, `file_offset=0x18c720`); Go calls it on every handshake before checking `KeyLogWriter == nil`, passing all three slices in registers | Clean eBPF uprobe (`go_tls_keylog.bt`) with zero struct offsets |
-| `agy v1.6.7` (Antigravity CLI, `cgo` Go PIE) | `ET_DYN`, `has_symtab=false`, `has_gopclntab=false` | External PIE linking strips the `.gopclntab` section header, yet four Go ABI `LEA` xrefs to `CLIENT_TRAFFIC_SECRET_0` and `CLIENT_HANDSHAKE_TRAFFIC_SECRET` still call `writeKeyLog` at `file_offset=0xa6ef780` | `elfscan` `go_ebpf_pie_xref` + `go_tls_keylog.bt` (zero struct offsets; see [Antigravity CLI audit](/agents.net/audits/antigravity-cli/)) |
-| `/usr/bin/curl`, `/usr/bin/openssl`, `/usr/bin/node`, `libssl.so.3` (OpenSSL 3.6.5) | `ET_DYN`, dynamic `libssl.so.3` (direct or via `libcurl.so.4` / `libnode.so`) | `libssl.so.3` exports `SSL_CTX_new`, `SSL_CTX_new_ex`, and `SSL_CTX_set_keylog_callback`; internal `ssl_log_secret` is not exported, and `client_random` sits at `0x370(%r14)` inside `SSL_CONNECTION` | Generic `LD_PRELOAD` (`openssl_keylog_preload.so`, zero root and zero struct offsets) or `ecapture` per-version struct offsets |
-| `opencode v2.7.0` (Bun standalone) | Non-PIE `ET_EXEC`, bundled BoringSSL, stripped of BoringSSL symbols | Two `mov $imm32, %esi` call sites (`0x288d3e5` and `0x2874221`) both call `0x28744d0` (`file_offset=0x266c4d0`), BoringSSL's `ssl_log_secret(ssl, label, secret, len)`; like Go, it enters before checking `ssl->ctx->keylog_callback == NULL`; `ssl->s3` sits at `+0x30` and `client_random` at `+0x30` | String-xref locates `ssl_log_secret` automatically; `boringssl_keylog.bt` needs the two BoringSSL struct offsets (`0x30`, `0x30`) |
-| `openshell v0.1.15` | Static-PIE `ET_DYN`, stripped Rustls (`aws-lc`) | At `0x177272e`, Rustls loads `"CLIENT_TRAFFIC_SECRET_0"` (`len=0x17`) and calls `dyn KeyLog::will_log` (`call *0x30(%rsp)`) first, then runs `je 0x1772788` to skip `KeyLog::log` whenever `NoKeyLog` is configured | Hard: hooking `KeyLog::log` never fires; the secret already sits on the stack (`0x98(%rsp)`) before `will_log`, but Rust has no stable ABI so stack slots change on every build |
-| `codex-cli 0.180.0` | Static-PIE `ET_DYN`, stripped, `.gnu_debuglink=codex.debug` | Carries both a statically linked OpenSSL (`0x12648fe7`, same `0x370(%r14)` pattern as `libssl.so.3`) and Rustls keylog label pointers in `.data.rel.ro` (`0x12d444b8`, `0x12d444c8`) | Needs per-build offsets, matching `codex.debug` debuginfo, an unstripped OSS build, or a network-boundary proxy |
-
-Look at the disassembled instructions from `openshell v0.1.15` at `0x177272e`:
-
-```asm
-177272e: lea  -0x11aa187(%rip),%rsi  ; "CLIENT_TRAFFIC_SECRET_0"
-1772735: mov  $0x17,%edx             ; len = 23
-177273a: mov  0x18(%rsp),%rdi        ; &self (dyn KeyLog)
-177273f: call *0x30(%rsp)            ; KeyLog::will_log(&self, label)
-1772743: test %al,%al
-1772745: je   0x1772788              ; skips KeyLog::log() when NoKeyLog is active
-```
-
-Compare that with `opencode v2.7.0`'s bundled BoringSSL at `0x288d3e5`:
-
-```asm
-288d3dd: movzbl 0x114(%r14),%ecx     ; rcx = secret_len
-288d3e5: mov    $0x2de53f,%esi       ; rsi = "CLIENT_TRAFFIC_SECRET_0"
-288d3ea: mov    %rbx,%rdi            ; rdi = SSL *ssl
-288d3ed: mov    %r12,%rdx            ; rdx = secret_ptr
-288d3f0: call   28744d0              ; ssl_log_secret(ssl, label, secret, len)
-```
-
-Inside `0x28744d0`, BoringSSL checks `ssl->ctx->keylog_callback == NULL` after entry (`28744e5: cmpq $0x0, 0x250(%rax)`), then loads `ssl->s3` from `0x30(%rbx)` and loops 32 bytes over `0x30(%r12, %rax, 1)` for `client_random`. That difference explains why Go and BoringSSL yield to function-entry uprobes even when keylogging is disabled in the binary, whereas stripped static Rustls binaries skip `KeyLog::log` altogether unless you hook a compiler-generated stack frame mid-function.
-
-This also confirms the main architectural lesson of this series. Passive keylogging works well on Go, Node.js, dynamic OpenSSL, and reverse-engineered BoringSSL, and once you have a keylog, `tshark` decrypts HTTP/1.1, HTTP/2, gRPC, WebSockets, MCP Streamable HTTP, and QUIC without breaking certificate pinning. Once an opaque stripped agent bundles Rustls or rotates compiler builds, user-space keylogging turns into a per-binary maintenance chase, and it can never block a request or inject credentials out of process. For uniform auditing and enforcement across arbitrary agents, control belongs at the network boundary outside the process.
-
 ## Terminal replay
 
-<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5: Multi-ELF TLS 1.3 keylogging (Node, LD_PRELOAD, elfscan) and MITM CA proxy" posterSec={7.5} />
-
-## Requirements
-
-- Steps 1 to 4 (no root required): Linux x86-64 with `cc` (`gcc` or `clang`), `openssl`, `node`, `go`, `python3`, and `curl` (~5 minutes)
-- Step 5 (optional live eBPF attach and PCAP decryption): `sudo` (`CAP_BPF` and `CAP_PERFMON` for `bpftrace`, `CAP_NET_RAW` for `tcpdump`) and `tshark` or Wireshark
+<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5. Multi-ELF TLS 1.3 keylogging (Node, LD_PRELOAD, elfscan) and MITM CA proxy" posterSec={5.0} />
 
 ## Step 1. Run the full non-root verification suite
 
@@ -110,7 +75,7 @@ bash probes/tls-inspection/verify_tls_inspection.sh
 bash probes/tls-inspection/verify_tls_inspection.sh /path/to/opencode /path/to/codex /path/to/openshell
 ```
 
-In Section 1, Node.js connects to a local TLS 1.3 server (`TLS_AES_256_GCM_SHA384`) with `NODE_OPTIONS="--tls-keylog=..."` and writes all five NSS Key Log secret types without modifying the server certificate or running a proxy:
+In Section 1, Node.js connects to a local TLS 1.3 server (`TLS_AES_256_GCM_SHA384`) with `NODE_OPTIONS="--tls-keylog=..."` and writes all five NSS Key Log secret types without modifying the server certificate or running a proxy (Node 24 also prints a stderr reminder that keylogging writes secrets to disk, and may log 10 lines if dual-stack `localhost` probes both IPv6 and IPv4):
 
 ```text
 node_response: {"tls_version": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384", "path": "/v1/responses", "authorization": "Bearer demo-keylog-token"}
@@ -153,7 +118,7 @@ Section 3 builds a Go HTTPS client stripped with `-ldflags="-s -w"` and runs [`p
 === stripped-go-agent ===
 elf_type=ET_EXEC machine=EM_X86_64 has_symtab=false has_gopclntab=true
 go_writeKeyLog=vaddr:0x58c720 file_offset:0x18c720
-go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /tmp/.../stripped-go-agent 0x18c720
+go_bpftrace_cmd=sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt /tmp/.../stripped-go-agent 0x18c720
 recommended_strategy=go_ebpf_gopclntab (zero struct offsets, works stripped)
 
 === curl ===
@@ -164,7 +129,7 @@ recommended_strategy=dynamic_openssl_ld_preload (zero root, zero struct offsets)
 === opencode ===
 elf_type=ET_EXEC machine=EM_X86_64 has_symtab=true has_gopclntab=false
 code_xref kind=MOV_IMM32 label=CLIENT_TRAFFIC_SECRET_0 vaddr=0x288d3e5 file_offset=0x26853e5 pattern=boringssl_ssl_log_secret call_vaddr=0x28744d0 call_file_offset=0x266c4d0
-boringssl_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/boringssl_keylog.bt /path/to/opencode 0x266c4d0 0x30 0x30
+boringssl_bpftrace_cmd=sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt /path/to/opencode 0x266c4d0 0x30 0x30
 recommended_strategy=bundled_boringssl_uprobe (ssl_log_secret located; needs ssl->s3->client_random offset)
 
 === openshell ===
@@ -178,6 +143,44 @@ You can also run the unit test suite for `elfscan` directly:
 ```bash
 (cd probes/tls-inspection/elfscan && go test -v -race ./...)
 ```
+
+<details class="self-check">
+  <summary>Deep dive: Why one eBPF probe cannot keylog every ELF binary (assembly comparison)</summary>
+
+  TLS key derivation runs inside user-space RAM. Unless an app explicitly offloads keys to the kernel with `kTLS`, secrets never cross a syscall boundary, so an eBPF keylogger must attach a `uprobe` inside the target ELF using that library's ABI and struct layout:
+
+  | Real binary tested | ELF type and TLS stack | What `elfscan` and `objdump` showed | Non-MITM keylog path |
+  | --- | --- | --- | --- |
+  | Stripped Go client (`-ldflags="-s -w"`) | `ET_EXEC`, `has_symtab=false`, `has_gopclntab=true` | `.gopclntab` resolves `crypto/tls.(*Config).writeKeyLog` (`file_offset=0x18c720`); called before checking `KeyLogWriter == nil` | Clean eBPF uprobe (`go_tls_keylog.bt`) with zero struct offsets |
+  | `agy v1.6.7` (Antigravity CLI, `cgo` Go PIE) | `ET_DYN`, `has_symtab=false`, `has_gopclntab=false` | Four Go ABI `LEA` xrefs still call `writeKeyLog` at `file_offset=0xa6ef780` | `elfscan` `go_ebpf_pie_xref` + `go_tls_keylog.bt` (zero struct offsets; see [Antigravity CLI audit](/agents.net/audits/antigravity-cli/)) |
+  | `/usr/bin/curl`, `/usr/bin/openssl`, `/usr/bin/node`, `libssl.so.3` | `ET_DYN`, dynamic `libssl.so.3` | Exports `SSL_CTX_new`, `SSL_CTX_new_ex`, and `SSL_CTX_set_keylog_callback`; `client_random` sits at `0x370(%r14)` | Generic `LD_PRELOAD` (`openssl_keylog_preload.so`, zero root/offsets) or `ecapture` |
+  | `opencode v2.7.0` (Bun standalone) | Non-PIE `ET_EXEC`, bundled BoringSSL | Two `mov $imm32, %esi` sites call `ssl_log_secret` (`file_offset=0x266c4d0`) before `keylog_callback == NULL`; `ssl->s3` at `+0x30`, `client_random` at `+0x30` | String-xref locates `ssl_log_secret`; `boringssl_keylog.bt` uses `0x30`, `0x30` |
+  | `openshell v0.1.15` | Static-PIE `ET_DYN`, stripped Rustls (`aws-lc`) | Calls `dyn KeyLog::will_log` (`call *0x30(%rsp)`) first and runs `je 0x1772788` to skip `KeyLog::log` under `NoKeyLog` | Hard: `KeyLog::log` never fires; stack slots change every build |
+  | `codex-cli 0.180.0` | Static-PIE `ET_DYN`, stripped, `.gnu_debuglink=codex.debug` | Bundles both static OpenSSL (`0x370(%r14)`) and Rustls label pointers in `.data.rel.ro` | Needs per-build offsets, `codex.debug`, unstripped build, or boundary proxy |
+
+  Disassembly of `openshell v0.1.15` at `0x177272e` (skips `KeyLog::log` under `NoKeyLog`):
+
+  ```asm
+  177272e: lea  -0x11aa187(%rip),%rsi  ; "CLIENT_TRAFFIC_SECRET_0"
+  1772735: mov  $0x17,%edx             ; len = 23
+  177273a: mov  0x18(%rsp),%rdi        ; &self (dyn KeyLog)
+  177273f: call *0x30(%rsp)            ; KeyLog::will_log(&self, label)
+  1772743: test %al,%al
+  1772745: je   0x1772788              ; skips KeyLog::log() when NoKeyLog is active
+  ```
+
+  Compare with `opencode v2.7.0`'s bundled BoringSSL at `0x288d3e5` (calls `ssl_log_secret` unconditionally):
+
+  ```asm
+  288d3dd: movzbl 0x114(%r14),%ecx     ; rcx = secret_len
+  288d3e5: mov    $0x2de53f,%esi       ; rsi = "CLIENT_TRAFFIC_SECRET_0"
+  288d3ea: mov    %rbx,%rdi            ; rdi = SSL *ssl
+  288d3ed: mov    %r12,%rdx            ; rdx = secret_ptr
+  288d3f0: call   28744d0              ; ssl_log_secret(ssl, label, secret, len)
+  ```
+
+  Once an opaque stripped agent bundles Rustls or rotates compiler builds, user-space keylogging turns into a per-binary maintenance chase, and it can never block a request or inject credentials out of process. For uniform auditing and enforcement across arbitrary agents, control belongs at the network boundary outside the process.
+</details>
 
 ## Step 4. Compare with a MITM CA proxy
 
@@ -196,21 +199,26 @@ curl: (60) SSL certificate OpenSSL verify result: unable to get local issuer cer
 
 Without trusting the MITM CA (via `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, or the OS trust store), TLS verification fails closed (`curl: (60)`). Even after trusting the CA, clients using TLS certificate pinning, mutual TLS (mTLS), or statically bundled root stores (`webpki-roots` in Rust) reject the proxy. Use MITM when you must enforce L7 policy or inject secrets out of process; use keylogging plus `tcpdump` when you want lossless, non-invasive Stage 2 auditing.
 
-## Step 5. Decrypt a real `tcpdump` capture with your keylog (root)
+## Step 5. Decrypt a real `tcpdump` capture with your keylog (with `sudo`)
 
-On a Linux host with `sudo` and `tshark` (or Wireshark), pair the eBPF keylogger that matches your binary's TLS stack with Lab 4's isolated `tcpdump` capture:
+On a Linux host with `sudo` and `tshark` (or Wireshark), pair the eBPF keylogger that matches your binary's TLS stack with Lab 4's isolated `tcpdump` capture. `bpftrace` requires `--unsafe` when attaching to raw hex file offsets on stripped binaries (for unstripped Go binaries with `.symtab`, attach directly to the symbol name `uprobe:<bin>:"crypto/tls.(*Config).writeKeyLog"` without `--unsafe`):
 
 ```bash
-# Terminal 1 (Go agent such as ARTEX or agentmesh):
-OFFSET=$(cd probes/tls-inspection/elfscan && go run . /path/to/go-agent | sed -n 's/^go_writeKeyLog=.*file_offset://p')
-sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /path/to/go-agent "$OFFSET" > /tmp/agent.keys
+# Terminal 1 (stripped Go or cgo Go PIE agent such as agy, ARTEX, or agentmesh):
+BIN=$(readlink -f /path/to/go-agent)
+OFFSET=$(cd probes/tls-inspection/elfscan && go run . "$BIN" \
+  | sed -nE 's/^go_writeKeyLog=.*file_offset://p; s/^code_xref .*pattern=go_pie_writeKeyLog .*call_file_offset=//p' | head -n 1)
+sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt "$BIN" "$OFFSET" > /tmp/agent.keys
 
 # Or Terminal 1 (stripped BoringSSL binary such as opencode, after checking s3/client_random offsets):
-OFFSET=$(cd probes/tls-inspection/elfscan && go run . /path/to/opencode | sed -n 's/^code_xref .*pattern=boringssl_ssl_log_secret .*call_file_offset=//p' | head -n 1)
-sudo bpftrace -q probes/tls-inspection/boringssl_keylog.bt /path/to/opencode "$OFFSET" 0x30 0x30 > /tmp/agent.keys
+BIN=$(readlink -f /path/to/opencode)
+OFFSET=$(cd probes/tls-inspection/elfscan && go run . "$BIN" \
+  | sed -n 's/^code_xref .*pattern=boringssl_ssl_log_secret .*call_file_offset=//p' | head -n 1)
+sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt "$BIN" "$OFFSET" 0x30 0x30 > /tmp/agent.keys
 
-# Terminal 2: capture wire traffic outside the sandbox namespace
-sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/agent.pcap -- /path/to/agent
+# Terminal 2: capture wire traffic outside the sandbox namespace (detect outbound NIC automatically)
+OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent.pcap -- /path/to/agent
 
 # Decrypt HTTP/1.1, HTTP/2, gRPC, or QUIC offline with zero MITM:
 tshark -r /tmp/agent.pcap -o tls.keylog_file:/tmp/agent.keys -Y 'http or http2'
@@ -221,12 +229,23 @@ editcap --inject-secrets tls,/tmp/agent.keys /tmp/agent.pcap /tmp/agent-decrypte
 
 ## Verify
 
-Run the non-root verification script and confirm all four stages pass:
+Run the non-root verification script and confirm all four checks pass:
 
 ```bash
 bash probes/tls-inspection/verify_tls_inspection.sh | grep -E 'CLIENT_TRAFFIC_SECRET_0|baseline_sslkeylogfile_bytes=0|recommended_strategy=|curl: \(60\)|demo-mitm-token'
 ```
 
-Delete temporary keylog files after an audit (`rm -f /tmp/agent.keys /tmp/agent-decrypted.pcapng`): anyone holding a keylog file and the matching PCAP can decrypt every token and prompt captured in that session.
+## Clean up and takeaway
+
+<Aside type="caution" title="Delete temporary keylog and PCAP files immediately">
+  Anyone holding both `/tmp/agent.keys` and `/tmp/agent.pcap` (or `/tmp/agent-decrypted.pcapng`) can decrypt every bearer token and prompt captured in that session:
+
+  ```bash
+  rm -f /tmp/agent.keys /tmp/agent-decrypted.pcapng
+  sudo rm -f /tmp/agent.pcap
+  ```
+</Aside>
+
+Use non-MITM TLS 1.3 keylogging plus external `tcpdump` for clean, passive Stage 2 audits, and move to a virtual-origin gateway or MITM PEP when you need to enforce L7 policy or inject credentials outside the sandbox.
 
 Next: see how six real agent platforms score against these checks in the [Cross-platform comparison](/agents.net/audits/comparison/).

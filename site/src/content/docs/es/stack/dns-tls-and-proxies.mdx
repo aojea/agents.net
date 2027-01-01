@@ -41,9 +41,42 @@ Lo comprobamos en la práctica en `@anthropic-ai/sandbox-runtime 0.0.83`: cuando
 
 ### Desajustes entre SNI de TLS y cabecera Host
 
-En un túnel HTTPS `CONNECT` sin descifrado, el proxy solo ve el nombre en `CONNECT host:443` y, si inspecciona el ClientHello, el SNI de TLS. Nunca ve la ruta HTTP, el método ni la cabecera `Authorization`.
+En un túnel HTTPS `CONNECT` sin descifrado, el proxy solo ve el nombre en `CONNECT host:443` y, si inspecciona el ClientHello, el Server Name Indication (SNI) de TLS. Nunca ve la ruta HTTP, el método ni la cabecera `Authorization`.
 
 Un cliente malicioso puede pedir `CONNECT permitido.example:443` y enviar un SNI o una cabecera `Host:` distintos (domain fronting en CDNs compartidas), o tunelizar otro protocolo TCP por el puerto `443` si el proxy no inspecciona la negociación TLS.
+
+### QUIC (`UDP/443`), registros DNS `HTTPS`, ECH y DNS rebinding entrante en Flujo 5
+
+Tres mecanismos modernos de transporte rompen cortafuegos pensados solo para TCP/443 y SNI en claro:
+
+- HTTP/3 (QUIC sobre `UDP/443`) y registros DNS `HTTPS` (Tipo 65): proveedores como OpenAI anuncian `alt-svc: h3=":443"` y publican registros `HTTPS` (`alpn=h3`, `ech=...`). Los clientes que suben a QUIC abandonan TCP/443 y esquivan proxies transparentes TCP y filtros L7. Bloquea `UDP/443` en Capa 3 (forzando vuelta limpia a TCP) o tuneliza UDP de forma explícita con un proxy MASQUE (`CONNECT-UDP`, RFC 9298).
+- Encrypted Client Hello (ECH): cifra el SNI real dentro de `ClientHello` y expone un nombre exterior público. Las listas blancas pasivas por SNI L4 dejan de ver el dominio real salvo que el Policy Enforcement Point (PEP) DNS elimine los parámetros ECH de los registros `HTTPS` o exija `CONNECT` explícito.
+- DNS rebinding entrante contra servidores locales del Flujo 5: antes vimos el DNS rebinding saliente en proxies. El ataque inverso apunta a demonios locales en `127.0.0.1` (`opencode :4096`, `agy :4400/:4713`, `codex :1455`, Ollama `:11434`, Chromium CDP `:9222`). Una web atacante puede reasignar `rebind.attacker.example` a `127.0.0.1` y burlar CORS salvo que el demonio local valide la cabecera `Host` y la autenticación en cada petición.
+
+### IPv6, Happy Eyeballs (RFC 8305) y trampas SSRF entre familias de direcciones
+
+Bloquear IPv4 saliente (con `iptables` o una VPN corporativa solo IPv4) dejando IPv6 nativo abierto permite que Go, Node (`autoSelectFamily`), `curl` y Chromium salten en silencio a registros `AAAA` en ~250 ms mediante Happy Eyeballs (RFC 8305). Puedes verlo directamente en el `strace` de nuestra [auditoría de OpenCode](/agents.net/es/audits/opencode/), donde `opencode` intenta tanto IPv4 como IPv6 contra `models.opencode.ai`.
+
+Las defensas anti-SSRF tras DNS en proxies deben comprobar también todas las variantes IPv6, no solo `127.0.0.0/8` y `169.254.169.254`:
+
+- IPv6 con IPv4 embebida (`::ffff:127.0.0.1`, `::ffff:169.254.169.254`)
+- Prefijo estándar NAT64 (`64:ff9b::/96`), que traduce de vuelta a destinos IPv4 internos en pasarelas duales
+- Servicio de metadatos IPv6 de AWS (`fd00:ec2::254`) y direcciones locales únicas ULA (`fc00::/7`)
+- Proxies DNS sintéticos solo IPv4 que olvidan interceptar consultas `AAAA` y devuelven direcciones IPv6 reales al sandbox
+
+## Redes corporativas, ZTNA, almacenes de CA y VPN
+
+En portátiles corporativos detrás de inspección TLS en Zero Trust Network Access (ZTNA) o Secure Web Gateways (SWG) como Zscaler, Netskope, Prisma Access o Cloudflare Gateway, añadir la CA raíz al sistema operativo no basta para que todos los CLIs confíen en ella:
+
+| Runtime / herramienta | Almacén CA por defecto | Variable o opción de ajuste | Fallo frecuente bajo ZTNA |
+| --- | --- | --- | --- |
+| Node.js (`claude`, `gemini`, MCP JS) | Lista Mozilla empotrada | `NODE_EXTRA_CA_CERTS` (o `--use-system-ca`) | Ignora el almacén del SO y `SSL_CERT_FILE` si no se configura |
+| Python (`requests`, `pip`, `uv`) | Paquete `certifi` (`requests`), SO (`uv` opcional) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `UV_NATIVE_TLS=1` | `requests` ignora `SSL_CERT_FILE` si falta `REQUESTS_CA_BUNDLE` |
+| Rust (`codex`, `openshell`, `reqwest`) | `webpki-roots` o verificador del SO | Compilar con `rustls-platform-verifier` o `native-tls` | `webpki-roots` estático ignora el almacén del SO y `SSL_CERT_FILE` |
+| Go (`agy`, herramientas Kubernetes) | Almacén del SO | `SSL_CERT_FILE` (Linux); en macOS/Windows se ignora `SSL_CERT_FILE` | Usa la CA del SO en macOS/Windows y requiere `SSL_CERT_FILE` en contenedores mínimos |
+| Bun (`opencode`), `git` y CLIs cloud | BoringSSL empotrado (`bun`), SO (`git`) | `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE`, `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` | Fallan subprocesos del agente mientras `curl` funciona, empujando a desactivar TLS |
+
+Las redes corporativas suman otros dos escollos: los ficheros PAC (`proxy.pac`) y la autenticación NTLM/Kerberos casi nunca funcionan en CLIs sin un puente local (`px` o `cntlm`), y las VPN de túnel dividido exponen servicios internos RFC 1918 y `.corp` a cualquier agente sin aislar en el `netns` del host (mientras la MTU reducida de la VPN puede bloquear negociaciones TLS grandes dentro de contenedores).
 
 ## Cuándo compensa terminar TLS en el proxy
 
@@ -63,7 +96,18 @@ Las reglas de cortafuegos por IP caducan en horas porque `api.openai.com`, `gith
 Hay dos formas limpias de unir ambos mundos:
 
 1. Obligar a todo el tráfico a pasar por un proxy explícito del host desde un `netns` vacío (el modelo `bwrap` + `socat`). El sandbox ni siquiera necesita DNS: el proxy del host resuelve el nombre una vez, comprueba que la IP no sea privada ni local y conecta contra esa misma IP resuelta.
-2. Combinar DNS sintético (`198.18.0.0/15` en IPv4 y `100::/64` en IPv6) con una pila TCP transparente en la frontera. Un servidor DNS local entrega una IP sintética distinta por cada dominio consultado y guarda el mapeo. Cuando el sandbox conecta a `198.18.x.y:443`, la frontera recupera el nombre original, aplica la política y abre la conexión real. Cualquier conexión directa a una IP sin consulta DNS previa muere al instante.
+2. Combinar DNS sintético (`198.18.0.0/15` del RFC 2544 en IPv4 y `100::/64` del RFC 6666 en IPv6) con una pila TCP transparente en la frontera. Usar estos prefijos reservados en lugar de `10.0.0.0/8` evita colisiones con redes corporativas RFC 1918 y evita disparar Local Network Access en Chromium. Un servidor DNS local entrega una IP sintética distinta por cada dominio consultado y guarda el mapeo. Cuando el sandbox conecta a `198.18.x.y:443`, la frontera recupera el nombre original, aplica la política y abre la conexión real. Cualquier conexión directa a una IP sin consulta DNS previa falla automáticamente.
+
+Ten presente un límite importante: las listas blancas basadas solo en dominio no frenan la exfiltración hacia plataformas multiusuario necesarias para programar, como `github.com`, `raw.githubusercontent.com`, `registry.npmjs.org` o `pypi.org`. Un agente comprometido puede hacer `git push` a un repositorio público atacante o codificar secretos en una URL `GET` salvo que combines la lista de dominios con reglas L7 por organización/ruta (por ejemplo permitir solo `GET /repos/mi-org/**`) o réplicas internas de solo lectura.
+
+<details class="self-check">
+  <summary>Comprueba lo aprendido (2 preguntas rápidas)</summary>
+
+  1. **¿Por qué ignoró `curl` la variable `HTTP_PROXY` en mayúsculas mientras obedeció `http_proxy` en minúsculas?**
+     Para cerrar la vulnerabilidad HTTPoxy en CGI, donde una cabecera HTTP entrante `Proxy:` se copiaba a la variable de entorno `HTTP_PROXY` en mayúsculas.
+  2. **¿Por qué un proxy que permite `github.com` por nombre DNS sigue dejando abierta la exfiltración de datos?**
+     Porque `github.com` es multiusuario: sin filtrado L7 por ruta u organización (o un espejo interno), una herramienta comprometida puede subir secretos a un repositorio o Gist del atacante en el mismo dominio permitido.
+</details>
 
 ## Compruébalo tú mismo
 

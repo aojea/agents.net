@@ -3,6 +3,7 @@ title: MaaS Providers, Auth, and Private Connectivity
 description: "How OpenAI, Anthropic, Google Gemini and Vertex AI, AWS Bedrock, and Azure AI Foundry differ on wire framing, authentication, authorization, AWS SigV4 signing, and private VPC egress."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import MaasProvidersDiagram from '../../../components/diagrams/MaasProvidersDiagram.astro';
 
 When teams move from one coding CLI on a laptop to agents running across cloud environments, they run straight into the differences between Model-as-a-Service (MaaS) providers. Two providers can serve the same model weights (for example, Claude on Anthropic's direct API versus Claude on AWS Bedrock or Google Vertex AI) while behaving completely differently on the wire.
@@ -17,9 +18,11 @@ Most local agent setups collapse authentication and authorization into one stati
 
 Cloud MaaS platforms split those two questions cleanly: authentication answers who is calling, and authorization answers what that caller may do.
 
-For authentication, production deployments replace static strings (`sk-...`, `AIza...`) with short-lived workload credentials minted by an identity provider or cloud STS, such as GCP Workload Identity Federation (WIF), AWS IAM Roles for Service Accounts (IRSA or EKS Pod Identity), or Azure Managed Identity (Entra ID).
+For authentication, production deployments replace static strings (`sk-...`, `AIza...`) with short-lived workload credentials minted by an identity provider or cloud Security Token Service (STS), such as GCP Workload Identity Federation (WIF), AWS IAM Roles for Service Accounts (IRSA or EKS Pod Identity), or Azure Managed Identity (Entra ID).
 
-For authorization, cloud IAM binds the authenticated identity to a specific project, region, model or inference profile ARN, token quota, guardrail profile, and VPC endpoint policy.
+For authorization, cloud IAM binds the authenticated identity to a specific project, region, model or inference profile Amazon Resource Name (ARN), Service Control Policy (SCP), token quota, guardrail profile, and VPC endpoint policy.
+
+Three wire details jump out when you scan the matrix below: only OpenAI uses `Authorization: Bearer` for standard API keys; Vertex AI rejects API keys completely in favor of OAuth2 Application Default Credentials (ADC); and AWS Bedrock signs the entire request body with SigV4. Almost all providers stream responses over Server-Sent Events (SSE) or binary event frames.
 
 | Provider (common endpoints) | Wire framing and transport | Authentication on the wire | Authorization boundary | Private connectivity |
 | --- | --- | --- | --- | --- |
@@ -55,9 +58,18 @@ Private endpoints do not fix Flow 3 (provider-side tools) or hosted cloud sandbo
 
 ## Probe real production MaaS endpoints on the wire
 
-You do not need mock servers or paid API keys to verify these wire differences yourself. We checked in a zero-credential live probe ([`probes/maas-gateway/probe_real_maas.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_maas.sh)) that runs real `curl` directly against production OpenAI, Anthropic, Google Gemini, Google Vertex AI, and AWS Bedrock endpoints over TLS 1.3 while recording an NSS TLS keylog (`SSLKEYLOGFILE`, falling back to [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/)'s `openssl_keylog_preload.so` if your `curl` build disables native keylogging).
+You do not need mock servers or paid API keys to verify these wire differences yourself. We checked in a zero-credential live probe ([`probes/maas-gateway/probe_real_maas.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_maas.sh)) that runs real `curl` directly against production OpenAI, Anthropic, Google Gemini, Google Vertex AI, and AWS Bedrock endpoints over TLS 1.3 while recording an NSS TLS keylog (`SSLKEYLOGFILE`, falling back to the `openssl_keylog_preload.so` helper we build in [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) if your `curl` build disables native keylogging).
 
-Run it directly on Linux (or pass a keylog file path to pair with `tcpdump` and decrypt the real HTTP/2 frames in `tshark`):
+<Aside type="tip" title="Checkout prerequisite">
+  All runnable scripts under `probes/` live on the `site` branch. Clone it once before running probes from this chapter onward:
+
+  ```bash
+  git clone --branch site --single-branch https://github.com/aojea/agents.net
+  cd agents.net
+  ```
+</Aside>
+
+Run the probe directly on Linux (or pass a keylog file path to pair with `tcpdump` and decrypt the real HTTP/2 frames in `tshark`):
 
 ```bash
 bash probes/maas-gateway/probe_real_maas.sh /tmp/maas.keys
@@ -136,9 +148,9 @@ Notice four concrete wire facts that only real production probing reveals:
 3. AWS Bedrock parses `Authorization: AWS4-HMAC-SHA256` and enforces credential scope (`InvalidSignatureException: Credential should be scoped to correct service: 'bedrock'`) before looking up the IAM key (`UnrecognizedClientException`).
 4. Every request ran over TLS 1.3 + HTTP/2 (with OpenAI also advertising HTTP/3 via `alt-svc: h3=":443"`), and `SSLKEYLOGFILE` captured all five TLS 1.3 secrets for every handshake with zero MITM CA.
 
-## Stage 2 live proof: `200 OK` SSE, TLS keylog, and Flow 3 `url_context` under `strace`
+## Live Stage 2 proof with `200 OK` SSE, TLS keylog, and Flow 3 `url_context`
 
-Stage 1 zero-credential probes prove live wire transport, auth header routing, SigV4 header framing, and credential-scope checks without spending a cent. To validate post-authentication behavior (`200 OK` SSE streaming, Flow 3 cloud fetching, and service-scope enforcement), run [`probes/maas-gateway/probe_stage2_gemini.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_stage2_gemini.sh) with a disposable Gemini API key:
+In this guide's audit terminology (covered in [How to audit any agent](/agents.net/audits/methodology/)), **Stage 1** covers local mock servers and zero-credential probes, while **Stage 2** tests authenticated traffic against real provider endpoints. Zero-credential live probes prove wire transport, auth header routing, SigV4 header framing, and credential-scope checks without spending a cent. To validate post-authentication Stage 2 behavior (`200 OK` SSE streaming, Flow 3 cloud fetching, and service-scope enforcement), run [`probes/maas-gateway/probe_stage2_gemini.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_stage2_gemini.sh) with a disposable Gemini API key:
 
 ```bash
 GEMINI_API_KEY_FILE=/path/to/gemini.key bash probes/maas-gateway/probe_stage2_gemini.sh
@@ -173,7 +185,16 @@ local_strace_matches_for_aojea.github.io: 0
 
 That second block proves Flow 3 live on your own machine: Google's cloud infrastructure fetched `https://aojea.github.io/agents.net/` and returned `"Agent Networking the Hard Way | agents.net"`, while `strace -f` on the local host recorded zero DNS lookups and zero TCP connections to `aojea.github.io`. Reusing the same restricted Gemini key against `us-central1-aiplatform.googleapis.com` returned `HTTP/2 403 PERMISSION_DENIED` (`API_KEY_SERVICE_BLOCKED` on an enabled project, or `SERVICE_DISABLED` otherwise).
 
-For OpenAI (`platform.openai.com`), Anthropic (`console.anthropic.com`), and AWS Bedrock Stage 2 checks (verifying Anthropic `anthropic-version` enforcement, Bedrock `vnd.amazon.eventstream` binary framing, or body-mutation `InvalidSignatureException` with a zero-permission IAM key), pair the same `SSLKEYLOGFILE` or [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) `LD_PRELOAD` keylogger with `tcpdump -w /tmp/maas.pcap 'tcp port 443'` and decrypt in `tshark -r /tmp/maas.pcap -o tls.keylog_file:/tmp/maas.keys -Y http2`.
+For OpenAI (`platform.openai.com`), Anthropic (`console.anthropic.com`), and AWS Bedrock Stage 2 checks, you can verify Anthropic `anthropic-version` enforcement, Bedrock `vnd.amazon.eventstream` binary framing, or body-mutation `InvalidSignatureException` with a zero-permission IAM key. Pair `SSLKEYLOGFILE` (or the [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) `LD_PRELOAD` keylogger) with `tcpdump -w /tmp/maas.pcap 'tcp port 443'`, then decrypt HTTP/2 frames in `tshark -r /tmp/maas.pcap -o tls.keylog_file:/tmp/maas.keys -Y http2`.
+
+<details class="self-check">
+  <summary>Check your understanding (2 quick questions)</summary>
+
+  1. **Why does a proxy that edits a JSON request body break AWS Bedrock calls unless it re-signs them?**
+     SigV4 includes the SHA-256 hash of the entire request body (`X-Amz-Content-Sha256`) inside the HMAC signature, so any mutation triggers `HTTP 403 InvalidSignatureException`.
+  2. **If you route Flow 1 over AWS PrivateLink or GCP Private Service Connect, is Flow 3 automatically blocked?**
+     No. Private endpoints secure transit between your VPC and the model API, but provider-side tools such as `url_context` or `web_fetch` still dial the public internet from the vendor's cloud unless disabled or stripped by a gateway.
+</details>
 
 To place one consistent authentication, authorization, and Flow 3 control point in front of every MaaS provider without installing a MITM CA inside every agent, put a dedicated LLM and agent gateway at the boundary.
 

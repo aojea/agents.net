@@ -66,7 +66,7 @@ func main() {
 			fmt.Printf("binary=%s\n", binPath)
 			fmt.Printf("has_symtab=%v has_gopclntab=true\n", hasSymtab)
 			fmt.Printf("symbol=%s vaddr=0x%x file_offset=0x%x\n", fn.Name, fn.Entry, fileOffset)
-			fmt.Printf("bpftrace_cmd=sudo bpftrace probes/tls-inspection/go_tls_keylog.bt %s 0x%x\n", binPath, fileOffset)
+			fmt.Printf("bpftrace_cmd=sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt %s 0x%x\n", binPath, fileOffset)
 			return
 		}
 	}

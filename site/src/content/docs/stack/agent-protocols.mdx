@@ -38,17 +38,25 @@ If compliance requires every outbound web fetch to pass through your corporate p
 
 ## Comparing high-level agent protocols on the wire
 
-Beyond raw model APIs, several application-layer protocols cover editor control, tool invocation, agent-to-agent delegation, personal-agent-to-company sessions, and commerce. Five widely discussed options show how discovery, authentication, and authorization differ on the wire:
+Beyond raw model APIs, five widely deployed application-layer protocols cover distinct pairs of actors:
+
+- ACP connects a local editor or IDE to an agent harness over `stdio`.
+- MCP connects an agent harness to local or remote tool servers.
+- A2A connects one autonomous agent to a peer agent across services or organizations.
+- PAP (Poppy) connects a user's personal agent to any company on the open web.
+- UCP + AP2 connects a shopping agent to an independent merchant for verifiable checkout and payment.
+
+The diagram below compares discovery, authentication, and authorization across all five, and the table highlights wire transport and primary network risk:
 
 <ProtocolAuthDiagram />
 
-| Protocol | Discovery endpoint | Wire transport | AuthN / AuthZ mechanism | Main network risk |
-| --- | --- | --- | --- | --- |
-| ACP (Agent Client Protocol) | None (editor spawns or connects directly) | JSON-RPC 2.0 over `stdio` (or tunnel) | Inherits local process or editor trust | Remote agent triggers `terminal/create` or `fs/*` callbacks on the user's laptop |
-| MCP (Model Context Protocol) | `/.well-known/oauth-protected-resource` (RFC 9728) | Local `stdio` or Streamable HTTP (`/mcp`, SSE) | OAuth 2.1 + PKCE (`S256`) + RFC 8707 `resource`/`aud` + CIMD | Unsandboxed `stdio` (`npx`) egress, token passthrough, prompt injection via tool schemas |
-| A2A (Agent2Agent) | `/.well-known/agent-card.json` (optional JWS signature) | JSON-RPC 2.0, HTTP+JSON/REST, or gRPC (+ SSE / webhooks) | OAuth 2.0/OIDC, mTLS, API keys, or Biscuit declared in Agent Card; in-task `auth required` | Outbound SSRF from push-notification webhooks; confused-deputy token forwarding across hops |
-| PAP (Personal Agent Protocol / Poppy) | `/.well-known/poppy.json` + RFC 9728 / 8414 | HTTPS REST, MCP, OpenAPI, SSE conversations, browser join | CIMD + `private_key_jwt` + DPoP + `Poppy-Session` JWT (`poppy_dlg` delegated key) | Cross-company tracking if user IDs collide; token replay on redirects or lookalike domains |
-| UCP + AP2 (Universal Commerce Protocol) | `/.well-known/ucp` + `UCP-Agent` profile header | REST, MCP, A2A, or embedded checkout | RFC 9421 HTTP Message Signatures + detached JWS `merchant_authorization` + AP2 mandates | Tampered cart totals, unauthorized purchases, or replayed payment credentials across merchants |
+| Protocol | Wire transport | Main network risk |
+| --- | --- | --- |
+| ACP (Agent Client Protocol) | JSON-RPC 2.0 over `stdio` (or tunnel) | Remote agent triggers `terminal/create` or `fs/*` callbacks on the user's laptop |
+| MCP (Model Context Protocol) | Local `stdio` or Streamable HTTP (`/mcp`, SSE) | Unsandboxed `stdio` (`npx`/`uvx`) egress, token passthrough, prompt injection via tool schemas |
+| A2A (Agent2Agent) | JSON-RPC 2.0, HTTP+JSON/REST, or gRPC (+ SSE / webhooks) | Outbound SSRF from push-notification webhooks; confused-deputy token forwarding across hops |
+| PAP (Personal Agent Protocol / Poppy) | HTTPS REST, MCP, OpenAPI, SSE conversations, browser join | Cross-company tracking if user IDs collide; token replay on redirects or lookalike domains |
+| UCP + AP2 (Universal Commerce Protocol) | REST, MCP, A2A, or embedded checkout | Tampered cart totals, unauthorized purchases, or replayed payment credentials across merchants |
 
 ## How ACP flips the execution boundary
 
@@ -68,9 +76,17 @@ Picture a common enterprise deployment: you move the agent harness into a locked
 
 The Model Context Protocol (MCP) connects a harness to tools over two main transports.
 
-### Local `stdio` servers
+### Local `stdio` servers and dynamic runtime supply-chain egress
 
-The harness spawns a subprocess (`npx -y @modelcontextprotocol/server-...` or a local binary) and speaks JSON-RPC over stdin and stdout. Because most harnesses spawn MCP servers outside their bash tool sandbox, a local `stdio` server runs with full host network access and inherits environment credentials. Even inside a locked-down container, `npx` fetches packages from `registry.npmjs.org` at runtime unless pinned offline.
+The harness spawns a subprocess (`npx -y @modelcontextprotocol/server-...`, `uvx`, `pip`, `go run ...@latest`, or a local binary) and speaks JSON-RPC over stdin and stdout. Most harnesses spawn MCP servers outside their bash tool sandbox, so a local `stdio` server runs with full host network access and inherits environment credentials.
+
+That creates a runtime supply-chain surface every time a session starts:
+
+- Just-in-time package execution: `npx -y`, `uvx`, and `pip install` pull code over HTTPS from `registry.npmjs.org` or `pypi.org` and execute `postinstall` or `setup.py` hooks on the host network with ambient secrets. Hallucinated package names ("slopsquatting") or compromised transitive dependencies run immediately before the user sees a tool output.
+- Remote skills, catalogs, and auto-updaters: fetching unpinned markdown skills (`SKILL.md`), plugin tarballs, model catalogs (`models.opencode.ai`), or background updaters (`agy --bg-updater`) over an allowlisted host turns a routine `GET` into untrusted prompt or binary execution.
+- Practical defense: pre-bake pinned tool binaries and lockfiles inside container images (`npm ci --offline`, `uv --offline`, `GOPROXY=off`), route remaining build traffic through an internal read-only package mirror, and enforce L7 path/org rules at the gateway (such as `GET /repos/my-org/**`) instead of granting blanket access to `github.com` or public registries.
+
+You can verify what an `npx` or `uvx` MCP entry actually dials on startup by wrapping it once in `strace -f -e trace=network,execve`.
 
 ### Remote Streamable HTTP and OAuth 2.1 authorization
 
@@ -91,7 +107,7 @@ Four network details matter when you put A2A in production:
 1. Signed Agent Cards (`/.well-known/agent-card.json`). A calling agent fetches the peer's Agent Card to discover endpoints, skills, streaming support, and accepted authentication schemes (OAuth 2.0/OIDC, mTLS, API keys). Agent Cards can carry a JSON Web Signature (JWS) to prevent tampering, and servers can expose an authenticated extended card for sensitive skills.
 2. Three wire bindings. A2A maps the same operations onto JSON-RPC 2.0 (`message/send`, `message/stream`, `tasks/get`), HTTP+JSON/REST (`POST /v1/message:send`), and gRPC. Proxies and L7 gateways that only parse JSON-RPC will miss gRPC-bound A2A traffic unless configured for HTTP/2 protobuf inspection.
 3. Async task states and in-task `auth required`. Tasks move through explicit states (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). Streaming uses SSE or gRPC streams, and a remote agent can pause in `auth required` to request scoped credentials on demand instead of demanding broad upfront privileges.
-4. Push-notification webhooks create a reverse SSRF surface. For long-running tasks, a client can register a webhook URL via `tasks/pushNotificationConfig/set` so the remote agent sends `HTTP POST` state updates back. If the remote agent dials arbitrary client-supplied webhook URLs without validating and pinning the resolved IP (blocking `127.0.0.1`, RFC 1918, and `169.254.169.254`), any caller can turn the A2A server into an SSRF proxy into its own cluster or VPC. In `github.com/a2aproject/a2a-go/v2` (`v2.9.0`), `push.NewHTTPPushSender` now enforces this at dial time via `net.Dialer.Control` (blocking loopback, RFC 1918, and link-local ranges on every hop and stripping `A2A-Notification-Token` across host redirects), unless an operator opts out with `AllowPrivateNetworks: true`.
+4. Push-notification webhooks create a reverse SSRF surface. For long-running tasks, a client can register a webhook URL via `tasks/pushNotificationConfig/set` so the remote agent sends `HTTP POST` state updates back. If the remote agent dials arbitrary client-supplied URLs without validating and pinning the resolved IP (blocking `127.0.0.1`, RFC 1918, and `169.254.169.254`), any caller can turn the A2A server into an SSRF proxy into its own cluster or VPC. In `github.com/a2aproject/a2a-go/v2` (`v2.9.0`), `push.NewHTTPPushSender` enforces this check at dial time via `net.Dialer.Control`. It blocks loopback, RFC 1918, and link-local ranges on every hop and strips `A2A-Notification-Token` across host redirects, unless an operator opts out with `AllowPrivateNetworks: true`.
 
 ## PAP (Personal Agent Protocol / Poppy) sessions and company discovery
 
@@ -100,7 +116,7 @@ The [Personal Agent Protocol](https://personalagentprotocol.org/) (PAP v1.0, nic
 Five wire-level security choices in PAP v1.0 stand out for network engineers:
 
 1. Bidirectional domain-to-issuer discovery (`/.well-known/poppy.json`). A company publishes `https://{domain}/.well-known/poppy.json` listing its channels (`apis`, `agent`, `web`), OAuth scopes, `scope_hints` (`changes: none|reversible|irreversible`, `personal_data`), and extensions. The agent verifies that `organization.domain` matches the final serving host (path `/.well-known/poppy.json` with no query string, HTTPS only) and cross-checks RFC 9728 `/.well-known/oauth-protected-resource` against RFC 8414 `protected_resources` so one domain cannot claim another company's OAuth issuer.
-2. Independent sessions and account access (`Poppy-Session` JWT). Every API or conversation request carries `Poppy-Version: 1.0` and a fresh per-request `Poppy-Session` (`typ: poppy-session+jwt`, `alg: ES256`) naming a random session ID (`sid`), an opaque pairwise user ID (`sub`, unique per company to prevent cross-site correlation), the HTTP method and URL (`htm`, `htu`), and `ath` (SHA-256 hash of the OAuth access token when signed in). Signed-out interactions carry `Poppy-Session` alone without requiring an OAuth server.
+2. Independent sessions and account access (`Poppy-Session` JWT). Every request carries `Poppy-Version: 1.0` and a fresh per-request `Poppy-Session` JWT (`typ: poppy-session+jwt`, `alg: ES256`). That JWT binds a random session ID (`sid`), an opaque pairwise user ID (`sub`, unique per company to block cross-site tracking), and the HTTP method and URL (`htm`, `htu`), plus `ath` (the SHA-256 hash of the OAuth access token when signed in). Signed-out interactions send `Poppy-Session` alone without needing an OAuth server.
 3. Short-lived delegated keys and blind signing (`poppy_dlg`). The personal agent identifies itself with an HTTPS Client ID Metadata Document (`client_id`) and `private_key_jwt` (RFC 7523 / `rfc7523bis`), while signing `Poppy-Session` JWTs with short-lived delegated keys (at most 24 hours) vouched for by `poppy_dlg` (`poppy-delegation+jwt`, `cnf.jwk`). PAP supports `PS384` RSA blind signatures (RFC 9474) so a user's device can obtain valid delegations and client assertions without revealing to the agent operator's key server which companies the user visits.
 4. Protocol-level SSRF, redirect, and secret boundaries. Outside discovery, personal agents must never forward tokens, Session JWTs, or assertions across HTTP redirects, and both parties must block peer-supplied URLs that resolve to loopback, private, or link-local addresses. Following `draft-ietf-wimse-aims` section 8, access tokens, refresh tokens, Session JWTs, private keys, and PKCE verifiers must stay out of model context.
 5. Composition with MCP and UCP. A company's `poppy.json` can advertise MCP endpoints under `apis` (using per-service RFC 8707 `resource` tokens) and declare the `ucp` extension (`"ucp": [{"version": "1"}]`) so PAP handles company discovery, sessions, and OAuth sign-in while UCP (`/.well-known/ucp`) handles catalog, checkout, and payment mandates.
@@ -180,7 +196,7 @@ Look closely at the real deployment differences across those live servers:
 
 ## Verify live A2A v1.0 JWS Agent Cards, Biscuit attenuation, and webhook SSRF blocking
 
-You can verify real A2A v1.0 wire behavior locally with zero external credentials using [`probes/a2a-biscuit/run_probe.sh`](https://github.com/aojea/agents.net/blob/site/probes/a2a-biscuit/run_probe.sh), built directly on the official Go SDKs (`github.com/a2aproject/a2a-go/v2 v2.9.0` and `github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3`):
+You can verify real A2A v1.0 wire behavior locally with zero external credentials using [`probes/a2a-biscuit/run_probe.sh`](https://github.com/aojea/agents.net/blob/site/probes/a2a-biscuit/run_probe.sh), built directly on the official Go SDKs (`github.com/a2aproject/a2a-go/v2 v2.9.0` and `github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3`). Requires Go `1.26+` (the first run downloads the two official Go modules from `proxy.golang.org`):
 
 ```bash
 bash probes/a2a-biscuit/run_probe.sh
@@ -213,7 +229,7 @@ webhook_target=http://127.0.0.1:36553/internal-admin                            
 local_loopback_trap_hits=0
 ```
 
-The same run captures four TLS 1.3 NSS Key Log secrets (`CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`, `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0`) with zero MITM CA, and `probes/tls-inspection/elfscan` resolves `writeKeyLog` directly on a stripped build (`go_ebpf_gopclntab`).
+The same run captures four TLS 1.3 NSS Key Log secrets (`CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`, `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0`) with zero MITM CA, and the ELF scanner we explore in [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) (`probes/tls-inspection/elfscan`) resolves `writeKeyLog` directly on a stripped build (`go_ebpf_gopclntab`).
 
 To check local listeners on your workstation or inspect an internal A2A server in your own cluster:
 
@@ -225,4 +241,13 @@ ss -tlnp | grep -E 'codex|opencode|claude|agy|gemini|node'
 curl -fsS https://<your-a2a-host>/.well-known/agent-card.json | jq '{name, supportedInterfaces, capabilities, securitySchemes, signatures}'
 ```
 
-Next chapter: [Authentication, authorization, and credential boundaries](/agents.net/stack/identity-and-credentials/).
+<details class="self-check">
+  <summary>Check your understanding (2 quick questions)</summary>
+
+  1. **Why can moving an agent harness into a locked-down remote container still expose your laptop if you connect over ACP?**
+     Under ACP, the laptop editor exposes `fs/*` and `terminal/create` callbacks to the remote harness. If the editor auto-approves those callbacks, the remote agent can run commands on your laptop outside the server sandbox.
+  2. **Why does A2A push-notification webhook support require dial-time IP pinning?**
+     Because a caller supplies the webhook URL. Without checking the resolved IP at `connect()` time, a remote client can register `http://169.254.169.254/...` or a DNS-rebinding domain and turn the A2A server into an SSRF proxy into its own VPC.
+</details>
+
+Next chapter: [Browser and computer-use agents](/agents.net/stack/browser-and-computer-use/).

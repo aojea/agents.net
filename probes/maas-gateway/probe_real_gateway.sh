@@ -10,6 +10,13 @@
 # verifies its SHA-256 digest before execution unless AGENTGATEWAY_BIN is provided.
 set -euo pipefail
 
+for bin in curl sha256sum python3 ss; do
+  if ! command -v "${bin}" >/dev/null 2>&1; then
+    echo "missing required binary: ${bin}" >&2
+    exit 1
+  fi
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGW_VERSION="v1.9.0"
 ARCH="$(uname -m)"

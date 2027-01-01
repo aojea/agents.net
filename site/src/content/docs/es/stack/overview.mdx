@@ -33,7 +33,9 @@ Cada ejecución de un agente atraviesa cinco capas técnicas entre el kernel y l
 
 <FullStackDiagram lang="es" />
 
-Los fallos reales aparecen en las costuras entre capas. Un proceso puede pasar por una lista blanca TLS muy estricta mientras su subproceso de shell filtra información por UDP 53. Un contenedor puede bloquear internet por completo y, al mismo tiempo, llegar a un servicio local en `127.0.0.1` o al servidor de metadatos de la nube en `169.254.169.254`.
+Los fallos reales aparecen en las costuras entre capas. Un proceso puede pasar por una lista blanca TLS muy estricta mientras su subproceso de shell filtra información por UDP 53. Un contenedor puede bloquear internet por completo y, al mismo tiempo, llegar a un servicio local en `127.0.0.1` o al servicio de metadatos de la nube (IMDS) en `169.254.169.254`, el endpoint de enlace local donde las máquinas virtuales cloud entregan credenciales IAM temporales sin contraseña.
+
+Si encuentras alguna sigla o número de flujo poco familiar, consulta el [Glosario y mapa conceptual](/agents.net/es/glossary/).
 
 ## Cuatro piezas distintas bajo la misma palabra
 
@@ -43,7 +45,7 @@ Muchos problemas de red nacen cuando metemos cuatro componentes diferentes en el
 | --- | --- | --- |
 | Modelo | Servidor de inferencia en la nube o motor local (Ollama, vLLM) | Recibe prompts en JSON y devuelve tokens o peticiones de herramientas; solo abre sockets propios si activas herramientas en la nube del proveedor |
 | Ejecutor o cliente (harness) | CLI o demonio (`codex`, `claude`, `opencode`, `gemini`) | Guarda el historial, custodia las claves de API o tokens OAuth y lanza comandos hijos y servidores MCP |
-| Sandbox | Frontera opcional del sistema operativo (`bwrap`, Seatbelt, Landlock, contenedor, microVM) | Limita sockets, ficheros y llamadas al sistema de los comandos hijos o, en algunos diseños, envuelve al propio cliente |
+| Sandbox | Frontera opcional del sistema operativo (Bubblewrap/`bwrap`, Seatbelt, Landlock, contenedor, microVM) | Limita sockets, ficheros y llamadas al sistema de los comandos hijos (incluidos los [agentes de navegador](/agents.net/es/stack/browser-and-computer-use/)) o envuelve al propio cliente |
 | Editor o interfaz | VS Code, Zed, interfaz web o cliente remoto | Habla con el ejecutor por HTTP, WebSockets o ACP sobre `stdio`; con ACP, es el editor quien ejecuta terminales y ficheros en tu portátil |
 
 ## Seis flujos de tráfico que conviene separar
@@ -55,16 +57,25 @@ Al auditar cualquier cliente, clasifica cada llamada `connect()` que veas en uno
 | Flujo | Quién inicia la conexión | Destinos habituales | Fallo más frecuente |
 | --- | --- | --- | --- |
 | Flujo 1: API del modelo | Cliente CLI o demonio | `api.openai.com`, `api.anthropic.com`, Vertex, vLLM local | Peticiones iniciales de `21` a `50 KB` para dos palabras y robo de credenciales por inyección de prompt |
-| Flujo 2: Herramientas locales | Shell hijo (`bash`, `git`, `curl`, `npm`) | Internet abierta, `127.0.0.1`, red interna, IMDS de la nube | Acceso total a la red del host cuando no hay un `netns` vacío aislando al subproceso |
+| Flujo 2: Herramientas locales | Shell hijo (`bash`, `git`, `curl`, `npm`, navegador) | Internet abierta, `127.0.0.1`, red interna, IMDS de la nube | Acceso total a la red del host cuando no hay un namespace de red Linux (`netns`) vacío aislando al subproceso |
 | Flujo 3: Herramientas del proveedor | Nube del proveedor del modelo | URLs públicas, servidores MCP remotos | El tráfico sale desde IPs del proveedor y jamás pasa por tu cortafuegos ni por `strace` |
-| Flujo 4: MCP, A2A y UCP | Cliente CLI o subproceso MCP | Tuberías `stdio` locales, MCP sobre Streamable HTTP, pares A2A y comercios UCP | Esquemas no verificados, alcances OAuth amplios, SSRF en webhooks y compras sin mandato firmado |
-| Flujo 5: Control desde cliente | Editor, navegador, cliente remoto | Servidor HTTP/WS en `127.0.0.1` o canal ACP por `stdio` | Falta de autenticación o CORS permisivo en `localhost` que convierte cualquier pestaña del navegador en ejecución local |
+| Flujo 4: MCP, A2A, PAP y UCP | Cliente CLI o subproceso MCP | Tuberías `stdio` locales, MCP sobre Streamable HTTP, pares A2A, sesiones PAP y comercios UCP | Esquemas no verificados, alcances OAuth amplios, falsificación de peticiones desde servidor (SSRF) en webhooks y compras sin mandato firmado |
+| Flujo 5: Control desde cliente | Editor, navegador, cliente remoto | Servidor HTTP/WS en `127.0.0.1` o canal ACP por `stdio` | Falta de autenticación o CORS permisivo en `localhost` permite a cualquier pestaña llamar a `fetch("http://127.0.0.1:<puerto>/...")` y lograr ejecución remota de código (RCE) local |
 | Flujo 6: Plano de control | Código de arranque del cliente | Telemetría, catálogos de modelos, feature flags, actualizaciones | Conexiones TLS silenciosas que salen aunque redirijas la API del modelo a `127.0.0.1` |
 
 Cuando ocurre un incidente, la primera pregunta siempre es por qué flujo salió el paquete. Encerrar el Flujo 2 en un sandbox no sirve de nada si el atacante dispara el Flujo 3 desde la nube del proveedor o entra por el Flujo 5 desde una pestaña del navegador.
+
+<details class="self-check">
+  <summary>Comprueba lo aprendido (2 preguntas rápidas)</summary>
+
+  1. **Apuntas un agente a un servidor local de modelos en `127.0.0.1`. ¿Puede salir igualmente tráfico de tu portátil?**
+     Sí. El Flujo 6 (telemetría, catálogos, autoactualizadores) y el Flujo 2 (comandos de shell hijos) abren sus propios sockets en la pila del host salvo que un sandbox del sistema operativo los corte.
+  2. **¿Por qué un `netns` vacío alrededor de los comandos hijos no detiene el Flujo 3?**
+     El Flujo 3 se origina en la nube del proveedor cuando el Flujo 1 activa herramientas como `web_fetch` o `url_context`. Esas conexiones nunca salen del kernel de tu máquina.
+</details>
 
 ## Compruébalo tú mismo
 
 Antes de seguir leyendo, observa qué conexiones abre un subproceso normal bajo `strace -f` y enciérralo después en un namespace de red vacío.
 
-Siguiente paso: [Lab 1. Namespaces vacíos y puentes](/agents.net/es/labs/01-namespaces-and-sockets/) o continúa con [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/).
+Siguiente: [Lab 1. Namespaces vacíos y puentes](/agents.net/es/labs/01-namespaces-and-sockets/) o continúa con [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/).
