@@ -21,7 +21,7 @@ Background reading: [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxie
 ## Requirements
 
 - Steps 1 to 4 (no root required): Linux x86-64 with `cc` (`gcc` or `clang`), `openssl >= 1.1.1`, `node >= 18`, `go >= 1.22`, `python3`, and `curl` (~5 minutes)
-- Step 5 (optional live eBPF attach and PCAP decryption): `sudo`, kernel `>= 5.3`, `bpftrace >= 0.22` (for parameterized `uprobe:$1:$2`; on older `bpftrace` versions, substitute the binary path and offset inline), `iptables`, `tcpdump`, `tshark` (or Wireshark), and `editcap` (`wireshark-common`)
+- Step 5 (optional live eBPF attach and PCAP decryption): `sudo`, kernel `>= 5.3`, `bpftrace >= 0.24` (for `%016llx` zero-padding and parameterized `uprobe:$1:$2`; on older `bpftrace` versions, substitute the binary path and offset inline), `iptables`, `tcpdump`, `tshark` (or Wireshark), and `editcap` (`wireshark-common`)
 
 <Aside type="tip" title="Checkout prerequisite">
   Clone the `site` branch before running the Lab 5 scripts:

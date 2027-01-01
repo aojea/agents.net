@@ -110,9 +110,16 @@ const isEs = lang === 'es';
     <line x1="404" y1="126" x2="520" y2="126" stroke="var(--diag-blue)" stroke-width="2" marker-end="url(#tt-blue)" />
     <text x="464" y="106" text-anchor="middle" fill="var(--diag-blue)" font-size="9.2" font-weight="700" class="mono">mTLS + CONNECT</text>
     <text x="464" y="119" text-anchor="middle" fill="var(--diag-muted)" font-size="8.8" class="mono">connect-udp · DoH</text>
-    <text x="464" y="142" text-anchor="middle" fill="var(--diag-muted)" font-size="8.8">
-      {isEs ? 'Identidad atestiguada Pod+Actor' : 'Attested Pod + Actor ID'}
-    </text>
+    {isEs ? (
+      <text x="464" y="140" text-anchor="middle" fill="var(--diag-muted)" font-size="8.5">
+        <tspan x="464" dy="0">Identidad atestiguada</tspan>
+        <tspan x="464" dy="11">Pod + Actor</tspan>
+      </text>
+    ) : (
+      <text x="464" y="142" text-anchor="middle" fill="var(--diag-muted)" font-size="8.8">
+        Attested Pod + Actor ID
+      </text>
+    )}
 
     <!-- Inbound Gateway -> Isolated -->
     <line x1="520" y1="212" x2="404" y2="212" stroke="var(--diag-teal)" stroke-width="2" marker-end="url(#tt-teal)" />

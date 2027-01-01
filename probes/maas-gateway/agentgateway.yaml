@@ -1,6 +1,7 @@
 # Real agentgateway v1.9.0 virtual-origin configuration for live MaaS endpoints.
-# No mock upstreams: forwards over verified TLS 1.3 to real api.anthropic.com,
-# generativelanguage.googleapis.com, and bedrock-runtime.us-east-1.amazonaws.com.
+# No mock upstreams: forwards over verified TLS 1.3 to real api.openai.com,
+# api.anthropic.com, generativelanguage.googleapis.com, and
+# bedrock-runtime.us-east-1.amazonaws.com.
 #
 # Caller authenticates to the local gateway with `Authorization: Bearer sandbox-demo-token`.
 # The gateway enforces CEL model + Flow 3 tool authorization locally, strips the caller's

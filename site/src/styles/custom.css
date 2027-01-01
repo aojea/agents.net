@@ -435,8 +435,28 @@ main h1,
 
   .diagram-figure,
   .tcast,
-  table {
+  tr {
     break-inside: avoid;
+  }
+
+  h2,
+  h3,
+  h4 {
+    break-after: avoid;
+  }
+
+  .expressive-code pre,
+  .expressive-code code,
+  .expressive-code .ec-line .code {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    overflow-x: visible !important;
+    max-width: 100% !important;
+  }
+
+  .expressive-code .copy {
+    display: none !important;
   }
 
   .sl-markdown-content table {

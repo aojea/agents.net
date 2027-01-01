@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Runs the real open-source `agentgateway` binary (v1.9.0) locally as a virtual-origin
 # reverse proxy in front of REAL production MaaS endpoints over verified TLS 1.3:
+#   - api.openai.com:443
 #   - api.anthropic.com:443
 #   - generativelanguage.googleapis.com:443
 #   - bedrock-runtime.us-east-1.amazonaws.com:443
 #
 # Zero mocks, zero simulators, zero root privileges, zero MITM CA inside the client.
-# Downloads the pinned agentgateway v1.9.0 binary into /tmp (never into the repo) and
-# verifies its SHA-256 digest before execution unless AGENTGATEWAY_BIN is provided.
+# Downloads the pinned agentgateway v1.9.0 binary into ${XDG_CACHE_HOME:-$HOME/.cache}/agents-net
+# (never into the repo) and verifies its SHA-256 digest before execution unless
+# AGENTGATEWAY_BIN is provided.
 set -euo pipefail
 
 for bin in curl sha256sum python3 ss; do
@@ -173,10 +175,31 @@ curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/bedrock/model/anthro
   | tr -d '\r' | grep -iE '^(HTTP/|x-amzn-errortype:|\{)'
 
 echo
+echo "=== 6b. OpenAI Flow 3 (web_search, store!=false, /files) & virtual origin -> real api.openai.com:443 ==="
+echo -n "store=true -> HTTP "
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:${PORT}/openai/v1/responses" \
+  -H "Authorization: Bearer sandbox-demo-token" -H "Content-Type: application/json" \
+  -d '{"model":"gpt-5","store":true,"input":"hi"}'
+echo -n "web_search tool -> HTTP "
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:${PORT}/openai/v1/responses" \
+  -H "Authorization: Bearer sandbox-demo-token" -H "Content-Type: application/json" \
+  -d '{"model":"gpt-5","store":false,"tools":[{"type":"web_search"}],"input":"hi"}'
+echo -n "alternate /v1/files -> HTTP "
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:${PORT}/openai/v1/files" \
+  -H "Authorization: Bearer sandbox-demo-token" -H "Content-Type: application/json" \
+  -d '{}'
+curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/openai/v1/responses" \
+  -H "Authorization: Bearer sandbox-demo-token" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-5","store":false,"tools":[{"type":"function","name":"git_diff"}],"input":"hi"}' \
+  | tr -d '\r' | grep -iE '^(HTTP/|server:|x-request-id:|.*"message"|.*"code")'
+
+echo
 echo "=== 7. Real agentgateway access log (local 0ms denials vs real TLS upstreams) ==="
 grep -E 'request gateway=' "${WORKDIR}/agw.log" | sed -E 's/^[^ ]+\t//'
 
 for expected in \
+  "endpoint=api.openai.com:443" \
   "endpoint=api.anthropic.com:443" \
   "endpoint=generativelanguage.googleapis.com:443" \
   "endpoint=bedrock-runtime.us-east-1.amazonaws.com:443"; do

@@ -95,7 +95,7 @@ Desplegar modelos de pesos abiertos en tus propias GPU elimina la salida hacia p
 
 ## Ejecuta una pasarela real delante de endpoints MaaS reales
 
-En vez de probar un script simulado, ejecuta un binario de pasarela real en local frente a producción de Anthropic, Google Gemini y AWS Bedrock sin `root` y sin instalar ninguna CA MITM.
+En vez de probar un script simulado, ejecuta un binario de pasarela real en local frente a producción de OpenAI, Anthropic, Google Gemini y AWS Bedrock sin `root` y sin instalar ninguna CA MITM.
 
 Hemos dejado listos [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) y [`probes/maas-gateway/probe_real_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_gateway.sh). El script descarga en `${XDG_CACHE_HOME:-$HOME/.cache}/agents-net` la versión fijada de la pasarela abierta en Rust [`agentgateway`](https://github.com/agentgateway/agentgateway), comprueba su SHA-256 antes de darle permisos de ejecución, valida el YAML y reenvía rutas locales de origen virtual sobre TLS 1.3 real hacia los servidores de producción:
 
@@ -109,7 +109,7 @@ Ejecútalo en Linux (`amd64` o `arm64`; guarda en caché el binario verificado e
 bash probes/maas-gateway/probe_real_gateway.sh
 ```
 
-Salida real observada con `agentgateway v1.9.0` hablando directamente contra `api.anthropic.com:443`, `generativelanguage.googleapis.com:443` y `bedrock-runtime.us-east-1.amazonaws.com:443`:
+Salida real observada con `agentgateway v1.9.0` hablando directamente contra `api.openai.com:443`, `api.anthropic.com:443`, `generativelanguage.googleapis.com:443` y `bedrock-runtime.us-east-1.amazonaws.com:443`:
 
 ```text
 === 1. Unauthenticated caller (no Bearer token) -> gateway rejects locally ===
@@ -149,22 +149,35 @@ HTTP/1.1 403 Forbidden
 x-amzn-errortype: UnrecognizedClientException:http://internal.amazon.com/coral/com.amazon.coral.service/
 {"message":"The security token included in the request is invalid."}
 
+=== 6b. OpenAI Flow 3 (web_search, store!=false, /files) & virtual origin -> real api.openai.com:443 ===
+store=true -> HTTP 403
+web_search tool -> HTTP 403
+alternate /v1/files -> HTTP 404
+HTTP/1.1 401 Unauthorized
+server: cloudflare
+x-request-id: req_78eb4da55e3d4adba8ad1c2ba60c568b
+    "message": "Incorrect API key provided: sk-opena*******************demo. You can find your API key at https://platform.openai.com/account/api-keys.",
+    "code": "invalid_api_key",
+
 === 7. Real agentgateway access log (local 0ms denials vs real TLS upstreams) ===
 request ... route=default/anthropic-virtual-origin ... http.status=401 ... error="api key authentication failure: no API Key found" reason=APIKeyAuth duration=0ms
 request ... route=default/anthropic-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
 request ... route=default/anthropic-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
 request ... http.path=/anthropic/v1/messages/batches http.status=404 ... error="route not found" reason=NotFound duration=0ms
-request ... route=default/anthropic-virtual-origin endpoint=api.anthropic.com:443 ... http.status=401 ... duration=165ms
+request ... route=default/anthropic-virtual-origin endpoint=api.anthropic.com:443 ... http.status=401 ... duration=173ms
 request ... route=default/gemini-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
-request ... route=default/gemini-virtual-origin endpoint=generativelanguage.googleapis.com:443 ... http.status=400 ... duration=79ms
-request ... route=default/bedrock-virtual-origin endpoint=bedrock-runtime.us-east-1.amazonaws.com:443 ... http.status=403 ... duration=276ms
+request ... route=default/gemini-virtual-origin endpoint=generativelanguage.googleapis.com:443 ... http.status=400 ... duration=87ms
+request ... route=default/bedrock-virtual-origin endpoint=bedrock-runtime.us-east-1.amazonaws.com:443 ... http.status=403 ... duration=289ms
+request ... route=default/openai-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
+request ... http.path=/openai/v1/files http.status=404 ... error="route not found" reason=NotFound duration=0ms
+request ... route=default/openai-virtual-origin endpoint=api.openai.com:443 ... http.status=401 ... duration=150ms
 ```
 
 Lee la prueba directamente en las respuestas de los servidores reales y en el registro de acceso de `agentgateway`:
 
-1. Las peticiones sin token, los modelos prohibidos (`gpt-5-pro`) y las herramientas del Flujo 3 (`web_fetch`, `google_search`) se rechazan dentro de `agentgateway` en `0ms` sin campo `endpoint=`, demostrando que la pasarela ni siquiera abrió conexión saliente.
+1. Las peticiones sin token, los modelos prohibidos (`gpt-5-pro`), las peticiones sin ZDR (`store: true`), las rutas alternativas (`/batches`, `/files`) y las herramientas del Flujo 3 (`web_fetch`, `google_search`, `web_search`) se rechazan dentro de `agentgateway` en `0ms` sin campo `endpoint=`, demostrando que la pasarela ni siquiera abrió conexión saliente.
 2. En `/anthropic/v1/messages`, el cliente envió solo `Authorization: Bearer sandbox-demo-token` por HTTP en `loopback`. `agentgateway` eliminó `Authorization`, inyectó `x-api-key` y `anthropic-version: 2023-06-01`, y abrió TLS 1.3 verificado hacia `api.anthropic.com:443`. El servidor real de Anthropic devolvió `"invalid x-api-key"` en lugar de `"Invalid bearer token"` o `"x-api-key header is required"`.
-3. En `/gemini/v1beta/...`, el servidor real de Google devolvió `"Invalid API key: AIza-gateway-injected-demo"`, confirmando que la cabecera `x-goog-api-key` inyectada por la pasarela llegó sobre TLS real sin haber entrado nunca en el cliente.
+3. En `/gemini/v1beta/...` y `/openai/v1/responses`, el servidor real de Google devolvió `"Invalid API key: AIza-gateway-injected-demo"` y el de OpenAI devolvió `"Incorrect API key provided: sk-opena*******************demo"`, confirmando que ambas cabeceras inyectadas llegaron sobre TLS real sin haber entrado nunca en el cliente.
 4. En `/bedrock/...`, el módulo nativo `backendAuth.aws` de `agentgateway` firmó la petición fuera del cliente con AWS SigV4 (`serviceName: bedrock`), de modo que AWS respondió `UnrecognizedClientException` en vez de `AccessDeniedException: Invalid API Key format`.
 
 ## Streaming real `200 OK` en Fase 2 con `agentgateway v1.9.0`

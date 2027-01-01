@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify Starlight build output, EN/ES parity, SVGs, TerminalCasts, style, and repo hygiene."""
 import json
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -377,10 +378,12 @@ def check_hygiene_and_secrets():
         ("Anthropic key", re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}")),
         ("OpenAI proj key", re.compile(r"sk-proj-[A-Za-z0-9_-]{10,}")),
         ("GitHub token", re.compile(r"gh[po]_[A-Za-z0-9]{20,}")),
-        ("Private home path", re.compile(r"/usr/local/google")),
-        ("Private proxy URL", re.compile(r"airlock-proxy")),
-        ("Private corp domain", re.compile(r"corp\.google\.com")),
     ]
+    extra_deny = os.environ.get("VERIFY_SITE_EXTRA_DENY_REGEXES", "")
+    for idx, raw in enumerate(re.split(r"[\n;]+", extra_deny)):
+        raw = raw.strip()
+        if raw:
+            patterns.append((f"Extra deny pattern #{idx + 1}", re.compile(raw)))
     demo_allowlist = {"AIza-gateway-injected-demo", "sk-ant-gateway-injected-demo"}
 
     scan_roots = [

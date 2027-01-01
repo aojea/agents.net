@@ -65,7 +65,7 @@ spec:
     ports: [{ protocol: TCP, port: 8443 }]
 ```
 
-Como `egress` solo autoriza TCP `8443` hacia el namespace `ai-gateway` (sin reglas de `UDP/53` ni rangos públicos), las conexiones directas a `169.254.169.254`, `169.254.170.23`, nodos RFC 1918 o internet pública se bloquean en el CNI.
+Como `egress` solo autoriza TCP `8443` hacia los pods `tier2-pep` en el namespace `ai-gateway` (sin reglas de `UDP/53` ni rangos públicos), las conexiones directas a `169.254.169.254`, `169.254.170.23`, nodos RFC 1918 o internet pública se bloquean en el CNI. Omitir `UDP/53` corta el túnel DNS a través de CoreDNS, así que configura `agent-worker` para conectar con `tier2-pep` mediante la `ClusterIP` estática de su Service (o una entrada `spec.hostAliases` que apunte un nombre TLS a esa `ClusterIP`, donde `port: 8443` coincide con el `targetPort` del pod `tier2-pep` tras el DNAT del Service).
 
 ## Alta disponibilidad, excepciones temporales y FinOps
 
@@ -154,7 +154,7 @@ Reglas obligatorias de anonimización en índices SIEM generales: nunca registre
 Cuando salte una alerta en el SIEM por sospecha de inyección de prompt, servidor MCP comprometido o exfiltración bloqueada en Flujo 3 o 6:
 
 1. Revoca la identidad y corta los flujos activos: añade el `revocation_id` del Biscuit (o el token OAuth) a las listas de revocación de Nivel 2 y cierra activamente los flujos SSE, WebSocket, gRPC y túneles HTTP/2 `CONNECT` abiertos (`TCP RST` / `RST_STREAM`).
-2. Congela o detiene el sandbox sin destruir pruebas: corta cualquier nueva salida del contenedor o Pod conservando los registros del PEP de Nivel 2, los registros de pasarela y las trazas OpenTelemetry con `gen_ai.conversation.id`.
+2. Congela o detén el sandbox sin destruir pruebas: corta cualquier nueva salida del contenedor o Pod conservando los registros del PEP de Nivel 2, los registros de pasarela y las trazas OpenTelemetry con `gen_ai.conversation.id`.
 3. Rota las credenciales potencialmente expuestas: rota cualquier clave de API, token de refresco OAuth o sesión cloud efímera que haya podido entrar en el entorno del sandbox o saltar a un servidor MCP/A2A.
 4. Correlaciona los seis flujos: cruza `trace_id`, `gen_ai.conversation.id` y `ja4` en los Flujos 1 a 6, revisando descargas en nube del Flujo 3, imágenes Markdown del Flujo 5 en navegadores y escrituras en almacenamiento o ramas Git.
 5. Endurece la política antes de reactivar: fija o elimina el hash del esquema MCP comprometido, añade la ruta o regla del Flujo 3 a la lista blanca de la pasarela y reproduce el disparo en pruebas de Fase 1/2 antes de reanudar la automatización.

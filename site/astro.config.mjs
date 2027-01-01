@@ -88,7 +88,7 @@ export default defineConfig({
             },
             {
               label: 'MaaS Providers and Cloud Auth',
-              translations: { 'es-ES': 'Proveedores MaaS y auth cloud' },
+              translations: { 'es-ES': 'Proveedores MaaS y autenticación cloud' },
               slug: 'stack/maas-providers',
             },
             {

@@ -116,10 +116,12 @@ Cuando un agente falla al verificar TLS tras un proxy corporativo mientras `curl
 
 ```bash
 URL="https://api.openai.com/v1/models"
-curl -fsS --cacert "$CORP_CA" -o /dev/null -w "curl=%{http_code}\n" "$URL" || true
+curl -sS --cacert "$CORP_CA" -o /dev/null -w "curl=%{http_code}\n" "$URL" || true
 NODE_EXTRA_CA_CERTS="$CORP_CA" node -e "fetch('$URL').then(r=>console.log('node='+r.status)).catch(e=>console.error('node=FAIL',e.cause||e))"
-REQUESTS_CA_BUNDLE="$CORP_CA" python3 -c "import urllib.request; print('py-urllib=ok')" 2>&1 || true
-SSL_CERT_FILE="$CORP_CA" python3 -c "import ssl,urllib.request; urllib.request.urlopen('$URL')" 2>&1 | head -n 1
+REQUESTS_CA_BUNDLE="$CORP_CA" python3 -c "import requests; print('py-requests='+str(requests.get('$URL',timeout=10).status_code))" 2>&1 | tail -n 1
+SSL_CERT_FILE="$CORP_CA" python3 -c "import urllib.request; urllib.request.urlopen('$URL',timeout=10)" 2>&1 | tail -n 1
 ```
+
+Una respuesta HTTP `401` (`curl=401`, `node=401`, `py-requests=401` o `HTTPError: HTTP Error 401`) demuestra que la verificación TLS funcionó contra `$CORP_CA`, mientras que `curl: (60)` o `CERTIFICATE_VERIFY_FAILED` señala qué runtime sigue sin confiar en la CA corporativa.
 
 Siguiente: consulta RFCs, KEPs, CVEs y grupos de trabajo primarios en el [Índice de estándares, RFCs y especificaciones](/agents.net/es/reference/standards-index/).

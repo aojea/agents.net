@@ -43,7 +43,7 @@ Even a textbook empty `netns` plus an external L7 PEP leaves four attack classes
 4. Storage- and queue-mediated lateral movement and timing covert channels: two isolated agents that cannot open a TCP socket to each other can still attack each other through a shared Git branch, S3 bucket, Redis queue, or vector database (poisoning RAG context). Likewise, an attacker who controls Flow 1 prompt content can modulate request timing or payload lengths as a low-bandwidth covert channel.
 
 <Aside type="note" title="Defense in depth rule">
-  Treat network confinement as a hard blast-radius boundary, not a standalone silver bullet. Pair it with minimal filesystem mounts, secretless sandboxes, strict Flow 3 allowlists, and human approval for high-impact mutations.
+  Treat network confinement as a hard blast-radius boundary, not a standalone complete defense. Pair it with minimal filesystem mounts, secretless sandboxes, strict Flow 3 allowlists, and human approval for high-impact mutations.
 </Aside>
 
 ## Governance crosswalk (NIST, OWASP, and MITRE ATLAS)

@@ -25,8 +25,9 @@
  *      sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt \
  *        /path/to/opencode 0x266c4d0 0x30 0x30 > /tmp/opencode.keys
  *
- * Requires bpftrace >= 0.22 (for uprobe:$1:$2 positional attach args) and
- * CAP_BPF + CAP_PERFMON (or root). On older bpftrace, substitute $1 and $2 inline.
+ * Requires bpftrace >= 0.24 (for %016llx zero-padding and uprobe:$1:$2 positional
+ * attach args) and CAP_BPF + CAP_PERFMON (or root). On older bpftrace, substitute
+ * $1 and $2 inline.
  */
 
 uprobe:$1:$2

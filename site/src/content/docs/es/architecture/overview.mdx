@@ -80,7 +80,7 @@ Cuando el Nivel 1 responde en local con IPs sintéticas (como `198.18.0.0/15` de
 pod: DNS A api.openai.com         -> kube-netstack devuelve IP sintética 198.18.0.42
 pod: TCP 198.18.0.42:443          -> kube-net-driver abre mTLS CONNECT api.openai.com:443 -> PEP Nivel 2 permite e inyecta clave
 pod: DoH A ab.chatgpt.com         -> PEP Nivel 2 autoriza ANTES del DNS -> NXDOMAIN + SOA TTL 0 + RFC 8914 EDE 15 (Blocked)
-pod: TCP 169.254.169.254:80       -> kube-netstack descarta al instante (IP literal sin mapeo DNS sintético)
+pod: TCP 169.254.169.254:80       -> kube-netstack descarta al instante (IP literal sin correspondencia DNS sintética)
 ```
 
 ### Warm-Pool, Envelope Pods e identidad en dos capas

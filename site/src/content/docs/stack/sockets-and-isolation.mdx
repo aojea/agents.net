@@ -57,7 +57,7 @@ On Linux, Landlock ABI v4 to v9 (Linux `6.7+`) restricts TCP `bind` and `connect
 2. The supervisor inspects `sockaddr`, approves it, and replies `CONTINUE`.
 3. Before the kernel copies `sockaddr`, Thread 2 overwrites that same memory buffer with `169.254.169.254` or `127.0.0.1`.
 
-Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD` using `SECCOMP_ADDFD_FLAG_SETFD` (atomically replacing the child's target socket FD and completing `connect()` with return value `0`). Also note `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) and `IORING_OP_SOCKET` (Linux `>= 5.19`) execute in kernel async workers without calling `socket()` or `connect()`. Any `seccomp` filter blocking `AF_UNIX`, `AF_VSOCK`, or `connect()` in Model 2 or Model 3 must also block `io_uring_setup` (`425`), `io_uring_enter` (`426`), and `io_uring_register` (`427`) (or set `kernel.io_uring_disabled=2`).
+Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD` using `SECCOMP_ADDFD_FLAG_SETFD` (atomically replacing the child's target socket FD, followed by `SECCOMP_IOCTL_NOTIF_SEND` with return value `0` to complete `connect()`). Also note `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) and `IORING_OP_SOCKET` (Linux `>= 5.19`) execute in kernel async workers without calling `socket()` or `connect()`. Any `seccomp` filter blocking `AF_UNIX`, `AF_VSOCK`, or `connect()` in Model 2 or Model 3 must also block `io_uring_setup` (`425`), `io_uring_enter` (`426`), and `io_uring_register` (`427`) (or set `kernel.io_uring_disabled=2`).
 
 Security breaks when: a profile leaves UDP open, allows wildcard local binds, or exposes debug ports like `localhost:9229`.
 
@@ -104,7 +104,7 @@ When testing any sandbox on Linux (or WSL2), check these seven paths before trus
   1. **Why can a process inside an empty Linux `netns` still reach `/var/run/docker.sock` if that path is mounted?**
      Path-based `AF_UNIX` sockets are resolved through the filesystem mount namespace, not the network namespace. You must remove the mount or block `AF_UNIX` with `seccomp`.
   2. **Why is returning `CONTINUE` from `SECCOMP_RET_USER_NOTIF` on `connect()` unsafe for multithreaded agents?**
-     A sibling thread can overwrite the `sockaddr` bytes in shared memory between the supervisor's inspection and the kernel reading the address (TOCTOU). Injecting a supervisor-opened FD via `SECCOMP_IOCTL_NOTIF_ADDFD` with `SECCOMP_ADDFD_FLAG_SETFD` (atomically replacing the child's target socket FD and returning `0`) eliminates the race.
+     A sibling thread can overwrite the `sockaddr` bytes in shared memory between the supervisor's inspection and the kernel reading the address (TOCTOU). Injecting a supervisor-opened FD via `SECCOMP_IOCTL_NOTIF_ADDFD` with `SECCOMP_ADDFD_FLAG_SETFD` (atomically replacing the child's target socket FD) followed by `SECCOMP_IOCTL_NOTIF_SEND` returning `0` eliminates the race.
 </details>
 
 ## Verify this yourself

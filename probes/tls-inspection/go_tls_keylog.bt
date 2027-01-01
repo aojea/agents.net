@@ -21,8 +21,9 @@
  * 3. Decrypt an external tcpdump capture without MITM:
  *      tshark -r /tmp/agent.pcap -o tls.keylog_file:/tmp/tls.keys -Y 'http or http2'
  *
- * Requires bpftrace >= 0.22 (for uprobe:$1:$2 positional attach args) and
- * CAP_BPF + CAP_PERFMON (or root). On older bpftrace, substitute $1 and $2 inline.
+ * Requires bpftrace >= 0.24 (for %016llx zero-padding and uprobe:$1:$2 positional
+ * attach args) and CAP_BPF + CAP_PERFMON (or root). On older bpftrace, substitute
+ * $1 and $2 inline.
  */
 
 uprobe:$1:$2
@@ -34,9 +35,11 @@ uprobe:$1:$2
   $sec_ptr   = reg("r9");
   $sec_len   = (uint64)reg("r10");
 
-  if ($label_len > 0 && $label_len <= 64 && $cr_len == 32 && $sec_len == 32) {
+  // Go string constants in .rodata are not NUL-terminated, and bpftrace >= 0.23
+  // reserves the last byte of str(ptr, size) for '\0', so pass $label_len + 1.
+  if ($label_len > 0 && $label_len <= 63 && $cr_len == 32 && $sec_len == 32) {
     printf("%s %016llx%016llx%016llx%016llx %016llx%016llx%016llx%016llx\n",
-      str(uptr($label_ptr), $label_len),
+      str(uptr($label_ptr), $label_len + 1),
       bswap(*(uint64 *)uptr($cr_ptr + 0)),
       bswap(*(uint64 *)uptr($cr_ptr + 8)),
       bswap(*(uint64 *)uptr($cr_ptr + 16)),
@@ -45,9 +48,9 @@ uprobe:$1:$2
       bswap(*(uint64 *)uptr($sec_ptr + 8)),
       bswap(*(uint64 *)uptr($sec_ptr + 16)),
       bswap(*(uint64 *)uptr($sec_ptr + 24)));
-  } else if ($label_len > 0 && $label_len <= 64 && $cr_len == 32 && $sec_len == 48) {
+  } else if ($label_len > 0 && $label_len <= 63 && $cr_len == 32 && $sec_len == 48) {
     printf("%s %016llx%016llx%016llx%016llx %016llx%016llx%016llx%016llx%016llx%016llx\n",
-      str(uptr($label_ptr), $label_len),
+      str(uptr($label_ptr), $label_len + 1),
       bswap(*(uint64 *)uptr($cr_ptr + 0)),
       bswap(*(uint64 *)uptr($cr_ptr + 8)),
       bswap(*(uint64 *)uptr($cr_ptr + 16)),

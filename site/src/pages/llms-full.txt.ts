@@ -83,8 +83,17 @@ function cleanMdxToMarkdown(raw: string): { title: string; body: string } {
     const link = h ? `[${decodeEntities(t)}](${absUrl(h)})` : decodeEntities(t);
     return d ? `- ${link}: ${decodeEntities(d)}` : `- ${link}`;
   });
-  body = body.replace(/<Card\b[^>]*title="([^"]*)"[^>]*>/g, '\n### $1\n');
-  body = body.replace(/<\/Card>/g, '\n');
+  body = body.replace(
+    /<Card\b[^>]*title="([^"]*)"[^>]*>([\s\S]*?)<\/Card>/g,
+    (_m, cardTitle: string, inner: string) => {
+      const dedented = inner
+        .split('\n')
+        .map((line: string) => line.trim())
+        .join('\n')
+        .trim();
+      return `\n### ${cardTitle}\n\n${dedented}\n`;
+    }
+  );
   body = body.replace(/<Badge\b[^>]*text="([^"]*)"[^>]*\/>/g, '($1)');
   body = body.replace(/<Aside\b[^>]*title="([^"]*)"[^>]*>/g, '\n> Note ($1):');
   body = body.replace(/<Aside\b[^>]*>/g, '\n> Note:');

@@ -65,7 +65,7 @@ spec:
     ports: [{ protocol: TCP, port: 8443 }]
 ```
 
-Because `egress` permits only TCP `8443` to the `tier2-pep` namespace (with no `UDP/53` or public CIDR rule), direct dials to `169.254.169.254`, `169.254.170.23`, RFC 1918 peers, and the public internet fail closed at the CNI layer.
+Because `egress` permits only TCP `8443` to the `tier2-pep` pods in the `ai-gateway` namespace (with no `UDP/53` or public CIDR rule), direct dials to `169.254.169.254`, `169.254.170.23`, RFC 1918 peers, and the public internet fail closed at the CNI layer. Dropping `UDP/53` blocks DNS tunneling through CoreDNS, so configure `agent-worker` to dial `tier2-pep` via its static Service `ClusterIP` (or a `spec.hostAliases` entry mapping a TLS hostname to that `ClusterIP`, where `port: 8443` matches the `tier2-pep` pod `targetPort` after Service DNAT).
 
 ## High availability, break-glass, and FinOps
 

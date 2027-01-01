@@ -57,7 +57,7 @@ En Linux, Landlock ABI v4 a v9 (Linux `6.7+`) restringe `bind` y `connect` de TC
 2. El supervisor revisa `sockaddr`, lo aprueba y responde `CONTINUE`.
 3. Antes de que el kernel lea `sockaddr`, el hilo 2 sobrescribe ese mismo búfer de memoria con `169.254.169.254` o `127.0.0.1`.
 
-Los supervisores seguros evitan `CONTINUE`: abren la conexión aprobada en el propio supervisor e inyectan el descriptor de socket ya listo en el hijo con `SECCOMP_IOCTL_NOTIF_ADDFD` y `SECCOMP_ADDFD_FLAG_SETFD` (sustituyendo de forma atómica el descriptor destino del hijo y completando `connect()` con valor de retorno `0`). Vigila además `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) e `IORING_OP_SOCKET` (Linux `>= 5.19`) se ejecutan en hilos asíncronos del kernel sin invocar `socket()` ni `connect()`. Todo filtro `seccomp` que bloquee `AF_UNIX`, `AF_VSOCK` o `connect()` en el Modelo 2 o 3 debe bloquear también `io_uring_setup` (`425`), `io_uring_enter` (`426`) e `io_uring_register` (`427`) (o fijar `kernel.io_uring_disabled=2`).
+Los supervisores seguros evitan `CONTINUE`: abren la conexión aprobada en el propio supervisor e inyectan el descriptor de socket ya listo en el hijo con `SECCOMP_IOCTL_NOTIF_ADDFD` y `SECCOMP_ADDFD_FLAG_SETFD` (sustituyendo de forma atómica el descriptor destino del hijo y enviando después `SECCOMP_IOCTL_NOTIF_SEND` con valor de retorno `0` para completar `connect()`). Vigila además `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) e `IORING_OP_SOCKET` (Linux `>= 5.19`) se ejecutan en hilos asíncronos del kernel sin invocar `socket()` ni `connect()`. Todo filtro `seccomp` que bloquee `AF_UNIX`, `AF_VSOCK` o `connect()` en el Modelo 2 o 3 debe bloquear también `io_uring_setup` (`425`), `io_uring_enter` (`426`) e `io_uring_register` (`427`) (o fijar `kernel.io_uring_disabled=2`).
 
 La seguridad falla cuando: el perfil deja UDP abierto, permite `bind` en cualquier interfaz o deja puertos de depuración como `localhost:9229` expuestos.
 
@@ -104,7 +104,7 @@ Antes de fiarte de cualquier sandbox en Linux (o WSL2), comprueba estos siete pu
   1. **¿Por qué un proceso dentro de un `netns` Linux vacío puede alcanzar `/var/run/docker.sock` si la ruta está montada?**
      Los sockets `AF_UNIX` basados en ruta se resuelven en el namespace de montaje, no en el de red. Hay que ocultar el montaje o bloquear `AF_UNIX` con `seccomp`.
   2. **¿Por qué responder `CONTINUE` en `SECCOMP_RET_USER_NOTIF` sobre `connect()` es inseguro en procesos multihilo?**
-     Otro hilo puede sobrescribir la estructura `sockaddr` en memoria compartida entre la comprobación del supervisor y la lectura del kernel (TOCTOU). Inyectar un descriptor abierto por el supervisor con `SECCOMP_IOCTL_NOTIF_ADDFD` y `SECCOMP_ADDFD_FLAG_SETFD` (reemplazando de forma atómica el descriptor destino del hijo y devolviendo `0`) elimina la carrera.
+     Otro hilo puede sobrescribir la estructura `sockaddr` en memoria compartida entre la comprobación del supervisor y la lectura del kernel (TOCTOU). Inyectar un descriptor abierto por el supervisor con `SECCOMP_IOCTL_NOTIF_ADDFD` y `SECCOMP_ADDFD_FLAG_SETFD` (reemplazando de forma atómica el descriptor destino del hijo) seguido de `SECCOMP_IOCTL_NOTIF_SEND` devolviendo `0` elimina la carrera.
 </details>
 
 ## Compruébalo tú mismo

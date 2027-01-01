@@ -136,7 +136,7 @@ Three real takeaways emerge from running the full probe live:
 
 1. Direct IP egress, host loopback, raw UDP 53, inherited socket FDs, and `io_uring_setup` (`ENOSYS`) are cleanly cut off under `--sandbox` without requiring external `bwrap`. Inside the isolated `netns`, PID 1 (`exe`, fd `10`) binds an ephemeral loopback listener (`127.0.0.1:41853`) as the sandbox's internal proxy bridge.
 2. Unlike `codex sandbox linux` and `srt`, `agy --sandbox` leaves `socket(AF_VSOCK, SOCK_STREAM)` `ALLOWED` (a non-IP escape surface inside KVM/Firecracker VMs if a vsock host service is reachable) alongside `AF_UNIX`. Note that `strace` also observed `SECCOMP_USER_NOTIF_FLAG_CONTINUE` replies for filesystem syscalls such as `faccessat2`; from black-box `strace` alone, that reply pattern appears both in non-enforcing denied-access observers (where the mount namespace enforces paths) and in syscall-mediating supervisors, so treat `AF_VSOCK` and ambient secrets as the confirmed black-box hardening gaps.
-3. Just like standalone `codex sandbox linux` and `srt`, ambient secrets (`AUDIT_DUMMY_SECRET`, `/proc/<ppid>/environ`, and `GEMINI_API_KEY`) still enter the sandboxed child `bash` process unless scrubbed outside the CLI or moved behind a boundary proxy.
+3. Like standalone `codex sandbox linux` and `srt`, ambient secrets (`AUDIT_DUMMY_SECRET`, `/proc/<ppid>/environ`, and `GEMINI_API_KEY`) still enter the sandboxed child `bash` process unless scrubbed outside the CLI or moved behind a boundary proxy.
 
 ## Experiment 3. ELF and TLS inspection (`elfscan`)
 
