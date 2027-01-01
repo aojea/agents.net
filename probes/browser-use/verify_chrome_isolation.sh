@@ -45,7 +45,7 @@ done
 
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
 
-WORKDIR="$(mktemp -d /tmp/chrome-net-probe.XXXXXX)"
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/chrome-net-probe.XXXXXX")"
 cleanup() {
   rm -rf "$WORKDIR"
 }
@@ -57,7 +57,7 @@ echo "empty_netns: $(unshare -Urn ip -br addr)"
 
 echo ""
 echo "=== 2. --remote-debugging-port=9222 inside unshare -Urn ==="
-timeout -k 2 10 unshare -Urn bash -c '
+timeout -k 2 10 unshare -Urnpf bash -c '
   set -euo pipefail
   ip link set lo up
   mkdir -p "$1/home1" "$1/p1"
@@ -74,6 +74,7 @@ timeout -k 2 10 unshare -Urn bash -c '
     sleep 0.1
   done
   ss -tlnp >"$1/cdp_ss.txt" 2>&1 || true
+  pkill -P "$CPID" 2>/dev/null || true
   kill "$CPID" 2>/dev/null || true
   wait "$CPID" 2>/dev/null || true
 ' _ "$WORKDIR" "$CHROME_BIN" || true
@@ -93,7 +94,7 @@ grep -m 5 -E 'sin6?_port=htons\((53|443)\)' "$WORKDIR/cdp.strace" || echo "(none
 
 echo ""
 echo "=== 3. --remote-debugging-pipe + hardened flags inside unshare -Urn ==="
-timeout -k 2 8 unshare -Urn bash -c '
+timeout -k 2 8 unshare -Urnpf bash -c '
   set -euo pipefail
   ip link set lo up
   mkdir -p "$1/home2" "$1/p2"
@@ -115,6 +116,7 @@ timeout -k 2 8 unshare -Urn bash -c '
   else
     echo "cdp_port_9222=CLOSED (ECONNREFUSED)" >"$1/pipe_probe.txt"
   fi
+  pkill -P "$CPID" 2>/dev/null || true
   kill "$CPID" 2>/dev/null || true
   wait "$CPID" 2>/dev/null || true
 ' _ "$WORKDIR" "$CHROME_BIN" || true

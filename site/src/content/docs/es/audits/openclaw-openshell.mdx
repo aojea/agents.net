@@ -17,7 +17,7 @@ Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Mé
 3. Las pruebas negativas reales destaparon un fallo de validación en `openshell policy lint`. Rechazó correctamente un campo obsoleto `tls: terminate` con un aviso claro (*"omit the field to keep automatic TLS termination"*), pero dio por bueno `host: "https://api.github.com/extra"` (`Policy is valid (offline)`) en vez de rechazar una URL completa dentro de un nombre de host.
 
 <Aside type="note" title="Alcance de la auditoría">
-Ejecutamos OpenShell (`v0.1.15`) en pruebas reales en Linux. OpenClaw independiente (`v2026.12.25`) y NemoClaw (`v0.1.3`) se auditaron únicamente sobre código fuente en commits fijados porque las políticas de seguridad de equipos prohíben instalar o ejecutar OpenClaw en local.
+Ejecutamos la CLI de OpenShell (`v0.1.15`) en pruebas reales en Linux para `policy lint` y `status`. La pasarela en ejecución de OpenShell, OpenClaw independiente (`v2026.12.25`) y NemoClaw (`v0.1.3`) se auditaron mediante código fuente en commits fijados porque las políticas de seguridad prohíben ejecutar OpenClaw en local y no había un clúster de pasarela OpenShell desplegado.
 </Aside>
 
 ## Grabación de terminal
@@ -64,10 +64,10 @@ Gateway checks for providers, external middleware, images and drivers are not ru
 <zero AF_INET connects>
 ```
 
-Después lanzamos dos políticas negativas (modificando solo `endpoints:` para incluir `tls: terminate` en `broken-tls.yaml` y `host: "https://api.github.com/extra"` en `url-in-host.yaml`):
+Después lanzamos dos políticas negativas (modificando solo `endpoints:` para incluir `tls: terminate` en `bad-tls.yaml` y `host: "https://api.github.com/extra"` en `url-in-host.yaml`):
 
 ```yaml
-# Fragmento de broken-tls.yaml              # Fragmento de url-in-host.yaml
+# Fragmento de bad-tls.yaml                 # Fragmento de url-in-host.yaml
 endpoints:                                  # endpoints:
   - host: api.github.com                    #   - host: "https://api.github.com/extra"
     port: 443                               #     port: 443
@@ -75,7 +75,7 @@ endpoints:                                  # endpoints:
 ```
 
 ```text
-# 1. openshell policy lint broken-tls.yaml
+# 1. openshell policy lint bad-tls.yaml
 Error: network policy 'broken_tls': endpoint 0: unknown tls value 'terminate';
   omit the field to keep automatic TLS termination
 
@@ -83,7 +83,7 @@ Error: network policy 'broken_tls': endpoint 0: unknown tls value 'terminate';
 Policy is valid (offline): url-in-host.yaml
 ```
 
-El segundo resultado deja claro por qué conviene validar las políticas contra una pasarela real o con `openshell-prover`: la validación sin conexión todavía no rechaza nombres de host mal formados que incluyan esquema y ruta. En producción conviene aplicar además dos ajustes al YAML anterior: usa `landlock.compatibility: hard_requirement` en vez de `best_effort` para fallar cerrado en kernels sin Landlock, y ten presente que las reglas ligadas a la ruta del binario (`/usr/bin/curl`) solo aguantan si el sandbox bloquea `LD_PRELOAD`, enlazadores dinámicos alternativos y rutas de binarios escribibles.
+El segundo resultado deja claro por qué conviene validar las políticas contra una pasarela real o con `openshell-prover`: la validación sin conexión todavía no rechaza nombres de host mal formados que incluyan esquema y ruta. En producción conviene aplicar además dos ajustes al YAML anterior: usa `landlock.compatibility: hard_requirement` en vez de `best_effort` para detenerse de forma segura (fallo cerrado) en kernels sin Landlock, y ten presente que las reglas ligadas a la ruta del binario (`/usr/bin/curl`) solo aguantan si el sandbox bloquea `LD_PRELOAD`, enlazadores dinámicos alternativos y rutas de binarios escribibles.
 
 ## Prueba 2. Exigencia de mTLS en `openshell status`
 
@@ -118,9 +118,10 @@ Un apunte sobre `NVIDIA/NemoClaw` (`v0.1.3`, HEAD `c03c439c`, que empaqueta Open
 - SHA256 de `openshell-x86_64-unknown-linux-musl.tar.gz`: `b1b12974b9f3b63b369208f69277717999321179cb1332fdff98ee7abec6efd7`
 - SHA256 del binario `openshell`: `39e83849df1b47eaa3358638ca5217fb32609c93598361672f394a571f50a292`
 - Solo código fuente: `openclaw/openclaw` `v2026.12.25` (`084f4d4269a76d93f76921d03d2c8aa96ba4bbbd`) y `NVIDIA/NemoClaw` `v0.1.3` (`c03c439c4f5786dcf9d70495cd37f0e552c6425e`)
-- Script reproducible: [`probes/openshell/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/openshell/run_audit.sh)
+- Script reproducible: [`probes/openshell/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/openshell/run_audit.sh) (requiere un clon de la rama `site` y `strace`)
 
 ```bash
+git clone --branch site --single-branch https://github.com/aojea/agents.net && cd agents.net
 OPENSHELL_BIN=/ruta/a/openshell bash probes/openshell/run_audit.sh
 ```
 

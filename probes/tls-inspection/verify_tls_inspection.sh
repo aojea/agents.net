@@ -66,14 +66,15 @@ echo "upstream_tls13: https://localhost:${UP_PORT}"
 
 echo
 echo "=== 1. Non-MITM TLS 1.3 inspection via runtime flag (Node.js --tls-keylog) ==="
-NODE_EXTRA_CA_CERTS="${WORKDIR}/up-ca.crt" \
-NODE_OPTIONS="--tls-keylog=${WORKDIR}/node.keys" \
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u NODE_USE_ENV_PROXY \
+  NODE_EXTRA_CA_CERTS="${WORKDIR}/up-ca.crt" \
+  NODE_OPTIONS="--tls-keylog=${WORKDIR}/node.keys" \
   node -e "
     fetch('https://localhost:${UP_PORT}/v1/responses', {headers:{Authorization:'Bearer demo-keylog-token'}})
       .then(r => r.text()).then(t => console.log('node_response:', t));
   "
 echo "--- captured TLS 1.3 NSS Key Log labels (Node.js) ---"
-awk '{print $1, "client_random_hex_len=" length($2), "secret_hex_len=" length($3)}' "${WORKDIR}/node.keys"
+awk '!seen[$0]++ {print $1, "client_random_hex_len=" length($2), "secret_hex_len=" length($3)}' "${WORKDIR}/node.keys"
 
 echo
 echo "=== 2. Generic LD_PRELOAD OpenSSL keylogger (zero root, zero struct offsets) ==="
@@ -93,7 +94,7 @@ fi
 (printf 'GET /v1/preload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer demo-preload-token\r\nConnection: close\r\n\r\n' | \
   LD_PRELOAD="${WORKDIR}/openssl_keylog_preload.so" \
   SSLKEYLOGFILE="${WORKDIR}/ossl-preload.keys" \
-  openssl s_client -connect "127.0.0.1:${UP_PORT}" -CAfile "${WORKDIR}/up-ca.crt" -quiet 2>/dev/null || true) | tail -n 1
+  openssl s_client -ign_eof -connect "127.0.0.1:${UP_PORT}" -CAfile "${WORKDIR}/up-ca.crt" -quiet 2>/dev/null || true) | tail -n 1
 echo
 test -s "${WORKDIR}/ossl-preload.keys"
 echo "--- captured TLS 1.3 NSS Key Log labels (LD_PRELOAD on openssl s_client) ---"
@@ -116,9 +117,12 @@ GO
 (cd "${WORKDIR}/gocli" && go mod init gocli >/dev/null 2>&1 && go build -ldflags="-s -w" -o "${WORKDIR}/stripped-go-agent" .)
 
 SCAN_TARGETS=("${WORKDIR}/stripped-go-agent" "$(command -v curl)" "$(command -v openssl)")
-if [[ -f /usr/lib/x86_64-linux-gnu/libssl.so.3 ]]; then
-  SCAN_TARGETS+=("/usr/lib/x86_64-linux-gnu/libssl.so.3")
-fi
+for candidate in /usr/lib/x86_64-linux-gnu/libssl.so.3 /usr/lib64/libssl.so.3 /usr/lib/libssl.so.3; do
+  if [[ -f "${candidate}" ]]; then
+    SCAN_TARGETS+=("${candidate}")
+    break
+  fi
+done
 for extra in "$@"; do
   SCAN_TARGETS+=("$(readlink -f "${extra}" 2>/dev/null || printf '%s' "${extra}")")
 done

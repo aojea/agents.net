@@ -13,7 +13,7 @@ En diciembre de 2026, la Guardia Civil anunció la Operación Gridlock: la deten
 
 Las notas oficiales no publicaron la captura forense de paquetes de la intrusión. Lo que sí podemos verificar directamente sobre el código fuente fijado de ARTEX (`RuoJi6/ARTEX`, continuación de `Autumn-27/ARTEX`, commit `8f7e6fa9`, `v0.3.44`) es por qué un ejecutor multiagente filtra la IP real del equipo incluso cuando el operador cree que pasar por un LLM o definir variables de proxy lo oculta.
 
-## Qué abre realmente ARTEX en la red
+## Qué abre ARTEX en la red
 
 Inspeccionar `RuoJi6/ARTEX` en el commit `8f7e6fa9` muestra cuatro actores de red independientes dentro del mismo despliegue (`docker-compose.yml`, `llmhttp/client.go`, `agent/webfetch.go`, `mcphttp/client.go` y `traffic/proxy_router.go`):
 
@@ -91,7 +91,7 @@ DraugrTector provoca comportamientos compilados dentro del SDK `norma` de ARTEX 
 
 Conviene tener presentes tres matices prácticos visibles en el propio código y la tabla de resultados de DraugrTector antes de llevarlo a internet:
 
-1. Latencia WAN frente a la ventana de `5 ms` en S3: para eliminar falsos positivos de herramientas encadenadas (`8,5` a `43,8 ms`), `draugr_watch.py` fija `WIN_S3 = 0.005` (`5 ms`). Eso encaja en red local o contenedores (`0,5` a `0,7 ms`, justo lo que sale en nuestro laboratorio), pero en internet a través de un proxy residencial el ida y vuelta de la alerta TLS más la nueva negociación TCP directa suele rondar `40` a `300 ms`. Para que S3 salte en WAN sin falsos positivos habría que combinar subdominios trampa únicos por sesión con la huella del `ClientHello` en lugar de un temporizador de `5 ms`.
+1. Latencia WAN frente a la ventana de `5 ms` en S3: para eliminar falsos positivos de herramientas encadenadas (`8,5` a `43,8 ms`), `draugr_watch.py` fija `WIN_S3 = 0.005` (`5 ms`). Eso encaja en red local o contenedores (`0,5` a `0,7 ms`, justo lo que sale en nuestro laboratorio), pero en internet a través de un proxy residencial la ida y vuelta de la alerta TLS más la nueva negociación TCP directa suele rondar `40` a `300 ms`. Para que S3 salte en WAN sin falsos positivos habría que combinar subdominios trampa únicos por sesión con la huella del `ClientHello` en lugar de un temporizador de `5 ms`.
 2. El modelo elegido condiciona si entra en el cebo: el comportamiento del ejecutor (`norma`) es determinista una vez activado, pero el LLM decide qué herramienta toca el cebo. En `results_table.md`, `DeepSeek-V4-Flash` disparó S3 en `18/22` ejecuciones (`2/3` tras proxy residencial), mientras que `GLM-5.3-Flash` (`0/43`) y `Qwen3.8-Flash` (`0/6`) no dispararon S3 ninguna vez.
 3. El confinamiento L3/L4 cierra S3 por completo: como prueba `confined-agent` en nuestro laboratorio, meter cualquier agente en un namespace de red aislado o en una red `internal: true` sin ruta directa hacia fuera corta el reintento sin proxy en la tabla de rutas del kernel aunque el operador no toque una línea de `norma`.
 

@@ -60,7 +60,7 @@ cleanup() {
     for cidr in 169.254.0.0/16 100.64.0.0/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
       iptables -D FORWARD -i "${VETH_HOST}" -d "${cidr}" -j DROP 2>/dev/null || true
     done
-    iptables -D FORWARD -i "${NAT_IF}" -o "${VETH_HOST}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i "${NAT_IF}" -o "${VETH_HOST}" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
     iptables -D FORWARD -i "${VETH_HOST}" -o "${NAT_IF}" -j ACCEPT 2>/dev/null || true
     iptables -t nat -D POSTROUTING -s "${SUBNET}.0/24" -o "${NAT_IF}" -j MASQUERADE 2>/dev/null || true
     [[ -n "${ORIG_FWD}" ]] && sysctl -qw "net.ipv4.ip_forward=${ORIG_FWD}" 2>/dev/null || true
@@ -83,6 +83,7 @@ ip netns exec "${NS}" ip route add default via "${SUBNET}.1"
 
 if [[ -n "${NAT_IF}" ]]; then
   ORIG_FWD="$(sysctl -n net.ipv4.ip_forward)"
+  NAT_ADDED=1
   sysctl -qw net.ipv4.ip_forward=1
   iptables -t nat -A POSTROUTING -s "${SUBNET}.0/24" -o "${NAT_IF}" -j MASQUERADE
   # Block the audited netns from reaching host 0.0.0.0 listeners on the veth IP,
@@ -95,8 +96,7 @@ if [[ -n "${NAT_IF}" ]]; then
   # Permit explicitly configured NETNS_DNS (even if internal RFC 1918) on port 53 only.
   iptables -I FORWARD 1 -i "${VETH_HOST}" -o "${NAT_IF}" -d "${DNS_SERVER}" -p tcp --dport 53 -j ACCEPT
   iptables -I FORWARD 1 -i "${VETH_HOST}" -o "${NAT_IF}" -d "${DNS_SERVER}" -p udp --dport 53 -j ACCEPT
-  iptables -I FORWARD 1 -i "${NAT_IF}" -o "${VETH_HOST}" -m state --state RELATED,ESTABLISHED -j ACCEPT
-  NAT_ADDED=1
+  iptables -I FORWARD 1 -i "${NAT_IF}" -o "${VETH_HOST}" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
   mkdir -p "/etc/netns/${NS}"
   printf 'nameserver %s\n' "${DNS_SERVER}" > "/etc/netns/${NS}/resolv.conf"
 fi
@@ -121,6 +121,12 @@ sleep 0.4
 kill "${TCPDUMP_PID}" 2>/dev/null || true
 wait "${TCPDUMP_PID}" 2>/dev/null || true
 TCPDUMP_PID=""
+if [[ -f "${PCAP}" ]]; then
+  chmod 600 "${PCAP}"
+  if [[ -n "${SUDO_USER:-}" ]]; then
+    chown "${SUDO_USER}:" "${PCAP}" 2>/dev/null || true
+  fi
+fi
 
 echo "=== Summary of captured packets (DNS, TCP SYN, UDP) ==="
 tcpdump -nn -r "${PCAP}" 'port 53 or tcp[tcpflags] & tcp-syn != 0 or udp' 2>/dev/null | head -n 40 || true

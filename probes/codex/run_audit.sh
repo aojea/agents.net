@@ -7,10 +7,17 @@ set -euo pipefail
 #   AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit" ./run_audit.sh
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CODEX_BIN="$(command -v "${CODEX_BIN:-codex}")"
-PROXY_BIN="${PROXY_BIN:-codex-responses-api-proxy}"
-if command -v "$PROXY_BIN" >/dev/null 2>&1; then
-  PROXY_BIN="$(command -v "$PROXY_BIN")"
+CODEX_BIN="${CODEX_BIN:-$(command -v codex 2>/dev/null || true)}"
+if [[ -z "${CODEX_BIN}" || ! -x "${CODEX_BIN}" ]]; then
+  echo "error: set CODEX_BIN=/path/to/codex" >&2
+  exit 2
+fi
+CODEX_BIN="$(readlink -f "${CODEX_BIN}")"
+PROXY_BIN="${PROXY_BIN:-$(command -v codex-responses-api-proxy 2>/dev/null || true)}"
+if [[ -n "${PROXY_BIN}" && -x "${PROXY_BIN}" ]]; then
+  PROXY_BIN="$(readlink -f "${PROXY_BIN}")"
+else
+  PROXY_BIN=""
 fi
 AUDIT_BASE="${AUDIT_WORKDIR_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}/codex-audit}"
 mkdir -p "$AUDIT_BASE"
@@ -74,35 +81,39 @@ grep -E "AF_VSOCK|127\.0\.0\.1.*$TRAP_PORT" "$WORKDIR/exp2.strace" | head -n 10 
 
 echo
 echo "=== Experiment 3: codex-responses-api-proxy live enforcement ==="
-printf 'sk-audit-real-key-from-stdin\n' | \
-  strace -f -e trace=bind,listen,connect -s 96 -o "$WORKDIR/exp3.strace" \
-  "$PROXY_BIN" --port 0 --server-info "$WORKDIR/proxy-info.json" \
-  --upstream-url "http://127.0.0.1:$TRAP_PORT/v1/responses" >/dev/null 2>&1 &
-PROXY_PID=$!
-for _ in $(seq 1 30); do [ -s "$WORKDIR/proxy-info.json" ] && break; sleep 0.1; done
-echo "server_info: $(cat "$WORKDIR/proxy-info.json")"
-PROXY_PORT="$(python3 -c "import json; print(json.load(open('$WORKDIR/proxy-info.json'))['port'])")"
-PROXY_REAL_PID="$(python3 -c "import json; print(json.load(open('$WORKDIR/proxy-info.json'))['pid'])")"
+if [[ -n "$PROXY_BIN" && -x "$PROXY_BIN" ]]; then
+  printf 'sk-audit-real-key-from-stdin\n' | \
+    strace -f -e trace=bind,listen,connect -s 96 -o "$WORKDIR/exp3.strace" \
+    "$PROXY_BIN" --port 0 --server-info "$WORKDIR/proxy-info.json" \
+    --upstream-url "http://127.0.0.1:$TRAP_PORT/v1/responses" >/dev/null 2>&1 &
+  PROXY_PID=$!
+  for _ in $(seq 1 30); do [ -s "$WORKDIR/proxy-info.json" ] && break; sleep 0.1; done
+  echo "server_info: $(cat "$WORKDIR/proxy-info.json")"
+  PROXY_PORT="$(python3 -c "import json; print(json.load(open('$WORKDIR/proxy-info.json'))['port'])")"
+  PROXY_REAL_PID="$(python3 -c "import json; print(json.load(open('$WORKDIR/proxy-info.json'))['pid'])")"
 
-echo -n "POST /v1/responses -> "
-curl --noproxy '*' -sS -X POST -H "Authorization: Bearer fake-from-sandbox" "http://127.0.0.1:$PROXY_PORT/v1/responses" -d '{}'
-echo -n "GET /v1/models -> HTTP "
-curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:$PROXY_PORT/v1/models"
-echo -n "POST /v1/responses?x=1 -> HTTP "
-curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/responses?x=1" -d '{}'
-echo -n "POST /v1/chat/completions -> HTTP "
-curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/chat/completions" -d '{}'
+  echo -n "POST /v1/responses -> "
+  curl --noproxy '*' -sS -X POST -H "Authorization: Bearer fake-from-sandbox" "http://127.0.0.1:$PROXY_PORT/v1/responses" -d '{}'
+  echo -n "GET /v1/models -> HTTP "
+  curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:$PROXY_PORT/v1/models"
+  echo -n "POST /v1/responses?x=1 -> HTTP "
+  curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/responses?x=1" -d '{}'
+  echo -n "POST /v1/chat/completions -> HTTP "
+  curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:$PROXY_PORT/v1/chat/completions" -d '{}'
 
-echo -n "secret in /proc/$PROXY_REAL_PID/cmdline: "
-if tr '\0' ' ' < "/proc/$PROXY_REAL_PID/cmdline" 2>/dev/null | grep -q "sk-audit-real-key"; then echo "LEAKED"; else echo "absent"; fi
-echo -n "secret in /proc/$PROXY_REAL_PID/environ: "
-if [ -r "/proc/$PROXY_REAL_PID/environ" ] && env_out=$(tr '\0' '\n' < "/proc/$PROXY_REAL_PID/environ" 2>/dev/null); then
-  if printf '%s' "$env_out" | grep -q "sk-audit-real-key"; then echo "LEAKED"; else echo "absent"; fi
+  echo -n "secret in /proc/$PROXY_REAL_PID/cmdline: "
+  if tr '\0' ' ' < "/proc/$PROXY_REAL_PID/cmdline" 2>/dev/null | grep -q "sk-audit-real-key"; then echo "LEAKED"; else echo "absent"; fi
+  echo -n "secret in /proc/$PROXY_REAL_PID/environ: "
+  if [ -r "/proc/$PROXY_REAL_PID/environ" ] && env_out=$(tr '\0' '\n' < "/proc/$PROXY_REAL_PID/environ" 2>/dev/null); then
+    if printf '%s' "$env_out" | grep -q "sk-audit-real-key"; then echo "LEAKED"; else echo "absent"; fi
+  else
+    echo "Permission denied (PR_SET_DUMPABLE=0 active)"
+  fi
+  kill "$PROXY_REAL_PID" "$PROXY_PID" 2>/dev/null || true
+  wait "$PROXY_PID" 2>/dev/null || true
 else
-  echo "Permission denied (PR_SET_DUMPABLE=0 active)"
+  echo "(skipped: set PROXY_BIN=/path/to/codex-responses-api-proxy to run Experiment 3)"
 fi
-kill "$PROXY_REAL_PID" "$PROXY_PID" 2>/dev/null || true
-wait "$PROXY_PID" 2>/dev/null || true
 
 echo
 echo "=== Experiment 4: codex login loopback listener (BROWSER=true) ==="
@@ -155,7 +166,7 @@ wait "$EXEC_PID" 2>/dev/null || true
 echo "--- mock Responses server received ---"
 cat "$WORKDIR/llm.log" 2>/dev/null || echo "<no request received>"
 echo "--- unique AF_INET/AF_INET6 connect() destinations during codex exec ---"
-grep -oE 'connect\([0-9]+, \{sa_family=AF_INET6?, sin6?_port=htons\([0-9]+\), sin6?_addr=[^}]+\}' "$WORKDIR/exp5.strace" | sort -u | head -n 30 || true
+grep -oE 'connect\([0-9]+, \{sa_family=AF_INET6?, sin6?_port=htons\([0-9]+\), (sin_addr=inet_addr\("[^"]+"\)|.*inet_pton\(AF_INET6, "[^"]+")' "$WORKDIR/exp5.strace" | sort -u | head -n 30 || true
 echo "--- DNS query names seen in sendto() during codex exec (Flow 6 check) ---"
 python3 - "$WORKDIR/exp5.strace" <<'PY'
 import re, sys

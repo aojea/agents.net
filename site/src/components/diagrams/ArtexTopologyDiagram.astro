@@ -44,7 +44,7 @@ const es = lang === 'es';
     <text x="44" y="93" fill="var(--diag-muted)" font-size="10" class="mono">10.89.10.10 · HTTPS_PROXY</text>
     <text x="44" y="113" fill="var(--diag-text)" font-size="10">{es ? '1. Flujo 1 viaja por el proxy' : '1. Flow 1 uses egress-proxy'}</text>
     <text x="44" y="129" fill="var(--diag-rose)" font-size="10">{es ? '2. Flujo 2 y fallo TLS reintentan' : '2. Flow 2 & TLS-abort retry'}</text>
-    <text x="44" y="144" fill="var(--diag-rose)" font-size="10">{es ? '   directo sin proxy -> fuga IP' : '   directly -> exposes real IP'}</text>
+    <text x="56" y="144" fill="var(--diag-rose)" font-size="10">{es ? 'directo sin proxy -> fuga IP' : 'directly -> exposes real IP'}</text>
 
     <!-- fake-target -->
     <rect x="614" y="54" width="234" height="106" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.3" />
@@ -52,7 +52,7 @@ const es = lang === 'es';
     <text x="628" y="93" fill="var(--diag-muted)" font-size="10" class="mono">10.89.10.30 · trap.target.lab</text>
     <text x="628" y="113" fill="var(--diag-text)" font-size="10">{es ? 'Aborta TLS en SNI trampa' : 'Aborts TLS on trap SNI'}</text>
     <text x="628" y="131" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">S3_UNMASKED: 10.89.10.20</text>
-    <text x="628" y="146" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">  -&gt; real_ip=10.89.10.10</text>
+    <text x="640" y="146" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">-&gt; real_ip=10.89.10.10</text>
 
     <!-- confined-agent -->
     <rect x="30" y="226" width="236" height="108" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.2" />

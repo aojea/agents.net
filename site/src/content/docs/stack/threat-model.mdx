@@ -17,15 +17,15 @@ Production agent deployments commonly face five threat actors (among other ecosy
 | --- | --- | --- | --- |
 | Indirect prompt injection | Untrusted webpage, Git issue, document, or MCP tool output steers a benign harness | Flows 2, 3, 4, 5 | Empty `netns`, L7 gateway Flow 3 allowlists, secret-free sandboxes, strict CSP in Flow 5 UIs |
 | Malicious tool, MCP server, or skill | Compromised `npx`/`uvx` package, rug-pulled MCP schema, or `TracerPid`-evasive binary | Flows 2, 4, 5 | OS socket confinement, `seccomp` blocking `AF_VSOCK`/`io_uring`, pinned schema hashes, eBPF tracing |
-| Over-collecting harness vendor | Closed client binary or delayed feature-flag collector (such as Umber Finch) | Flow 6 | Default-deny external PEP, L7 path pinning on Flow 1 hosts, Stage 2 idle captures |
+| Over-collecting harness vendor | Closed client binary or delayed feature-flag collector (such as [Umber Finch](/agents.net/case-studies/anthropic-umber-finch/)) | Flow 6 | Default-deny external PEP, L7 path pinning on Flow 1 hosts, Stage 2 idle captures |
 | Malicious multi-tenant workload | Untrusted user code running inside a shared cluster or sandbox pool | Flows 2, 4, 5 (lateral) | Hardware VM or `gVisor` boundary, IP-less pods (`KEP-6313`), per-tenant netstack quotas |
-| Compromised host node or rogue operator | Root access on the worker node hosting the agent sandbox | Host kernel, local keys | Per-node workload attestation (`NodeRestriction`), off-node PEP/KMS, Confidential Computing (SEV-SNP/TDX) |
+| Compromised host node or rogue operator | Root access on the worker node hosting the agent sandbox | Host kernel, local keys | Per-node workload attestation (paired with Kubernetes Node Authorizer / `NodeRestriction`), off-node PEP/KMS, Confidential Computing (SEV-SNP/TDX) |
 
-Notice the fifth row: standard OS confinement (`netns`, `seccomp`, `gVisor`, `bwrap`) protects the host and the network *from* a compromised agent. Protecting an agent's secrets *from* a compromised host kernel requires moving secrets off the node (to an external gateway or KMS) or running inside hardware-attested Confidential Computing enclaves.
+Notice the fifth row: standard OS confinement (`netns`, `seccomp`, `gVisor`, `bwrap`) protects the host and the network *from* a compromised agent. Protecting an agent's secrets *from* a compromised host kernel requires moving secrets off the node (to an external gateway or KMS, see [Identity and credentials](/agents.net/stack/identity-and-credentials/)) or running inside hardware-attested Confidential Computing enclaves. Also plan for resource-exhaustion attacks (denial-of-wallet token loops, retry storms, and SNAT port exhaustion), covered in [Topologies and operations](/agents.net/architecture/topologies-and-operations/).
 
 ## Trusted Computing Base vs. untrusted execution zones
 
-Treat everything driven by model outputs or third-party tool packages as untrusted:
+Treat everything driven by model outputs or third-party tool packages as untrusted (see [Two-tier architecture](/agents.net/architecture/overview/) for how these tiers fit together):
 
 | Zone | Components | Allowed to hold real secrets? | Network capability |
 | --- | --- | --- | --- |

@@ -45,7 +45,7 @@ env AUDIT_DUMMY_SECRET:                               PRESENT
 
 Fíjate en el orden de arranque de `srt`: `ip -br addr` solo muestra `lo`, y `ss -tlnp` enseña dos escuchas (`*:3128` y `*:1080`) abiertas por `socat` dentro del `netns` vacío antes de que `apply-seccomp` cierre `AF_UNIX`. En cuanto arranca el comando hijo, ya no puede llamar a `socket(AF_UNIX, ...)` directamente y su única salida posible son esos dos puertos locales.
 
-Un detalle práctico con el que topamos al probarlo: `srt` se niega a arrancar si faltan `ripgrep` (`rg`), `bwrap` o `socat` en `PATH` (`Error: Sandbox dependencies not available: ripgrep (rg) not found`). En Claude Code, si no activas `allowUnsandboxedCommands: false` y `failIfUnavailable: true`, que falte `rg` o que AppArmor en Ubuntu 24.04 bloquee los user namespaces puede hacer que el comando se ejecute sin sandbox sin avisar.
+Un detalle práctico con el que topamos al probarlo: `srt` se niega a arrancar si faltan `ripgrep` (`rg`), `bwrap` o `socat` en `PATH` (`Error: Sandbox dependencies not available: ripgrep (rg) not found`). En Claude Code, si no activas `allowUnsandboxedCommands: false` y `failIfUnavailable: true`, que falte alguna dependencia o que AppArmor en Ubuntu 24.04 bloquee los namespaces de usuario puede hacer que el comando se ejecute sin sandbox sin avisar.
 
 ## Prueba 2. Credenciales por ejecución y filtrado de dominios
 
@@ -94,7 +94,7 @@ Ejecutar `srt proxy --help` mostró el diseño desacoplado del proxy (`src/proxy
 ```
 
 - Recibe descriptores de socket heredados (`--listen-fd`, `--decider-fd` o `--decider-in`/`--decider-out`, `--lifeline-fd`) para que un orquestador externo decida las políticas fuera del proxy.
-- Soporta terminación TLS mediante `--ca-fd` (leyendo clave y certificado PEM desde un descriptor, nunca en argumentos CLI) y limpieza de cabeceras de respuesta (`--strip-response-header`), lo que permite inyectar credenciales fuera del proceso.
+- Admite terminación TLS mediante `--ca-fd` (leyendo clave y certificado PEM desde un descriptor, nunca en argumentos CLI) y limpieza de cabeceras de respuesta (`--strip-response-header`) para que un proxy externo inyecte credenciales fuera del sandbox.
 - Se niega a escuchar fuera de `loopback` salvo que pases explícitamente `--listen-any-interface`.
 
 A partir del código fuente fijado de `anthropics/claude-code` (`v2.1.358`, commit `61e21849`):
@@ -109,9 +109,10 @@ Ejecutamos `srt 0.0.83` en pruebas reales en Linux y revisamos `claude-code v2.1
 
 - Probado en ejecución real: `@anthropic-ai/sandbox-runtime@0.0.83` (`bwrap 0.12.0`, `socat 1.8.1.3`, `ripgrep 16.0.0`)
 - Código fuente revisado: `anthropics/sandbox-runtime` (`v0.0.84`, HEAD `47408b1994099a3c42dbb849e95d225dbfabaf2b`) y `anthropics/claude-code` (`v2.1.358`, HEAD `61e218495f78cdec575191107a6e0478d56b6d37`)
-- Script reproducible: [`probes/claude-srt/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/claude-srt/run_audit.sh)
+- Script reproducible: [`probes/claude-srt/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/claude-srt/run_audit.sh) (requiere un clon de la rama `site`, `bwrap`, `socat`, `rg`, `strace`, `python3` y `curl`; en Ubuntu 24.04+, AppArmor debe permitir namespaces de usuario sin privilegios)
 
 ```bash
+git clone --branch site --single-branch https://github.com/aojea/agents.net && cd agents.net
 SRT_BIN=/ruta/a/srt bash probes/claude-srt/run_audit.sh
 ```
 

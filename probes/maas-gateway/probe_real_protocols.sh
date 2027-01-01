@@ -13,6 +13,12 @@ for bin in curl jq; do
   fi
 done
 
+UCP_RESP_HDR=""
+cleanup() {
+  [[ -n "${UCP_RESP_HDR}" ]] && rm -f "${UCP_RESP_HDR}"
+}
+trap cleanup EXIT
+
 INIT_BODY='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"agents-net-probe","version":"0.1"}}}'
 
 # RFC 8414 Section 3: insert /.well-known/oauth-authorization-server between origin and path.
@@ -20,7 +26,7 @@ rfc8414_url() {
   local issuer="${1%/}"
   local scheme_host path
   scheme_host="$(printf '%s' "${issuer}" | sed -E 's#^(https?://[^/]+).*#\1#')"
-  path="${issuer#${scheme_host}}"
+  path="${issuer#"${scheme_host}"}"
   if [[ -n "${path}" ]]; then
     printf '%s/.well-known/oauth-authorization-server%s\n' "${scheme_host}" "${path}"
   else

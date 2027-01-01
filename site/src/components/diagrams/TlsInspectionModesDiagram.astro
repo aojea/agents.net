@@ -27,9 +27,9 @@ const es = lang === 'es';
     <text x="32" y="214" fill="var(--diag-text)" font-size="11" class="mono">tls.keys + agent.pcap</text>
     <text x="32" y="230" fill="var(--diag-text)" font-size="11" class="mono">-&gt; tshark / Wireshark</text>
     <text x="32" y="258" fill="var(--diag-emerald)" font-size="10.5">{es ? '+ Descifra HTTP/1.1, HTTP/2,' : '+ Decrypts HTTP/1.1, HTTP/2,'}</text>
-    <text x="32" y="274" fill="var(--diag-emerald)" font-size="10.5">{es ? '  gRPC, WS y QUIC sin romper pinning' : '  gRPC, WS, QUIC; no pinning break'}</text>
+    <text x="44" y="274" fill="var(--diag-emerald)" font-size="10.5">{es ? 'gRPC, WS y QUIC sin romper pinning' : 'gRPC, WS, QUIC; no pinning break'}</text>
     <text x="32" y="298" fill="var(--diag-amber)" font-size="10.5">{es ? '- Solo lectura (no bloquea);' : '- Read-only (cannot block);'}</text>
-    <text x="32" y="314" fill="var(--diag-amber)" font-size="10.5">{es ? '  Rustls sin símbolos cuesta más' : '  stripped Rustls needs offsets'}</text>
+    <text x="44" y="314" fill="var(--diag-amber)" font-size="10.5">{es ? 'Rustls sin símbolos cuesta más' : 'stripped Rustls needs offsets'}</text>
 
     <!-- Path B: Plaintext buffer uprobes -->
     <rect x="306" y="108" width="268" height="230" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.4" />
@@ -40,9 +40,9 @@ const es = lang === 'es';
     <text x="320" y="214" fill="var(--diag-text)" font-size="11" class="mono">{es ? 'Lee bytes antes de cifrar' : 'Reads bytes pre-encryption'}</text>
     <text x="320" y="230" fill="var(--diag-text)" font-size="11" class="mono">{es ? 'directamente en memoria' : 'directly in user memory'}</text>
     <text x="320" y="258" fill="var(--diag-teal)" font-size="10.5">{es ? '+ Rápido en curl / Node con' : '+ Fast on dynamic curl / Node'}</text>
-    <text x="320" y="274" fill="var(--diag-teal)" font-size="10.5">{es ? '  libssl.so.3; sin cambiar CA' : '  with libssl.so.3; no CA change'}</text>
+    <text x="332" y="274" fill="var(--diag-teal)" font-size="10.5">{es ? 'libssl.so.3; sin cambiar CA' : 'with libssl.so.3; no CA change'}</text>
     <text x="320" y="298" fill="var(--diag-amber)" font-size="10.5">{es ? '- No decodifica tramas HTTP/2;' : '- Raw buffers (no HTTP/2 decode);'}</text>
-    <text x="320" y="314" fill="var(--diag-amber)" font-size="10.5">{es ? '  sin correlación TCP/PCAP' : '  no PCAP/network correlation'}</text>
+    <text x="332" y="314" fill="var(--diag-amber)" font-size="10.5">{es ? 'sin correlación TCP/PCAP' : 'no PCAP/network correlation'}</text>
 
     <!-- Path C: MITM CA proxy -->
     <rect x="594" y="108" width="268" height="230" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.4" />
@@ -53,9 +53,9 @@ const es = lang === 'es';
     <text x="608" y="214" fill="var(--diag-text)" font-size="11" class="mono">SSL_CERT_FILE /</text>
     <text x="608" y="230" fill="var(--diag-text)" font-size="11" class="mono">NODE_EXTRA_CA_CERTS</text>
     <text x="608" y="258" fill="var(--diag-emerald)" font-size="10.2">{es ? '+ Único modo en HTTPS transparente' : '+ Only transparent HTTPS mode'}</text>
-    <text x="608" y="274" fill="var(--diag-emerald)" font-size="10.2">{es ? '  para reglas L7 e inyectar claves' : '  for L7 rules & secret injection'}</text>
+    <text x="620" y="274" fill="var(--diag-emerald)" font-size="10.2">{es ? 'para reglas L7 e inyectar claves' : 'for L7 rules & secret injection'}</text>
     <text x="608" y="298" fill="var(--diag-rose)" font-size="10.5">{es ? '- Rompe TLS pinning, mTLS y' : '- Breaks TLS pinning, mTLS, and'}</text>
-    <text x="608" y="314" fill="var(--diag-rose)" font-size="10.5">{es ? '  binarios con raíces empotradas' : '  binaries with bundled root CAs'}</text>
+    <text x="620" y="314" fill="var(--diag-rose)" font-size="10.5">{es ? 'binarios con raíces empotradas' : 'binaries with bundled root CAs'}</text>
   </svg>
   <figcaption>
     {es

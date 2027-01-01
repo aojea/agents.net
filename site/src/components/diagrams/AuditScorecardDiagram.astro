@@ -25,13 +25,13 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
   },
   {
     name: 'Claude Code / srt',
-    ver: 'srt 0.0.83 / 0.0.84',
+    ver: 'v2.1.358 / srt 0.0.83-84',
     cells: [
       { s: 'warn', t: es ? 'Opcional (srt)*' : 'Opt-in (srt)*' },
-      { s: 'pass', t: 'EPERM (srt)' },
+      { s: 'warn', t: es ? 'Opcional (srt)' : 'Opt-in (srt)' },
       { s: 'warn', t: es ? 'Proxy srt*' : 'srt proxy*' },
-      { s: 'fail', t: es ? 'claude.ai + upd*' : 'claude.ai + upd*' },
-      { s: 'pass', t: es ? 'Sin servidor' : 'No server' },
+      { s: 'fail', t: 'claude.ai + upd*' },
+      { s: 'pass', t: es ? 'Sin srv (srt)*' : 'No server (srt)*' },
     ],
   },
   {
@@ -83,10 +83,10 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     ver: 'v0.1.15',
     cells: [
       { s: 'pass', t: 'netns + Landlock*' },
-      { s: 'pass', t: 'seccomp_unotify*' },
+      { s: 'warn', t: 'seccomp_unotify*' },
       { s: 'pass', t: es ? 'Pasarela L7*' : 'L7 gateway*' },
-      { s: 'pass', t: es ? '0 en lint/CLI' : '0 on lint/CLI' },
-      { s: 'pass', t: es ? 'Pasarela mTLS' : 'mTLS gateway' },
+      { s: 'warn', t: es ? 'Solo lint/CLI' : 'lint/CLI only' },
+      { s: 'pass', t: es ? 'Pasarela mTLS*' : 'mTLS gateway*' },
     ],
   },
 ];

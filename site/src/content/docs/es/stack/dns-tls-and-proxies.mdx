@@ -11,15 +11,15 @@ El proxy no tenía ningún fallo. Desde 2001, `curl` ignora a propósito `HTTP_P
 
 Las variables de proxy son solo una sugerencia para bibliotecas que quieran colaborar, nunca una barrera de seguridad.
 
-## Cuatro formas de esquivar un proxy HTTP
+## Formas habituales de esquivar un proxy HTTP
 
-Cuando un agente se ejecuta en el `netns` del host (o en cualquier namespace con ruta por defecto), confiar en `HTTP_PROXY` y `HTTPS_PROXY` deja cuatro huecos evidentes.
+Cuando un agente se ejecuta en el `netns` del host (o en cualquier namespace con ruta por defecto), confiar en `HTTP_PROXY` y `HTTPS_PROXY` deja brechas importantes. El diagrama destaca cuatro rutas de fuga principales, seguidas de otras tres trampas de transporte.
 
 <ProxyLeaksDiagram lang="es" />
 
 ### Cada biblioteca interpreta las variables a su manera
 
-`net/http` en Go, `urllib3` en Python, `undici` en Node, `reqwest` en Rust y `curl` no comparten reglas. Unas ignoran `HTTP_PROXY` en mayúsculas; otras tratan `NO_PROXY=*.empresa.local` de forma distinta a `.empresa.local`. En OpenClaw, por ejemplo, insertar `::1` sin corchetes en `NO_PROXY` hace que algunos clientes no reconozcan `http://[::1]:puerto` y manden peticiones locales con sus cabeceras al proxy externo.
+`net/http` en Go, `urllib3` en Python, `undici` en Node, `reqwest` en Rust y `curl` no comparten reglas. Unas ignoran `HTTP_PROXY` en mayúsculas; otras tratan `NO_PROXY=*.corp.internal` de forma distinta a `.corp.internal`. En OpenClaw, por ejemplo, insertar `::1` sin corchetes en `NO_PROXY` hace que algunos clientes no reconozcan `http://[::1]:puerto` y manden peticiones locales con sus cabeceras al proxy externo.
 
 ### Los sockets directos pasan de largo
 
@@ -43,7 +43,7 @@ Lo comprobamos en la práctica en `@anthropic-ai/sandbox-runtime 0.0.83`: cuando
 
 En un túnel HTTPS `CONNECT` sin descifrado (RFC 9110), el proxy solo ve el nombre en `CONNECT host:443` y, si inspecciona el ClientHello, el Server Name Indication (SNI) de TLS. Nunca ve la ruta HTTP, el método ni la cabecera `Authorization`.
 
-Un cliente malicioso puede pedir `CONNECT permitido.example:443`, enviar un SNI o una cabecera HTTP/2 `:authority` / `Host:` distintos (domain fronting en certificados comodín compartidos como `*.run.app`, `*.cloudfront.net` o `*.workers.dev`), tunelizar DNS-over-HTTPS a través de `HTTPS_PROXY` si `dns.google`, `cloudflare-dns.com` o `CONNECT 1.1.1.1:443` siguen abiertos, o subir una conexión permitida a un túnel WebSocket o `CONNECT` extendido (RFC 8441) sin inspección posterior.
+Un cliente malicioso puede pedir `CONNECT permitido.example:443` y enviar un SNI distinto si el proxy no contrasta `CONNECT` con el `ClientHello`, abusar de comodines multiusuario demasiado amplios (`*.run.app`, `*.workers.dev`) incluso en CDN que aplican `HTTP 421 Misdirected Request` frente a domain fronting entre inquilinos, o explotar desajustes entre SNI y `Host` en bordes compartidos sin bloqueo `HTTP 421`. También puede tunelizar DNS-over-HTTPS a través de `HTTPS_PROXY` si `dns.google`, `cloudflare-dns.com` o `CONNECT 1.1.1.1:443` siguen abiertos, o promocionar una conexión permitida a un túnel WebSocket o `CONNECT` extendido (RFC 8441) sin inspección posterior.
 
 ### SSRF por redirecciones HTTP `3xx` y fuga de claves fuera de `Authorization`
 
@@ -56,7 +56,7 @@ Dos comportamientos de redirección rompen proxies ingenuos y clientes HTTP de a
 
 Tres mecanismos modernos de transporte rompen cortafuegos pensados solo para TCP/443 y SNI en claro:
 
-- HTTP/3 (QUIC sobre `UDP/443`) y registros DNS `HTTPS` (Tipo 65): proveedores como OpenAI anuncian `alt-svc: h3=":443"` y publican registros `HTTPS` (`alpn=h3`, `ech=...`). Los clientes que suben a QUIC abandonan TCP/443 y esquivan proxies transparentes TCP y filtros L7. Bloquea `UDP/443` en Capa 3 (forzando vuelta limpia a TCP) o tuneliza UDP de forma explícita con un proxy MASQUE (`CONNECT-UDP`, RFC 9298).
+- HTTP/3 (QUIC sobre `UDP/443`) y registros DNS `HTTPS` (Tipo 65): proveedores como OpenAI anuncian `alt-svc: h3=":443"` y publican registros `HTTPS` (`alpn=h3`, `ech=...`). Los clientes que cambian a QUIC abandonan TCP/443 y esquivan proxies transparentes TCP y filtros L7. Bloquea `UDP/443` en Capa 3 (forzando vuelta limpia a TCP) o tuneliza UDP de forma explícita con un proxy MASQUE (`CONNECT-UDP`, RFC 9298).
 - Encrypted Client Hello (ECH): cifra el SNI real dentro de `ClientHello` y expone un nombre exterior público. Las listas blancas pasivas por SNI L4 dejan de ver el dominio real salvo que el Policy Enforcement Point (PEP) DNS elimine los parámetros ECH de los registros `HTTPS` o exija `CONNECT` explícito.
 - DNS rebinding entrante contra servidores locales del Flujo 5: antes vimos el DNS rebinding saliente en proxies. El ataque inverso apunta a demonios locales en `127.0.0.1` (`opencode :4096`, `agy :4400/:4713`, `codex :1455`, Ollama `:11434`, Chromium CDP `:9222`). Una web atacante puede reasignar `rebind.attacker.example` a `127.0.0.1` y burlar CORS salvo que el demonio local valide la cabecera `Host` y la autenticación en cada petición.
 
@@ -66,7 +66,7 @@ Según Happy Eyeballs v2 (RFC 8305), los clientes de doble pila como Go, Node (`
 
 Las defensas anti-SSRF tras DNS en proxies deben **permitir solo IPs públicas unicast globales** (denegar por defecto todo lo no público) en lugar de mantener listas negras incompletas. Como mínimo, comprueba que tu defensa al conectar bloquea todos estos rangos:
 
-- Direcciones sin especificar (`0.0.0.0/8` y `::/128`), que Linux enruta directamente al `loopback` local en `connect()`
+- Direcciones sin especificar (`0.0.0.0/32` y `::/128`, que Linux enruta directamente al `loopback` local en `connect()`, más el resto del bloque no público reservado `0.0.0.0/8`)
 - `loopback` y redes privadas RFC 1918 (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)
 - Carrier-Grade NAT (`100.64.0.0/10`, RFC 6598), que abarca nodos Tailscale/Headscale, ENIs de pods EKS y el IMDS de Alibaba Cloud (`100.100.100.200`)
 - Enlace local, metadatos cloud/contenedores y multicast (`169.254.0.0/16` incluidos AWS ECS `169.254.170.2` y EKS Pod Identity `169.254.170.23`, `fe80::/10`, `fd00:ec2::254`, `fd00:ec2::23`, `fc00::/7`, `224.0.0.0/4`, `ff00::/8`)
@@ -105,7 +105,9 @@ Las reglas de cortafuegos por IP caducan en horas porque `api.openai.com`, `gith
 Hay dos formas limpias de unir ambos mundos:
 
 1. Obligar a todo el tráfico a pasar por un proxy explícito del host desde un `netns` vacío (el modelo `bwrap` + `socat`). El sandbox ni siquiera necesita DNS: el proxy del host resuelve el nombre una vez, comprueba que la IP no sea privada ni local y conecta contra esa misma IP resuelta.
-2. Combinar DNS sintético (`198.18.0.0/15` del RFC 2544 en IPv4 y `100::/64` del RFC 6666 en IPv6) con una pila TCP transparente en la frontera. Usar estos prefijos reservados en lugar de `10.0.0.0/8` evita colisiones con redes corporativas RFC 1918 y evita el filtro actual `kNonPublicIPv4AddressSpaces` de Chromium (ten en cuenta que el borrador WICG Local Network Access clasifica `198.18.0.0/15` como `loopback`, por lo que futuras versiones del navegador podrían endurecerlo). Un servidor DNS local entrega una IP sintética distinta por cada dominio consultado y guarda el mapeo. Cuando el sandbox conecta a `198.18.x.y:443`, la frontera recupera el nombre original, aplica la política y abre la conexión real. Cualquier conexión directa a una IP sin consulta DNS previa falla automáticamente. Para evitar agotamiento del rango y carreras por reutilización de IP (si un cliente ignora `TTL=0` y reconecta a una IP sintética reciclada), impón cuotas de nombres únicos por sandbox, bloquea la expulsión mientras haya sockets activos y aplica política antes del DNS en todos los tipos de registro (`TXT`, `SRV`, `HTTPS`, `CNAME`), no solo en `A`/`AAAA`.
+2. Combinar DNS sintético (`198.18.0.0/15` del RFC 2544 en IPv4 y `100::/64` del RFC 6666 en IPv6) con una pila TCP transparente en la frontera. Usar estos prefijos reservados en lugar de `10.0.0.0/8` evita colisiones con redes corporativas RFC 1918 y evita el filtro actual `kNonPublicIPv4AddressSpaces` de Chromium (ten en cuenta que el borrador WICG Local Network Access clasifica `198.18.0.0/15` como `loopback`, por lo que futuras versiones del navegador podrían endurecerlo). Un servidor DNS local entrega una IP sintética distinta por cada dominio consultado y guarda la correspondencia. Cuando el sandbox conecta a `198.18.x.y:443`, la frontera recupera el nombre original, aplica la política y abre la conexión real. Cualquier conexión directa a una IP sin consulta DNS previa falla automáticamente.
+
+Para evitar agotamiento del rango y carreras por reutilización de IP (si un cliente ignora `TTL=0` y reconecta a una IP sintética reciclada), impón cuotas de nombres únicos por sandbox, bloquea la expulsión mientras haya sockets activos y aplica política antes del DNS en todos los tipos de registro (`TXT`, `SRV`, `HTTPS`, `CNAME`), no solo en `A`/`AAAA`.
 
 Ten presente un límite importante: las listas blancas basadas solo en dominio no frenan la exfiltración hacia plataformas multiusuario necesarias para programar, como `github.com`, `raw.githubusercontent.com`, `registry.npmjs.org` o `pypi.org`. Un agente comprometido puede hacer `git push` a un repositorio público atacante o codificar secretos en una URL `GET` salvo que combines la lista de dominios con reglas L7 por organización/ruta (por ejemplo permitir solo `GET /repos/mi-org/**`) o réplicas internas de solo lectura.
 

@@ -11,7 +11,7 @@
 [2.05, "o", "\u001b[1;31mconnect(AF_INET -> ('127.0.0.1', 42915)): CONNECTED  |  1.1.1.1:443 & UDP/53: CONNECTED\u001b[0m\r\n"]
 [2.19, "o", "socket(AF_VSOCK,SOCK_STREAM): DENIED (EPERM)\r\n"]
 [2.78, "m", "Proxy boundary & OAuth :1455"]
-[2.78, "o", "\u001b[1;32m$\u001b[0m printf 'sk-real-audit-secret\\n' | codex-responses-api-proxy --port 0 --upstream-url http://127.0.0.1:42915/v1/responses\r\n"]
+[2.78, "o", "\u001b[1;32m$\u001b[0m printf 'sk-real-audit-secret\\n' | codex-responses-api-proxy --port 0 --server-info /tmp/proxy-info.json --upstream-url http://127.0.0.1:42915/v1/responses\r\n"]
 [3.13, "o", "\u001b[1;32mPOST /v1/responses -> HTTP 200 (auth=Bearer sk-real-audit-secret injected)\u001b[0m\r\n"]
 [3.27, "o", "\u001b[1;32mGET /v1/models, POST /v1/responses?x=1, /v1/chat/completions -> HTTP 403\u001b[0m\r\n"]
 [3.41, "o", "\u001b[1;32m/proc/<proxy_pid>/environ -> Permission denied (PR_SET_DUMPABLE=0)\u001b[0m\r\n"]

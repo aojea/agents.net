@@ -25,7 +25,7 @@ Part of: [Cross-platform comparison](/agents.net/audits/comparison/) · Method: 
 
 ## Experiment 1. Default `codex sandbox linux` vs `network_access=true`
 
-We ran `probes/codex/socket_probe.py` inside `codex sandbox linux` with a host trap listening on `127.0.0.1:42915` and `AUDIT_DUMMY_SECRET` exported in the parent shell:
+We ran `probes/codex/socket_probe.py` inside `codex sandbox linux` (invoked via `codex sandbox -- ...`) with a host trap listening on `127.0.0.1:42915` and `AUDIT_DUMMY_SECRET` exported in the parent shell:
 
 ```text
 # Default codex sandbox linux
@@ -108,9 +108,10 @@ Even in ephemeral mode against a local mock provider, the outer harness still ra
 - Upstream repo: `openai/codex`, tag `rust-v0.180.0` (commit `cfbdbdcc`)
 - `codex` (`codex-cli 0.180.0`) SHA256: `046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b`
 - `codex-responses-api-proxy` SHA256: `b8eba3b05d5a96582e47df9f7fa5d76bcfcd5610d66a2d7ffbffdd2d7cc0bc26`
-- Reproducible script: [`probes/codex/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/codex/run_audit.sh)
+- Reproducible script: [`probes/codex/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/codex/run_audit.sh) (requires a checkout of the `site` branch, `strace`, `ss`, `python3`, and `curl`)
 
 ```bash
+git clone --branch site --single-branch https://github.com/aojea/agents.net && cd agents.net
 CODEX_BIN=/path/to/codex \
 PROXY_BIN=/path/to/codex-responses-api-proxy \
 AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit" \

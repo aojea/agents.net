@@ -30,11 +30,54 @@ func TestIsTLSLibraryName(t *testing.T) {
 	}
 }
 
+func TestCollectExportedKeylogAPIs(t *testing.T) {
+	tests := []struct {
+		name    string
+		dynsyms []elf.Symbol
+		want    []string
+	}{
+		{
+			name: "filters_undef_imports_and_deduplicates",
+			dynsyms: []elf.Symbol{
+				{Name: "SSL_CTX_new", Section: elf.SHN_UNDEF},
+				{Name: "SSL_CTX_new_ex", Section: elf.SHN_UNDEF},
+				{Name: "SSL_CTX_set_keylog_callback", Section: elf.SectionIndex(12)},
+				{Name: "SSL_CTX_new_ex", Section: elf.SectionIndex(12)},
+				{Name: "SSL_CTX_new_ex", Section: elf.SectionIndex(12)},
+				{Name: "SSL_do_handshake", Section: elf.SectionIndex(12)},
+				{Name: "unrelated_symbol", Section: elf.SectionIndex(12)},
+			},
+			want: []string{"SSL_CTX_set_keylog_callback", "SSL_CTX_new_ex", "SSL_do_handshake"},
+		},
+		{
+			name: "imports_only_returns_nil",
+			dynsyms: []elf.Symbol{
+				{Name: "SSL_CTX_new", Section: elf.SHN_UNDEF},
+				{Name: "SSL_do_handshake", Section: elf.SHN_UNDEF},
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := collectExportedKeylogAPIs(tc.dynsyms)
+			if len(got) != len(tc.want) {
+				t.Fatalf("collectExportedKeylogAPIs() = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("got[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestVaddrToFileOffset(t *testing.T) {
 	progs := []*elf.Prog{
-		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0x400000, Memsz: 0x2000, Off: 0x0}},
-		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0x2800000, Memsz: 0x100000, Off: 0x25f8000}},
-		{ProgHeader: elf.ProgHeader{Type: elf.PT_DYNAMIC, Vaddr: 0x900000, Memsz: 0x100, Off: 0x100}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0x400000, Filesz: 0x1800, Memsz: 0x2000, Off: 0x0}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0x2800000, Filesz: 0x100000, Memsz: 0x100000, Off: 0x25f8000}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_DYNAMIC, Vaddr: 0x900000, Filesz: 0x100, Memsz: 0x100, Off: 0x100}},
 	}
 	tests := []struct {
 		name    string
@@ -43,6 +86,7 @@ func TestVaddrToFileOffset(t *testing.T) {
 		wantOK  bool
 	}{
 		{name: "first_load_segment", vaddr: 0x401234, wantOff: 0x1234, wantOK: true},
+		{name: "bss_beyond_filesz_rejected", vaddr: 0x401900, wantOff: 0, wantOK: false},
 		{name: "non_zero_vaddr_bias", vaddr: 0x28744d0, wantOff: 0x266c4d0, wantOK: true},
 		{name: "unmapped_addr", vaddr: 0x900010, wantOff: 0, wantOK: false},
 	}
@@ -110,8 +154,8 @@ func TestFindDirectCallTarget(t *testing.T) {
 
 func TestScanX86CodeXrefs(t *testing.T) {
 	progs := []*elf.Prog{
-		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0x2800000, Memsz: 0x100000, Off: 0x25f8000}},
-		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0xa206000, Memsz: 0x6400000, Off: 0xa206000}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0x2800000, Filesz: 0x100000, Memsz: 0x100000, Off: 0x25f8000}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0xa206000, Filesz: 0x6400000, Memsz: 0x6400000, Off: 0xa206000}},
 	}
 	tests := []struct {
 		name        string

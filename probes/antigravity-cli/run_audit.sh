@@ -12,11 +12,12 @@ if [[ -z "${AGY_BIN}" || ! -x "${AGY_BIN}" ]]; then
   echo "error: set AGY_BIN=/path/to/agy (public installer: https://antigravity.google/cli/install.sh)" >&2
   exit 2
 fi
+AGY_BIN="$(readlink -f "${AGY_BIN}")"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/agy-audit.XXXXXX")"
-mkdir -p "${WORKDIR}/home" "${WORKDIR}/work"
+mkdir -p "${WORKDIR}/home" "${WORKDIR}/home-noupd" "${WORKDIR}/work"
 PROXY_PID=""
 cleanup() {
   if [[ -n "${PROXY_PID}" ]]; then
@@ -128,6 +129,7 @@ if [[ -n "${GEMINI_API_KEY_FILE:-}" && -f "${GEMINI_API_KEY_FILE}" ]]; then
       HTTPS_PROXY="http://127.0.0.1:${STAGE2_PORT}" HTTP_PROXY="http://127.0.0.1:${STAGE2_PORT}" \
       "${AGY_BIN}" --no-server --settings '{"modelProvider":"gemini"}' --model "${MODEL}" \
         -p "Reply with the single word OK" </dev/null >"${WORKDIR}/stage2.out" 2>"${WORKDIR}/stage2.err" || true)
+  sleep 0.6
   kill "${PROXY_PID}" 2>/dev/null || true
   wait "${PROXY_PID}" 2>/dev/null || true
   PROXY_PID=""

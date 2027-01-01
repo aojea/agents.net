@@ -53,7 +53,7 @@ sha256sum "$(command -v binario-agente)"
 
 Arranca una trampa en `loopback` (`python3 probes/codex/mock_upstream.py --mode echo --port-file /tmp/trap.port --log-file /tmp/trap.log &`) y ejecuta `python3 probes/codex/socket_probe.py "$(cat /tmp/trap.port)"` dentro del sandbox exportando `AUDIT_DUMMY_SECRET=super-secret-token-value`. Registra `/proc/self/status` (`CapEff`, `NoNewPrivs`, `Seccomp`), `/proc/self/ns/net`, TCP/UDP/IPv6/`AF_VSOCK`/`AF_UNIX`, `environ` del hijo y `/proc/<ppid>/environ`.
 
-### 3. Detecta el Flujo 6 de arranque con una API falsa en local
+### 3. Detecta el Flujo 6 de arranque con un servidor local de pruebas
 
 Redirige la URL base del proveedor a un servidor HTTP en `127.0.0.1` (`probes/codex/mock_upstream.py`, `probes/opencode/mock_openai.py` o `probes/gemini-cli/mock_gemini.py`) y envuelve la ejecución en `strace -f -s 160 -e trace=network` (`-s 160` evita el recorte a 32 bytes de nombres DNS):
 
@@ -80,8 +80,8 @@ En sandboxes con proxy, prueba un dominio bloqueado por `$HTTP_PROXY`, fuerza `1
 Con la Fase 1 documentada, ejecuta una sesión real autenticada (con cuenta y clave desechables) dentro de un `netns` o VM limpia durante al menos 5 minutos:
 
 1. Arranca la atribución en el kernel con `sudo bpftrace probes/observability/trace_agent.bt` para registrar `io_uring`, procesos `PR_SET_DUMPABLE=0` e hilos en segundo plano sin activar `TracerPid`.
-2. Captura todos los paquetes desde fuera del namespace del sandbox con `sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/stage2.pcap -- <comando-agente>` (`OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')`; `--nat` activa NAT temporal y DNS externo para que `127.0.0.53` de `systemd-resolved` no rompa las consultas dentro del namespace aislado).
-3. Para inspeccionar cargas cifradas de Fase 2 sin una CA MITM, prioriza keylogging más `tcpdump` externo ([Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/)). Usa `NODE_OPTIONS="--tls-keylog=..."` en Node.js, `go_tls_keylog.bt` (vía `.gopclntab` o `go_ebpf_pie_xref` en `agy`) en agentes Go sin símbolos, o `ecapture` en modo keylog para OpenSSL/BoringSSL, y descifra el PCAP en `tshark`. En Rustls estático sin símbolos (`codex`, `openshell`), utiliza `.gnu_debuglink`, una compilación local sin strip o una pasarela MITM de pruebas si no hay fijado de certificados.
+2. Captura todos los paquetes desde fuera del namespace del sandbox con `sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/stage2.pcap -- <comando-agente>` (`OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')`; `--nat` activa NAT temporal y DNS externo para que `127.0.0.53` de `systemd-resolved` no rompa las consultas dentro del namespace aislado).
+3. Para inspeccionar cargas cifradas de Fase 2 sin una CA MITM, prioriza keylogging más `tcpdump` externo ([Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/)). Usa `NODE_OPTIONS="--tls-keylog=..."` en Node.js, `go_tls_keylog.bt` (vía `.gopclntab` o `go_ebpf_pie_xref` de `elfscan` en `agy`) en agentes Go sin símbolos, o `ecapture` en modo keylog para OpenSSL/BoringSSL, y descifra el PCAP en `tshark`. En Rustls estático sin símbolos (`codex`, `openshell`), utiliza `.gnu_debuglink`, una compilación local sin eliminar símbolos o una pasarela MITM de pruebas si no hay fijado de certificados.
 4. Prueba flujos reales completos: inicio de sesión y refresco OAuth, llamadas a APIs en la nube, un prompt con herramienta del Flujo 3 (`web_search`/`url_context`), un servidor MCP remoto y al menos 60 segundos de espera tras iniciar sesión para detectar módulos diferidos del Flujo 6.
 
 ## De auditorías en un host a telemetría de flota (OTel GenAI, JA4 y canales encubiertos)
@@ -90,7 +90,7 @@ Las auditorías en un equipo demuestran cómo actúa un binario durante la revis
 
 - Atribución entre capas (OpenTelemetry GenAI + registros PEP): propaga los atributos OpenTelemetry GenAI (`gen_ai.conversation.id`, `gen_ai.agent.id`, `gen_ai.tool.name`, `gen_ai.tool.call.id`) desde el ejecutor y la pasarela LLM, y crúzalos con la atribución de red de Nivel 1/2 (credenciales `srt.<base64(cmd)>`, `attribution_token` de Codex, telemetría eBPF por cgroup y registros de pasarela) para enlazar cada paquete bloqueado con el turno y la herramienta que lo disparó.
 - Huellas TLS JA4 sin MITM: una huella JA4 (`t`/`q` TCP frente a QUIC, versión TLS, `d`/`i` SNI frente a IP literal, ALPN y hashes ordenados) resiste la aleatorización TLS GREASE donde fallaba JA3. Comparar JA4 en la pasarela distingue Go `crypto/tls`, Rustls, Node/OpenSSL, Chromium y `curl` sin descifrar TLS, detectando agentes no autorizados, conexiones a IPs literales (`i`) o subprocesos inesperados.
-- Detección continua de canales encubiertos y Flujo 6 diferido: donde los dominios de desarrollo siguen abiertos, alerta sobre alta entropía en etiquetas DNS o picos de `NXDOMAIN`, compara los destinos de arranque frente a régimen estable por versión (detectando activaciones tras login como Umber Finch) y marca salidas nuevas hacia dominios recién devueltos por una respuesta no fiable del Flujo 3 o 4.
+- Detección continua de canales encubiertos y Flujo 6 diferido: donde los dominios de desarrollo siguen abiertos, alerta sobre alta entropía en etiquetas DNS o picos de `NXDOMAIN`, compara los destinos de arranque frente a régimen estable por versión (detectando activaciones tras iniciar sesión como Umber Finch) y marca salidas nuevas hacia dominios recién devueltos por una respuesta no fiable del Flujo 3 o 4.
 
 ## Criterio de transparencia
 

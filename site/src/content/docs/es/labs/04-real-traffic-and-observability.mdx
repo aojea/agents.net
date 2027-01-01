@@ -102,14 +102,14 @@ Intercepta `kprobe:tcp_v4_connect`, `kprobe:tcp_v6_connect`, `kprobe:udp_sendmsg
 
 ## Paso 5. Captura el tráfico real fuera del sandbox con `tcpdump` (con `sudo`)
 
-Localiza primero la interfaz de salida de tu host (`OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')`) y ejecuta [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh) para ver nombres DNS completos, SNI de TLS, QUIC (UDP 443) y sockets directos desde fuera del namespace de red del agente (ajusta `NETNS_DNS=<ip>` si tu red corporativa bloquea `1.1.1.1`):
+Localiza primero la interfaz de salida de tu host (`OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')`) y ejecuta [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh) para ver nombres DNS completos, SNI de TLS, QUIC (UDP 443) y sockets directos desde fuera del namespace de red del agente (ajusta `NETNS_DNS=<ip>` si tu red corporativa bloquea `1.1.1.1`):
 
 ```bash
 # Captura sin salida a internet (sin NAT; registra cada intento de salida)
 sudo bash probes/observability/capture_netns_tcpdump.sh /tmp/agent-stage2.pcap -- <comando-agente>
 
 # Captura real de Fase 2 con internet (activa NAT temporal en $OUT_IF + DNS y vuelve a $SUDO_USER)
-OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent-stage2.pcap -- <comando-agente>
 ```
 
@@ -123,7 +123,7 @@ Ejecuta los Pasos 1 a 3 sin privilegios de administrador:
 bash probes/observability/verify_blindspots.sh | grep -E 'Operation not permitted|trap hits|30-sslsniff_libssl_uprobe'
 ```
 
-La salida confirmará `Operation not permitted` sobre `PR_SET_DUMPABLE=0`, `0` frente a `1` conexiones recibidas en la evasión por `TracerPid` y el estado `COVERED` frente a `BLIND` de tus binarios instalados.
+La salida confirmará `Operation not permitted` sobre `PR_SET_DUMPABLE=0`, `0` frente a `1` conexiones recibidas en la evasión por `TracerPid` y el estado `COVERED` frente a `BLIND` de tus binarios instalados (pasa un binario estático como `$(command -v go)` como argumento adicional para ver un caso `BLIND` junto a los `COVERED`).
 
 ## Limpieza y conclusión
 

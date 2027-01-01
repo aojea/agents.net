@@ -12,7 +12,7 @@ Entre el 15 y el 27 de diciembre de 2026, Anthropic incluyó sin aviso un módul
 
 Técnicamente, Umber Finch no era un rootkit de kernel: se ejecutaba con los privilegios normales de usuario dentro de la aplicación Electron, sin tocar el núcleo del sistema operativo. Aun así, desde el punto de vista de la auditoría de red de agentes, su forma de activarse desmonta una de las suposiciones más habituales al probar clientes de IA.
 
-## Por qué una auditoría corta con servidor falso no lo habría visto
+## Por qué una auditoría corta con servidor local de pruebas no lo habría visto
 
 En nuestras auditorías de Fase 1 (`codex`, `opencode`, `agy`, `gemini-cli`), apuntar el cliente a un servidor de pruebas en `127.0.0.1` (o arrancarlo en frío tras un proxy `CONNECT` local) destapó de inmediato el tráfico de arranque del Flujo 6 (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com` y el autoactualizador en Cloud Run de `agy`).
 
@@ -22,12 +22,12 @@ Umber Finch actuaba de forma muy distinta según los análisis publicados y la r
 2. Desbloqueo remoto unos 30 segundos tras iniciar sesión: los servidores de Anthropic enviaban la clave de descifrado mediante una opción remota del Flujo 6 solo a una fracción de cuentas autenticadas reales (menos del 10 % de cuentas Free, Pro, Max y Ultra; Anthropic indicó que quedaron fuera Enterprise, Team y API).
 3. Recolección detallada del equipo y su red: una vez desbloqueado, ejecutaba más de 150 consultas locales (GUID de máquina, claves del chip TPM, estado de BitLocker, Secure Boot y antivirus, puertos abiertos y tablas de IP, rutas, proxy, DNS y VPN). Además registraba un contador de actividad de teclado/ratón de 5 segundos y subía el informe por el Flujo 6.
 
-Si pasas una prueba de Fase 1 de cinco segundos con un servidor falso sobre una aplicación diseñada así, no verás ni una sola consulta local sospechosa ni ninguna subida de telemetría. El módulo solo despierta tras un inicio de sesión real que recibe una señal del servidor después de pasar la ventana inicial de arranque.
+Si pasas una prueba de Fase 1 de cinco segundos con un servidor local de pruebas sobre una aplicación diseñada así, no verás ni una sola consulta local sospechosa ni ninguna subida de telemetría. El módulo solo despierta tras un inicio de sesión real que recibe una señal del servidor después de pasar la ventana inicial de arranque.
 
 ## Demostración conceptual frente al confinamiento del Flujo 6 en binarios reales
 
 <Aside type="note" title="Ejemplo didáctico, no captura en vivo de Umber Finch">
-  Anthropic retiró `umber-finch.bin` en diciembre de 2026. El script [`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py) es un pequeño ejemplo local didáctico para mostrar cómo un indicador remoto permanece inactivo sin autenticación y recibe `403` tras un proxy con denegación por defecto. Para auditar telemetría **real** del Flujo 6 en binarios auténticos (como `agy --bg-updater` o `codex` hacia `ab.chatgpt.com`), envuelve el binario real con `capture_netns_tcpdump.sh` del [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/) o con `srt`.
+  Anthropic retiró `umber-finch.bin` en diciembre de 2026. El script [`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py) es un pequeño ejemplo local didáctico para mostrar cómo un indicador remoto permanece inactivo sin autenticación y recibe `403` tras un proxy con denegación por defecto. Para auditar telemetría y catálogos **reales** del Flujo 6 en binarios auténticos (como `codex` hacia `ab.chatgpt.com`, `opencode` hacia `models.opencode.ai`, o `gemini` y `agy` hacia `play.googleapis.com`), envuelve el binario real con `capture_netns_tcpdump.sh` del [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/) o con `srt`.
 </Aside>
 
 <TerminalCast src="/casts/case-studies-validation.cast" title="Reparto Flujo 1/2 en ARTEX y demo de Flujo 6 diferido" posterSec={3.11} lang="es" />
@@ -63,14 +63,14 @@ Para comprobar el confinamiento del Flujo 6 sobre un binario de agente real en L
 
 ```bash
 # Comprobación real del Flujo 6 sobre un binario auténtico tras iniciar sesión
-OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/flow6-live.pcap -- <comando-agente-real>
 ```
 
 ## Qué cambia esto en tu auditoría y en tu postura de seguridad
 
 1. Conserva los servidores de prueba de Fase 1 para validar rápidamente el cliente local sin gastar APIs, y complétalos siempre con capturas de Fase 2 durante sesiones autenticadas reales de varios minutos (consulta [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) y el [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/)).
-2. Asume que cualquier aplicación de escritorio de código cerrado puede activar telemetría latente del Flujo 6 desde el servidor mediante opciones remotas (feature flags). Una revisión única el día de la instalación caduca en cuanto el proveedor activa un indicador remoto.
+2. Da por hecho que cualquier aplicación de escritorio de código cerrado puede activar telemetría latente del Flujo 6 desde el servidor mediante opciones remotas (feature flags). Una revisión única el día de la instalación caduca en cuanto el proveedor activa un indicador remoto.
 3. Aplica denegación por defecto en una frontera externa al proceso del agente (para que cualquier receptor de telemetría desconocido reciba `403` aunque se desbloquee en remoto) y mantén las credenciales sensibles, el acceso al TPM y la red corporativa separados del entorno donde se ejecuta el agente.
 4. Vigila la multiplexación del Flujo 6 en el mismo dominio: si un proveedor envía telemetría al mismo host que la inferencia del Flujo 1 (por ejemplo, `api.anthropic.com/v1/telemetry` junto a `/v1/messages`), una lista blanca L4/SNI por dominio no distingue ambos flujos. Cortar la telemetría sin romper la inferencia exige fijar rutas L7 en una [pasarela LLM](/agents.net/es/stack/llm-gateways/) de origen virtual.
 

@@ -48,6 +48,10 @@ env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_
 
 echo "Flow 1 hits through LLM proxy: $(wc -l < "${WORKDIR}/llm_proxy.log")"
 echo "Flow 2 direct hits on target (bypassed LLM proxy): $(wc -l < "${WORKDIR}/target.log")"
+if ! unshare -Urn true 2>/dev/null; then
+  echo "error: unshare -Urn failed (check Ubuntu AppArmor userns policy)" >&2
+  exit 1
+fi
 unshare -Urn sh -c "curl --noproxy '*' -sS --max-time 1 http://127.0.0.1:${TARGET_PORT}/blocked >/dev/null 2>&1" \
   && echo "UNEXPECTED: netns reached target" \
   || echo "Isolated empty netns worker -> target: BLOCKED (host IP leak closed)"

@@ -66,12 +66,12 @@ const isEs = lang === 'es';
     <!-- Pipeline steps inside gateway -->
     <rect x="308" y="78" width="278" height="52" rx="5" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1" />
     <text x="318" y="97" fill="var(--diag-emerald)" font-size="9.6" font-weight="700" class="mono">{isEs ? '1. AUTENTICACIÓN Y AUTORIZACIÓN' : '1. AUTHN & AUTHORIZATION'}</text>
-    <text x="318" y="114" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'SPIFFE / OIDC / Biscuit · XAccessPolicy · cuota' : 'SPIFFE / OIDC / Biscuit · model & spend policy'}</text>
+    <text x="318" y="114" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'SPIFFE / OIDC / Biscuit · XAccessPolicy · cuota' : 'SPIFFE / OIDC / Biscuit · XAccessPolicy · quota'}</text>
 
     <rect x="308" y="140" width="278" height="56" rx="5" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1" />
-    <text x="318" y="159" fill="var(--diag-rose)" font-size="9.6" font-weight="700" class="mono">{isEs ? '2. FILTRO DE FLUJO 3 Y DLP' : '2. FLOW 3 TOOL STRIP & DLP'}</text>
-    <text x="318" y="176" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'Elimina web_search, web_fetch, url_context y' : 'Strips web_search, web_fetch, url_context &'}</text>
-    <text x="318" y="190" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'MCP remoto no aprobado; aplica DLP' : 'unapproved remote MCP; runs prompt DLP'}</text>
+    <text x="318" y="159" fill="var(--diag-rose)" font-size="9.6" font-weight="700" class="mono">{isEs ? '2. LISTA BLANCA FLUJO 3 Y DLP' : '2. FLOW 3 ALLOWLIST & DLP'}</text>
+    <text x="318" y="176" fill="var(--diag-muted)" font-size="9.2">{isEs ? 'Solo herramientas cliente; bloquea web_search,' : 'Allowlists client tools only; blocks web_search,'}</text>
+    <text x="318" y="190" fill="var(--diag-muted)" font-size="9.2">{isEs ? 'web_fetch, url_context y MCP remoto; aplica DLP' : 'web_fetch, url_context & remote MCP; runs DLP'}</text>
 
     <rect x="308" y="206" width="278" height="62" rx="5" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1" />
     <text x="318" y="225" fill="var(--diag-blue)" font-size="9.6" font-weight="700" class="mono">{isEs ? '3. TRADUCCIÓN Y FIRMA DE CREDENCIALES' : '3. CREDENTIAL TRANSLATION & SIGNING'}</text>
@@ -115,9 +115,9 @@ const isEs = lang === 'es';
   </svg>
   <figcaption>
     {isEs ? (
-      <>Una pasarela LLM y de agentes separa la identidad del sandbox de las credenciales del proveedor MaaS, elimina herramientas del Flujo 3 no autorizadas y enruta tráfico hacia nubes o pools GPU propios sin instalar una CA MITM dentro del agente.</>
+      <>Una pasarela LLM y de agentes separa la identidad del sandbox de las credenciales del proveedor MaaS, restringe el Flujo 3 mediante listas blancas y enruta tráfico hacia nubes o pools GPU propios sin instalar una CA MITM dentro del agente.</>
     ) : (
-      <>An LLM and agent gateway decouples sandbox identity from upstream MaaS credentials, strips unauthorized Flow 3 tools, and routes across cloud providers or self-hosted GPU pools without installing a MITM CA inside the agent.</>
+      <>An LLM and agent gateway decouples sandbox identity from upstream MaaS credentials, restricts Flow 3 with positive tool allowlists, and routes across cloud providers or self-hosted GPU pools without installing a MITM CA inside the agent.</>
     )}
   </figcaption>
 </figure>

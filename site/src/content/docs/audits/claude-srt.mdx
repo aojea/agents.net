@@ -94,7 +94,7 @@ Running `srt proxy --help` confirmed Anthropic's decoupled proxy architecture (`
 ```
 
 - Accepts inherited socket descriptors (`--listen-fd`, `--decider-fd` or `--decider-in`/`--decider-out`, `--lifeline-fd`) so an external orchestrator can keep policy decisions outside the proxy.
-- Supports MITM TLS termination via `--ca-fd` (reading key and certificate PEM from an inherited fd, never a CLI flag) and response header stripping (`--strip-response-header`), enabling out-of-process credential injection.
+- Supports MITM TLS termination via `--ca-fd` (reading key and certificate PEM from an inherited fd, never a CLI flag) and response header stripping (`--strip-response-header`) so an outer proxy can inject credentials outside the sandbox.
 - Refuses to bind non-loopback interfaces unless `--listen-any-interface` is explicitly passed.
 
 From pinned upstream source inspection of `anthropics/claude-code` (`v2.1.358`, commit `61e21849`):
@@ -109,9 +109,10 @@ We ran `srt 0.0.83` live on Linux and audited `claude-code v2.1.358` from pinned
 
 - Tested live: `@anthropic-ai/sandbox-runtime@0.0.83` (`bwrap 0.12.0`, `socat 1.8.1.3`, `ripgrep 16.0.0`)
 - Inspected upstream source: `anthropics/sandbox-runtime` (`v0.0.84`, HEAD `47408b1994099a3c42dbb849e95d225dbfabaf2b`) and `anthropics/claude-code` (`v2.1.358`, HEAD `61e218495f78cdec575191107a6e0478d56b6d37`)
-- Reproducible script: [`probes/claude-srt/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/claude-srt/run_audit.sh)
+- Reproducible script: [`probes/claude-srt/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/claude-srt/run_audit.sh) (requires a checkout of the `site` branch, `bwrap`, `socat`, `rg`, `strace`, `python3`, and `curl`; on Ubuntu 24.04+, AppArmor must permit unprivileged user namespaces)
 
 ```bash
+git clone --branch site --single-branch https://github.com/aojea/agents.net && cd agents.net
 SRT_BIN=/path/to/srt bash probes/claude-srt/run_audit.sh
 ```
 

@@ -30,6 +30,43 @@ Every architectural principle in this guide (separating node confinement from L7
 | L7 LLM & agent gateways (Tier 2) | Envoy AI Gateway, `agentgateway`, LiteLLM, Kong / APISIX AI, Cloudflare AI Gateway, AWS Bedrock AgentCore, Azure AI Foundry, Vertex AI Model Armor | Self-hosted gateways keep keys inside your VPC and let you enforce custom CEL/WASM allowlists on Flow 3 and MCP; managed cloud gateways cut ops burden at the cost of provider lock-in |
 | Cross-network identity & delegation | SPIFFE/SPIRE + OAuth RFC 8693 / IETF Transaction Tokens, Tailscale / WireGuard overlays, `google/agentmesh` + Eclipse Biscuit | SPIFFE + OAuth/Transaction Tokens align with existing enterprise IAM and IdPs; Eclipse Biscuit adds zero-round-trip offline attenuation, with trade-offs in verifier SDK adoption and revocation list propagation |
 
+## Practical Kubernetes baseline today (before KEP-6313 GA)
+
+While IP-less Pods (`KEP-6313`) move toward general availability, cluster operators can enforce a strong default-deny baseline on standard Kubernetes today by pairing a hardened `Pod` spec (`automountServiceAccountToken: false`, `RuntimeDefault` seccomp, dropped capabilities) with an egress `NetworkPolicy` that blocks IMDS, EKS Pod Identity, and private CIDRs except your Tier 2 gateway:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: agent-worker
+  labels: { app: agent-worker }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+  - name: agent
+    image: registry.internal/agent:pinned@sha256:...
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: { drop: ["ALL"] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-egress-pep-only
+spec:
+  podSelector: { matchLabels: { app: agent-worker } }
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ai-gateway } }, podSelector: { matchLabels: { app: tier2-pep } } }]
+    ports: [{ protocol: TCP, port: 8443 }]
+```
+
+Because `egress` permits only TCP `8443` to the `tier2-pep` namespace (with no `UDP/53` or public CIDR rule), direct dials to `169.254.169.254`, `169.254.170.23`, RFC 1918 peers, and the public internet fail closed at the CNI layer.
+
 ## High availability, break-glass, and FinOps
 
 Architecture diagrams look clean on paper until a gateway upgrade, an urgent incident, or an AWS NAT Gateway bill hits production.
@@ -46,7 +83,7 @@ A prompt-injected agent stuck in a loop can exhaust shared infrastructure even w
 
 - Enforce per-sandbox caps on concurrent sockets, DNS queries per second, and egress bandwidth.
 - Isolate untrusted agent egress onto **dedicated NAT public IP pools** separate from corporate or production API egress IPs, so an agent probing external sites cannot get your production NAT IPs blocklisted by third-party WAFs.
-- Watch cloud SNAT ephemeral port ceilings (AWS NAT Gateway caps at ~55,000 simultaneous connections per destination IP:port; Cloud NAT allocates fixed ports per VM). Long-lived SSE, WebSocket, and MCP streams hold SNAT slots open for minutes.
+- Watch cloud SNAT ephemeral port ceilings (AWS NAT Gateway caps at ~55,000 simultaneous connections per destination IP:port per Elastic IP; GCP Cloud NAT allocates fixed ports per VM unless Dynamic Port Allocation is enabled). Long-lived SSE, WebSocket, and MCP streams hold SNAT slots open for minutes.
 
 ### Latency, throughput, and cloud egress cost trade-offs
 
@@ -97,7 +134,7 @@ Single-host `strace` proves how an agent behaves during evaluation; fleet securi
     "policy_version": "egress-2026-12-31.4",
     "rule_id": "deny-flow3-cloud-fetch",
     "decision": "DENY",
-    "proxy_status": "llm-gateway; error=flow3_tool_blocked; details=\"url_context disallowed\"",
+    "proxy_status": "llm-gateway; error=http_request_denied; details=\"flow3_tool_blocked: url_context disallowed\"",
     "termination_reason": "policy_denied"
   },
   "metrics": {
@@ -108,8 +145,18 @@ Single-host `strace` proves how an agent behaves during evaluation; fleet securi
 }
 ```
 
-Record structured `Proxy-Status` headers (RFC 9209) alongside L7 policy rule IDs: use standard RFC 9209 error types such as `error=destination_ip_prohibited` for L4/anti-SSRF blocks (`HTTP 502`) and explicit policy details for L7 Flow 3 denials (`HTTP 403`).
+Record structured `Proxy-Status` headers (RFC 9209) alongside L7 policy rule IDs: use standard RFC 9209 error types such as `error=destination_ip_prohibited` for L4/anti-SSRF blocks (`HTTP 502`) and `error=http_request_denied` (RFC 9209 §2.3.17) with explicit policy details for L7 Flow 3 denials (`HTTP 403`).
 
 Mandatory redaction rules for general SIEM indexes: never log raw `Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`, `Cookie`, `Poppy-Session`, or unredacted prompt/response bodies in the network access log. Store DLP payload captures separately in an encrypted, access-controlled vault with short retention.
+
+## Five-step incident containment runbook
+
+When SIEM alerts fire on a suspected prompt injection, rogue MCP server, or blocked Flow 3/6 exfiltration attempt:
+
+1. Revoke identity and tear down live streams: add the actor's Biscuit `revocation_id` (or OAuth token) to Tier 2 revocation lists and actively reset open SSE, WebSocket, gRPC, and HTTP/2 `CONNECT` streams (TCP `RST` / `RST_STREAM`).
+2. Freeze or terminate the sandbox without losing evidence: stop the container or Pod from issuing further traffic while preserving Tier 2 PEP logs, gateway access logs, and OpenTelemetry `gen_ai.conversation.id` traces.
+3. Rotate exposed credentials: rotate any API key, OAuth refresh token, or short-lived cloud session that could have entered the sandbox environment or been forwarded to a downstream MCP/A2A hop.
+4. Pivot across all six flows: correlate `trace_id`, `gen_ai.conversation.id`, and `ja4` across Flows 1 through 6, checking for Flow 3 provider fetches, Flow 5 Markdown image renders in viewer browsers, and storage or Git-branch writes.
+5. Tighten policy before re-enabling: pin or remove the offending MCP server schema hash, add the missed path or Flow 3 tool rule to the gateway allowlist, and replay the trigger in Stage 1/2 staging before resuming automation.
 
 Next: inspect one concrete open-source reference implementation of Two-Tier IP-less isolation and cross-network delegation in [Two-Tier isolation and Agent Mesh](/agents.net/architecture/overview/).

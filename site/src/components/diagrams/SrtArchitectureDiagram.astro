@@ -26,8 +26,8 @@ const es = lang === 'es';
     <!-- Child process -->
     <rect x="32" y="58" width="328" height="90" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
     <text x="46" y="80" fill="var(--diag-text)" font-size="12.5" font-weight="600">{es ? 'Comando hijo (con seccomp)' : 'Sandboxed child command'}</text>
-    <text x="46" y="100" fill="var(--diag-muted)" font-size="10.5" class="mono">CapEff=0  NoNewPrivs=1  Seccomp=2</text>
-    <text x="46" y="118" fill="var(--diag-rose)" font-size="10.5" class="mono">AF_UNIX: EPERM   AF_VSOCK: EPERM</text>
+    <text x="46" y="100" fill="var(--diag-muted)" font-size="10.5" class="mono">CapEff=0 · NoNewPrivs=1 · Seccomp=2</text>
+    <text x="46" y="118" fill="var(--diag-rose)" font-size="10.5" class="mono">AF_UNIX: EPERM · AF_VSOCK: EPERM</text>
     <text x="46" y="136" fill="var(--diag-amber)" font-size="10" class="mono">{es ? 'hereda env padre (HTTP_PROXY + claves)' : 'inherits parent env (HTTP_PROXY + keys)'}</text>
 
     <!-- Direct egress blocked -->
@@ -69,8 +69,8 @@ const es = lang === 'es';
     <rect x="670" y="198" width="178" height="96" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" />
     <text x="682" y="220" fill="var(--diag-rose)" font-size="12" font-weight="600">{es ? 'Bloqueado (403)' : 'Blocked (403)'}</text>
     <text x="682" y="240" fill="var(--diag-text)" font-size="10.8" class="mono">blocked.example.com</text>
-    <text x="682" y="260" fill="var(--diag-muted)" font-size="10.5">{es ? '127.0.0.1 e IMDS fuera' : '127.0.0.1 and IMDS'}</text>
-    <text x="682" y="276" fill="var(--diag-muted)" font-size="10.5">{es ? 'si no están permitidos' : 'denied unless allowed'}</text>
+    <text x="682" y="260" fill="var(--diag-muted)" font-size="10.5">{es ? '127.0.0.1 e IMDS' : '127.0.0.1 and IMDS'}</text>
+    <text x="682" y="276" fill="var(--diag-muted)" font-size="10.2">{es ? 'bloqueados (guardia v0.0.84+)' : 'blocked (v0.0.84+ guard)'}</text>
 
     <!-- Clean orthogonal Unix socket bridge across namespace boundary -->
     <path d="M 360 226 L 418 226 L 418 112 L 474 112" fill="none" stroke="var(--diag-teal)" stroke-width="2" marker-end="url(#srt-arrow-ok)" />

@@ -24,7 +24,7 @@ To see why that happens across different harnesses, start with the kernel primit
 On Linux, an agent or its child shell reaches the network by calling `socket(domain, type, protocol)` and then `connect()`, `sendto()`, or `bind()`. Three address families matter most during an audit:
 
 - `AF_INET` and `AF_INET6` carry IPv4 and IPv6 traffic (TCP, UDP, ICMP, raw sockets). They are governed by the process's network namespace (`netns`), routing table, and netfilter or eBPF hooks.
-- `AF_UNIX` uses filesystem paths or the abstract namespace. A filesystem Unix socket ignores `netns` completely: if a bind mount exposes `/var/run/docker.sock` or a host proxy socket inside an empty `netns`, the child can still connect unless `seccomp` or mount isolation stops it.
+- `AF_UNIX` uses filesystem paths or the abstract namespace. A filesystem Unix socket ignores `netns` completely: if a bind mount exposes `/var/run/docker.sock` or a host proxy socket inside an empty `netns`, the child can still connect unless `seccomp`, mount isolation, or recent Landlock socket scoping (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` in ABI v6+ and `LANDLOCK_ACCESS_FS_RESOLVE_UNIX` in ABI v9+) stops it.
 - `AF_VSOCK` bypasses the IP stack in VM setups (Firecracker, Kata, Apple Virtualization). If a VM guest shares a vsock port with a host daemon, IP firewalls never see those bytes.
 
 ## Five common isolation models
@@ -49,7 +49,7 @@ Functional trade-off: tools that ignore `HTTP_PROXY` fail closed (cannot connect
 
 ### Model 3. OS syscall and Mandatory Access Control (MAC) filters on the host `netns`
 
-On macOS, `sandbox-exec` (officially deprecated by Apple, though still used by Seatbelt-based CLIs) filters `network-outbound`, `network-inbound`, and `network-bind` by IP and port in the kernel without Linux namespaces. Because Seatbelt cannot filter DNS names, `*-proxied` profiles pin outbound connections to `localhost:<port>`.
+On macOS, `sandbox-exec` (officially deprecated by Apple, though still used by Seatbelt-based CLIs) filters `network-outbound`, `network-inbound`, and `network-bind` in the kernel without Linux namespaces. Its `ip` predicate accepts only `localhost` or `*` (plus protocol and port), never arbitrary remote IPs, CIDRs, or DNS names, which is why `*-proxied` profiles pin outbound connections to `localhost:<port>`.
 
 On Linux, Landlock ABI v4 to v9 (Linux `6.7+`) restricts TCP `bind` and `connect` by port only (leaving UDP 53 DNS exfiltration and UDP 443 QUIC open), while Landlock ABI v10 (Linux `7.2+`) added UDP port rules (`LANDLOCK_ACCESS_NET_BIND_UDP` and `LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP`). Even on ABI v10+, Landlock filters by port number only, never by IP address or DNS name, so allowing port 443 or 53 cannot restrict destination hosts without a proxy or `netns`. Likewise, intercepting `connect()` with `SECCOMP_RET_USER_NOTIF` and returning `CONTINUE` has a classic multithreaded Time-of-Check to Time-of-Use (TOCTOU) race:
 
@@ -57,7 +57,7 @@ On Linux, Landlock ABI v4 to v9 (Linux `6.7+`) restricts TCP `bind` and `connect
 2. The supervisor inspects `sockaddr`, approves it, and replies `CONTINUE`.
 3. Before the kernel copies `sockaddr`, Thread 2 overwrites that same memory buffer with `169.254.169.254` or `127.0.0.1`.
 
-Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD`. Also note `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) and `IORING_OP_SOCKET` (Linux `>= 5.19`) execute in kernel async workers without calling `socket()` or `connect()`. Any `seccomp` filter blocking `AF_UNIX`, `AF_VSOCK`, or `connect()` in Model 2 or Model 3 must also block `io_uring_setup` (`425`), `io_uring_enter` (`426`), and `io_uring_register` (`427`) (or set `kernel.io_uring_disabled=2`).
+Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD` using `SECCOMP_ADDFD_FLAG_SETFD` (atomically replacing the child's target socket FD and completing `connect()` with return value `0`). Also note `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) and `IORING_OP_SOCKET` (Linux `>= 5.19`) execute in kernel async workers without calling `socket()` or `connect()`. Any `seccomp` filter blocking `AF_UNIX`, `AF_VSOCK`, or `connect()` in Model 2 or Model 3 must also block `io_uring_setup` (`425`), `io_uring_enter` (`426`), and `io_uring_register` (`427`) (or set `kernel.io_uring_disabled=2`).
 
 Security breaks when: a profile leaves UDP open, allows wildcard local binds, or exposes debug ports like `localhost:9229`.
 
@@ -77,7 +77,7 @@ Security breaks when: raw literal IP connections are permitted past the syntheti
 
 ## Linux, macOS, and Windows/WSL2 differences
 
-Linux network namespaces are not available natively on macOS or Windows laptops. Knowing what each operating system actually enforces prevents false confidence across mixed engineering fleets:
+Linux network namespaces are not available natively on macOS or Windows laptops. Knowing what each operating system enforces prevents false confidence across mixed engineering fleets:
 
 | Operating system | Native network primitive | Key limitation or escape path | Practical boundary |
 | --- | --- | --- | --- |
@@ -104,7 +104,7 @@ When testing any sandbox on Linux (or WSL2), check these seven paths before trus
   1. **Why can a process inside an empty Linux `netns` still reach `/var/run/docker.sock` if that path is mounted?**
      Path-based `AF_UNIX` sockets are resolved through the filesystem mount namespace, not the network namespace. You must remove the mount or block `AF_UNIX` with `seccomp`.
   2. **Why is returning `CONTINUE` from `SECCOMP_RET_USER_NOTIF` on `connect()` unsafe for multithreaded agents?**
-     A sibling thread can overwrite the `sockaddr` bytes in shared memory between the supervisor's inspection and the kernel reading the address (TOCTOU). Injecting a supervisor-opened FD via `SECCOMP_IOCTL_NOTIF_ADDFD` eliminates the race.
+     A sibling thread can overwrite the `sockaddr` bytes in shared memory between the supervisor's inspection and the kernel reading the address (TOCTOU). Injecting a supervisor-opened FD via `SECCOMP_IOCTL_NOTIF_ADDFD` with `SECCOMP_ADDFD_FLAG_SETFD` (atomically replacing the child's target socket FD and returning `0`) eliminates the race.
 </details>
 
 ## Verify this yourself

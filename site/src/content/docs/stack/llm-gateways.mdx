@@ -63,7 +63,27 @@ Blocking provider-side tools by matching a few names (`web_fetch`, `google_searc
 - Alternate endpoints on the same origin: prefix-only routes let callers reach `/v1/messages/batches`, `/v1beta/files`, or `:batchGenerateContent` with the gateway's injected credential unless exact methods and paths are pinned.
 - Duplicate JSON keys: if a gateway's JSON parser keeps the first key while the upstream API keeps the last key (or vice versa), an attacker can smuggle a Flow 3 tool inside duplicate fields. Gateways should parse and re-serialize canonical JSON (or reject duplicate keys) before forwarding.
 
-The checked-in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demonstrates the allowlist pattern live on `agentgateway v1.9.0`: it pins exact paths via `path.exact` on Anthropic and Gemini (and an exact model regex on Bedrock), strips `anthropic-beta`, allows only client tools where `!has(t.type) || t.type == "custom"` on Anthropic (plus blocking top-level `mcp_servers`), and permits only `functionDeclarations` / `function_declarations` on Gemini.
+The checked-in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demonstrates this allowlist pattern live on `agentgateway v1.9.0` across four providers. It pins exact paths via `path.exact` on OpenAI (`/openai/v1/responses`) and Anthropic (`/anthropic/v1/messages`), while Gemini and Bedrock pin exact model and method paths via CEL `request.path.matches(...)`. On Anthropic it strips `anthropic-beta`, allows only client tools where `!has(t.type) || t.type == "custom"`, and blocks top-level `mcp_servers`. On Gemini it permits only `functionDeclarations` or `function_declarations`. On OpenAI `/v1/responses`, it blocks `/v1/files`, `/v1/batches`, and `/v1/containers` by exact path, requires `store == false` for ZDR, permits only client `function` tools, and unconditionally overwrites `authorization`:
+
+```yaml
+- name: openai-virtual-origin
+  matches:
+  - path:
+      exact: /openai/v1/responses
+    method: POST
+  policies:
+    authorization:
+      rules:
+      - |
+        apiKey.workload == "spiffe://corp/ns/ci/sa/review-bot" &&
+        json(request.body).model == "gpt-5" &&
+        has(json(request.body).store) && json(request.body).store == false &&
+        (!has(json(request.body).tools) ||
+         json(request.body).tools.all(t, has(t.type) && t.type == "function"))
+    requestHeaderModifier:
+      set:
+        authorization: "Bearer sk-openai-gateway-injected-demo"
+```
 
 ## Self-hosted GPU serving and inference clusters
 
@@ -77,13 +97,13 @@ Running open-weights models on your own GPUs removes third-party MaaS egress, ye
 
 Instead of testing a local toy script, run a real production gateway binary locally against live Anthropic, Google Gemini, and AWS Bedrock endpoints with zero root privileges and zero MITM CA.
 
-We checked in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) and [`probes/maas-gateway/probe_real_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_gateway.sh). The script downloads the pinned open-source Rust [`agentgateway`](https://github.com/agentgateway/agentgateway) release into `/tmp`, verifies its SHA-256 digest before execution, validates the YAML config, and forwards loopback virtual-origin paths over real TLS 1.3 to production upstreams:
+We checked in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) and [`probes/maas-gateway/probe_real_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_gateway.sh). The script downloads the pinned open-source Rust [`agentgateway`](https://github.com/agentgateway/agentgateway) release into `${XDG_CACHE_HOME:-$HOME/.cache}/agents-net`, verifies its SHA-256 digest before making it executable, validates the YAML config, and forwards loopback virtual-origin paths over real TLS 1.3 to production upstreams:
 
 - Binary pinned: `agentgateway` `v1.9.0` (git commit `c6589dd8a15c54e02eef3aed251ecf4656218124`, Rust `1.101.0`, `x86_64-unknown-linux-musl`, `aws-lc-rs`)
 - `agentgateway-linux-amd64` SHA-256: `7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c`
 - `agentgateway-linux-arm64` SHA-256: `7eeb2ae5cd373e01a01decff8372191011cecbde9134b63325a43246b6a42a8a`
 
-Run it on Linux (`amd64` or `arm64`; caches the verified binary under `/tmp/agentgateway-v1.9.0`):
+Run it on Linux (`amd64` or `arm64`; caches the verified binary under `${XDG_CACHE_HOME:-$HOME/.cache}/agents-net/agentgateway-v1.9.0`):
 
 ```bash
 bash probes/maas-gateway/probe_real_gateway.sh

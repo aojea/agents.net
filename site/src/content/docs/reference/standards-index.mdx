@@ -21,15 +21,16 @@ Every specification, working group, enhancement proposal, and CVE cited across `
 | [RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693) | Published RFC | OAuth 2.0 Token Exchange with `act` delegation chains across agents | [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
 | [RFC 8705](https://datatracker.ietf.org/doc/html/rfc8705) | Published RFC | Mutual-TLS client authentication and certificate-bound access tokens | [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
 | [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707) | Published RFC | Resource Indicators (`resource`/`aud` pinning to block token passthrough) | [Agent protocols](/agents.net/stack/agent-protocols/) |
+| [RFC 8785](https://datatracker.ietf.org/doc/html/rfc8785) | Published RFC | JSON Canonicalization Scheme (JCS) used for deterministic AP2 quote signing and canonical JSON | [Agent protocols](/agents.net/stack/agent-protocols/) |
 | [RFC 9396](https://datatracker.ietf.org/doc/html/rfc9396) | Published RFC | Rich Authorization Requests (RAR) for fine-grained action approvals | [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
-| [RFC 9421](https://datatracker.ietf.org/doc/html/rfc9421) | Published RFC | HTTP Message Signatures (used by UCP commerce requests and Web Bot Auth) | [Agent protocols](/agents.net/stack/agent-protocols/) |
+| [RFC 9421](https://datatracker.ietf.org/doc/html/rfc9421) & [RFC 9530](https://datatracker.ietf.org/doc/html/rfc9530) | Published RFC | HTTP Message Signatures (`Signature-Input`, `Signature`) paired with `Content-Digest` (used by UCP and Web Bot Auth) | [Agent protocols](/agents.net/stack/agent-protocols/) |
 | [RFC 9449](https://datatracker.ietf.org/doc/html/rfc9449) | Published RFC | Demonstrating Proof-of-Possession (DPoP) sender-constrained tokens | [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
 | [RFC 9474](https://datatracker.ietf.org/doc/html/rfc9474) | IRTF / CFRG Informational RFC | RSA Blind Signatures (`PS384`), used by PAP for privacy-preserving attestation | [Agent protocols](/agents.net/stack/agent-protocols/) |
 | [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) | Published RFC | OAuth 2.0 Protected Resource Metadata (`/.well-known/oauth-protected-resource`) | [Agent protocols](/agents.net/stack/agent-protocols/) |
 | [IETF WIMSE WG](https://datatracker.ietf.org/wg/wimse/about/) / [`draft-ietf-wimse-aims`](https://datatracker.ietf.org/doc/draft-ietf-wimse-aims/) | WG Draft | Workload Identity in Multi-System Environments (WIT/WPT and Agent Identity) | [Agent protocols](/agents.net/stack/agent-protocols/) |
 | [`draft-ietf-oauth-transaction-tokens`](https://datatracker.ietf.org/doc/draft-ietf-oauth-transaction-tokens/) | WG Draft | Short-lived immutable transaction context across multi-hop microservice/agent chains | [Topologies and ops](/agents.net/architecture/topologies-and-operations/) |
 | [`draft-ietf-oauth-client-id-metadata-document`](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) | WG Draft | URL-based Client ID Metadata Documents (CIMD) replacing DCR in MCP and PAP | [Agent protocols](/agents.net/stack/agent-protocols/) |
-| [IETF `webbotauth` WG](https://datatracker.ietf.org/wg/webbotauth/about/) / [`draft-meunier-webbotauth-httpsig-protocol`](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-httpsig-protocol/) | WG / Draft | Cryptographic web-agent identity (RFC 9421) for CDNs and WAFs without browser spoofing | [Browser and computer-use](/agents.net/stack/browser-and-computer-use/) |
+| [IETF `webbotauth` WG](https://datatracker.ietf.org/wg/webbotauth/about/) / [`draft-ietf-webbotauth-httpsig-protocol`](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/) | WG Draft | Cryptographic web-agent identity (RFC 9421) for CDNs and WAFs without browser spoofing | [Browser and computer-use](/agents.net/stack/browser-and-computer-use/) |
 | [IETF `aipref` WG](https://datatracker.ietf.org/wg/aipref/about/) | Working Group | Machine-readable AI crawling and content-usage preferences | [Agent protocols](/agents.net/stack/agent-protocols/) |
 
 ## IETF tunneling, DNS, addressing, and diagnostics
@@ -46,6 +47,7 @@ Every specification, working group, enhancement proposal, and CVE cited across `
 | [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) | Published RFC | Extended DNS Errors (EDE 15 `Blocked`) for structured DNS denials | [Two-Tier architecture](/agents.net/architecture/overview/) |
 | [RFC 9209](https://datatracker.ietf.org/doc/html/rfc9209) | Published RFC | `Proxy-Status` HTTP header for auditable egress PEP block reasons | [Topologies and ops](/agents.net/architecture/topologies-and-operations/) |
 | [RFC 9297](https://datatracker.ietf.org/doc/html/rfc9297), [RFC 9298](https://datatracker.ietf.org/doc/html/rfc9298), [RFC 9484](https://datatracker.ietf.org/doc/html/rfc9484) | Published RFC | MASQUE HTTP Datagrams, `connect-udp`, and `connect-ip` proxying | [Two-Tier architecture](/agents.net/architecture/overview/) |
+| [RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) | Published RFC | SVCB and `HTTPS` (Type 65) DNS records advertising HTTP/3 (`alpn=h3`) and ECH parameters | [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/) |
 
 ## CNCF, Kubernetes, Linux Foundation, and W3C specs
 
@@ -53,7 +55,7 @@ Every specification, working group, enhancement proposal, and CVE cited across `
 | --- | --- | --- | --- |
 | [KEP-6313 (`spec.podNetwork: Isolated`)](https://github.com/kubernetes/enhancements/issues/6313) | Kubernetes SIG Network (Alpha / In-flight) | Loopback-only Pods without CNI or Pod IP | [Two-Tier architecture](/agents.net/architecture/overview/) |
 | [KEP-4317 (`PodCertificate`)](https://github.com/kubernetes/enhancements/issues/4317) | Kubernetes (Stable / GA in v1.37) | Native short-lived X.509 mTLS identity for Pods | [Two-Tier architecture](/agents.net/architecture/overview/) |
-| [KEP-5823 (`Checkpoint/Restore`)](https://github.com/kubernetes/enhancements/issues/5823) & [KEP-5972 (`Dynamic Containers`)](https://github.com/kubernetes/enhancements/issues/5972) | Kubernetes (Proposal / Alpha) | Warm-pool resume and Envelope Pod multi-actor isolation | [Two-Tier architecture](/agents.net/architecture/overview/) |
+| [KEP-5823 (`Checkpoint/Restore`)](https://github.com/kubernetes/enhancements/issues/5823) & [KEP-5972 (`Dynamic Containers`)](https://github.com/kubernetes/enhancements/issues/5972) | Kubernetes (Proposal / Alpha) | Warm-pool resume and Dynamic Containers (building block toward Envelope Pods) | [Two-Tier architecture](/agents.net/architecture/overview/) |
 | [Gateway API Inference Extension (GAIE)](https://gateway-api-inference-extension.sigs.k8s.io/) & [Gateway API (GAIA)](https://gateway-api.sigs.k8s.io/) | Kubernetes SIG Network | `InferencePool`, EPP KV-cache routing, and `XAccessPolicy` for L7 agent traffic | [LLM gateways](/agents.net/stack/llm-gateways/), [Two-Tier architecture](/agents.net/architecture/overview/) |
 | [SPIFFE / SPIRE](https://spiffe.io/) | CNCF Graduated | Cryptographic workload identity (`spiffe://...`) across clusters and gateways | [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
 | [OpenTelemetry GenAI Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) | CNCF (Development) | `gen_ai.conversation.id`, `gen_ai.agent.id`, `gen_ai.tool.call.id` telemetry schema | [Audit methodology](/agents.net/audits/methodology/), [Topologies and ops](/agents.net/architecture/topologies-and-operations/) |
@@ -69,10 +71,18 @@ Every specification, working group, enhancement proposal, and CVE cited across `
 | Kernel primitive | Kernel / ABI version | Role in agent confinement and observability | Where covered |
 | --- | --- | --- | --- |
 | Linux network namespaces (`CLONE_NEWNET`) | Linux `>= 2.6.24` (unprivileged userns `>= 3.8`) | Empty routing table and isolated `127.0.0.1` closing direct TCP/UDP egress | [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) |
-| Landlock LSM (`ABI v4` TCP, `ABI v10` UDP) | Linux `>= 6.7` (TCP), `>= 7.x` (UDP) | Unprivileged path and port-only socket confinement (no IP or domain filter) | [Sockets and isolation](/agents.net/stack/sockets-and-isolation/) |
+| Landlock LSM (`ABI v4` TCP, `ABI v10` UDP) | Linux `>= 6.7` (TCP), `>= 7.2` (UDP) | Unprivileged path and port-only socket confinement (no IP or domain filter) | [Sockets and isolation](/agents.net/stack/sockets-and-isolation/) |
 | `seccomp_unotify` (`SECCOMP_IOCTL_NOTIF_ADDFD`) | Linux `>= 5.0` (`ADDFD >= 5.9`) | User-space syscall broker; `ADDFD` avoids `FLAG_CONTINUE` TOCTOU races | [Sockets and isolation](/agents.net/stack/sockets-and-isolation/) |
 | `io_uring` (`IORING_OP_CONNECT` / `IORING_OP_SOCKET`) | Linux `>= 5.5` (`CONNECT`), `>= 5.19` (`SOCKET`) | Async ring syscalls that bypass naive `connect()`-only seccomp filters | [Sockets and isolation](/agents.net/stack/sockets-and-isolation/) |
 | `PR_SET_DUMPABLE` and `TIOCSTI` (`dev.tty.legacy_tiocsti`) | Linux core / `>= 6.2` | Blocks same-UID `/proc/<pid>/environ` + `ptrace`, and tty keystroke injection | [Lab 3](/agents.net/labs/03-credential-boundaries/), [Lab 4](/agents.net/labs/04-real-traffic-and-observability/) |
+
+## Security and governance frameworks
+
+| Framework | Body / Release | Role in agentic networking reviews | Where covered |
+| --- | --- | --- | --- |
+| [NIST SP 800-207 (Zero Trust Architecture)](https://csrc.nist.gov/pubs/sp/800/207/final) | NIST (Published) | Workload identity and off-host Policy Enforcement Point (PEP) architecture replacing implicit host-network trust | [Threat model](/agents.net/stack/threat-model/), [Topologies and ops](/agents.net/architecture/topologies-and-operations/) |
+| [OWASP Top 10 for LLM (2025) & Agentic Applications](https://genai.owasp.org/) | OWASP (Active) | Maps `LLM01`/`LLM03`/`LLM06` and Agentic `ASI01` to `ASI04` risks to Flow 2/3/4 controls | [Threat model](/agents.net/stack/threat-model/) |
+| [MITRE ATLAS](https://atlas.mitre.org/) | MITRE (Active) | Adversarial AI techniques (`AML.T0051`, `AML.T0086`, `AML.T0110`) mapped to egress and MCP defenses | [Threat model](/agents.net/stack/threat-model/) |
 
 ## Referenced CVEs
 

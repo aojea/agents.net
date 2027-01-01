@@ -27,7 +27,7 @@ Run a 5-second Stage 1 mock test against an app designed like that and you will 
 ## Conceptual teaching demo vs. real-binary Flow 6 confinement
 
 <Aside type="note" title="Teaching illustration, not a live Umber Finch binary capture">
-  Anthropic removed `umber-finch.bin` in December 2026. The script below ([`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py)) is a small local teaching illustration showing how a server unlock flag stays silent during an unauthenticated check and gets blocked (`403`) once placed behind a default-deny egress allowlist proxy. To audit **real** background Flow 6 telemetry on live agent binaries (such as `agy --bg-updater` or `codex` dialing `ab.chatgpt.com`), wrap the real binary inside [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)'s `capture_netns_tcpdump.sh` or `srt`.
+  Anthropic removed `umber-finch.bin` in December 2026. The script below ([`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py)) is a small local teaching illustration showing how a server unlock flag stays silent during an unauthenticated check and gets blocked (`403`) once placed behind a default-deny egress allowlist proxy. To audit **real** background Flow 6 telemetry and catalog calls on live agent binaries (such as `codex` dialing `ab.chatgpt.com`, `opencode` dialing `models.opencode.ai`, or `gemini` and `agy` dialing `play.googleapis.com`), wrap the real binary inside [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)'s `capture_netns_tcpdump.sh` or `srt`.
 </Aside>
 
 <TerminalCast src="/casts/case-studies-validation.cast" title="ARTEX Flow 1/2 split and delayed Flow 6 teaching demo" posterSec={3.11} />
@@ -63,7 +63,7 @@ To verify real Flow 6 egress confinement against an actual agent binary on Linux
 
 ```bash
 # Real-binary Flow 6 check: watch every background host left open after login
-OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/flow6-live.pcap -- <real-agent-command>
 ```
 

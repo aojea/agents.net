@@ -29,7 +29,8 @@ const isEs = lang === 'es';
     <!-- Row 1: OpenAI -->
     <g transform="translate(16, 46)">
       <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.15" />
-      <rect width="178" height="58" rx="6" fill="var(--diag-blue-bg)" />
+      <path d="M 6 0 H 178 V 58 H 6 A 6 6 0 0 1 0 52 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-blue-bg)" />
+      <line x1="178" y1="0" x2="178" y2="58" stroke="var(--diag-blue)" stroke-opacity="0.35" stroke-width="1" />
       <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">OpenAI</text>
       <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">/v1/responses · SSE / WS</text>
 
@@ -46,7 +47,8 @@ const isEs = lang === 'es';
     <!-- Row 2: Anthropic -->
     <g transform="translate(16, 114)">
       <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-teal)" stroke-width="1.15" />
-      <rect width="178" height="58" rx="6" fill="var(--diag-teal-bg)" />
+      <path d="M 6 0 H 178 V 58 H 6 A 6 6 0 0 1 0 52 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-teal-bg)" />
+      <line x1="178" y1="0" x2="178" y2="58" stroke="var(--diag-teal)" stroke-opacity="0.35" stroke-width="1" />
       <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">Anthropic</text>
       <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">/v1/messages · SSE</text>
 
@@ -63,7 +65,8 @@ const isEs = lang === 'es';
     <!-- Row 3: Google Gemini / Vertex AI -->
     <g transform="translate(16, 182)">
       <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.15" />
-      <rect width="178" height="58" rx="6" fill="var(--diag-emerald-bg)" />
+      <path d="M 6 0 H 178 V 58 H 6 A 6 6 0 0 1 0 52 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-emerald-bg)" />
+      <line x1="178" y1="0" x2="178" y2="58" stroke="var(--diag-emerald)" stroke-opacity="0.35" stroke-width="1" />
       <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">Gemini / Vertex AI</text>
       <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">REST SSE / gRPC regional</text>
 
@@ -80,7 +83,8 @@ const isEs = lang === 'es';
     <!-- Row 4: AWS Bedrock -->
     <g transform="translate(16, 250)">
       <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-width="1.25" />
-      <rect width="178" height="58" rx="6" fill="var(--diag-amber-bg)" />
+      <path d="M 6 0 H 178 V 58 H 6 A 6 6 0 0 1 0 52 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-amber-bg)" />
+      <line x1="178" y1="0" x2="178" y2="58" stroke="var(--diag-amber)" stroke-opacity="0.35" stroke-width="1" />
       <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">AWS Bedrock</text>
       <text x="12" y="42" fill="var(--diag-muted)" font-size="9.2" class="mono">ConverseStream · EventStream</text>
 
@@ -97,7 +101,8 @@ const isEs = lang === 'es';
     <!-- Row 5: Azure OpenAI / AI Foundry -->
     <g transform="translate(16, 318)">
       <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-indigo)" stroke-width="1.15" />
-      <rect width="178" height="58" rx="6" fill="var(--diag-indigo-bg)" />
+      <path d="M 6 0 H 178 V 58 H 6 A 6 6 0 0 1 0 52 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-indigo-bg)" />
+      <line x1="178" y1="0" x2="178" y2="58" stroke="var(--diag-indigo)" stroke-opacity="0.35" stroke-width="1" />
       <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">Azure AI Foundry</text>
       <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">/deployments/&#123;id&#125; · SSE</text>
 
@@ -107,8 +112,8 @@ const isEs = lang === 'es';
       <text x="439" y="24" fill="var(--diag-text)" font-size="10.5">{isEs ? 'Azure RBAC por despliegue' : 'Azure RBAC per deployment'}</text>
       <text x="439" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Desactivar api-key por política' : 'Disable local api-key via Policy'}</text>
 
-      <text x="662" y="24" fill="var(--diag-emerald)" font-size="10">Azure Private Link</text>
-      <text x="662" y="42" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'Aislamiento VNet / regiones' : 'VNet isolation / regional pin'}</text>
+      <text x="662" y="24" fill="var(--diag-emerald)" font-size="10">Azure Private Link (VNet)</text>
+      <text x="662" y="42" fill="var(--diag-rose)" font-size="9.4" class="mono">bing_grounding · mcp</text>
     </g>
 
     <!-- Bottom takeaway strip (2 lines to prevent overflow in EN and ES) -->
@@ -125,7 +130,7 @@ const isEs = lang === 'es';
   </svg>
   <figcaption>
     {isEs ? (
-      <>Principales diferencias de red, autenticación y autorización entre proveedores MaaS habituales (sin ser una lista cerrada; el mismo análisis aplica a Fireworks, Together, Groq, DeepSeek o vLLM autoalojado).</>
+      <>Principales diferencias de red, autenticación y autorización entre proveedores MaaS habituales (sin ser una lista cerrada; el mismo análisis se aplica a Fireworks, Together, Groq, DeepSeek o vLLM autoalojado).</>
     ) : (
       <>Core networking, authentication, and authorization differences across common MaaS providers (not an exhaustive list; the same patterns apply to Fireworks, Together, Groq, DeepSeek, and self-hosted vLLM).</>
     )}

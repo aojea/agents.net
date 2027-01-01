@@ -10,13 +10,13 @@ import TerminalCast from '../../../../components/TerminalCast.astro';
 
 Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Método: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/)
 
-<Aside type="note" title="Gama de CLI de Google">
-Desde junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde Gemini CLI en Node.js hacia [Antigravity CLI (`agy`)](/agents.net/es/audits/antigravity-cli/) en Go, manteniendo `@google/gemini-cli` para clientes empresariales de Gemini Code Assist y uso con clave de API de pago. Auditamos ambos porque utilizan runtimes, pilas TLS y modelos de aislamiento distintos.
+<Aside type="note" title="Los dos CLI de Google">
+Entre mayo y junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde Gemini CLI en Node.js hacia [Antigravity CLI (`agy`)](/agents.net/es/audits/antigravity-cli/) en Go, manteniendo `@google/gemini-cli` para clientes empresariales de Gemini Code Assist y uso con clave de API de pago. Auditamos ambos porque utilizan runtimes, pilas TLS y modelos de aislamiento distintos.
 </Aside>
 
 ## Tres hallazgos principales (`gemini-cli 0.74.1`)
 
-1. Apuntar Gemini CLI a una API local falsa sigue disparando una conexión TLS de fondo a `play.googleapis.com`. Al ejecutar `gemini --skip-trust -p "say ok"` con `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<puerto>`, el cliente mandó un `POST` de `31.291` bytes con `x-goog-api-key` a nuestro servidor local y además resolvió y conectó a `play.googleapis.com` (`172.217.115.4:443`) para telemetría.
+1. Apuntar Gemini CLI a una API local de pruebas sigue disparando una conexión TLS de fondo a `play.googleapis.com`. Al ejecutar `gemini --skip-trust -p "say ok"` con `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<puerto>`, el cliente mandó un `POST` de `31.291` bytes con `x-goog-api-key` a nuestro servidor local y además resolvió y conectó a `play.googleapis.com` (`172.217.115.4:443`) para telemetría.
 2. La protección contra directorios sin confianza previa funciona de serie. Antes de abrir un solo socket en una carpeta nueva, Gemini CLI se detuvo (`Gemini CLI is not running in a trusted directory`), evitando cargar `.gemini/sandbox.bashrc` o perfiles `.sb` del proyecto hasta que el usuario confía en el directorio o pasa `--skip-trust`.
 3. Los perfiles Seatbelt de macOS incluidos permiten tráfico entrante en `localhost:9229` (o `*:*` en `permissive-open`), y `permissive-proxied` sigue autorizando `bind` en cualquier interfaz local (`*:*`). En Linux, el aislamiento de red es opcional mediante contenedores (`docker`/`podman`/`runsc` con `GEMINI_SANDBOX_PROXY_COMMAND` en el puerto `8877`) o aislamiento por herramienta con `bwrap` (`security.toolSandboxing`).
 
@@ -36,7 +36,7 @@ set the `GEMINI_CLI_TRUST_WORKSPACE=true` environment variable, or trust this di
 Al pasar `--skip-trust` con `GEMINI_API_KEY=dummy-audit-api-key` y `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:35191`, obtuvimos:
 
 ```text
-# Registro del servidor falso de Gemini
+# Registro del servidor local de pruebas de Gemini
 {"authorization": "<missing>", "body_len": 31291, "method": "POST",
  "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
  "user_agent": "GeminiCLI-tui/0.74.1/gemini-2.5-flash (linux; x64; terminal)",
@@ -72,7 +72,7 @@ SERVER_HANDSHAKE_TRAFFIC_SECRET 2
 SERVER_TRAFFIC_SECRET_0 2
 ```
 
-En tráfico real destacan dos hechos: `play.googleapis.com:443` se abrió `95 ms` antes que `generativelanguage.googleapis.com:443`, y en modo `GEMINI_API_KEY` no se contactó ningún otro dominio de Google (`cloudcode-pa`, `oauth2` ni `aiplatform`). Como Node.js volcó las dos sesiones TLS 1.3 completas sin tocar certificados, Wireshark o `tshark` descifran ambos flujos sin necesidad de CA MITM.
+En tráfico real destacan dos hechos: `play.googleapis.com:443` se abrió `95 ms` antes que `generativelanguage.googleapis.com:443`, y en modo `GEMINI_API_KEY` no se contactó con ningún otro dominio de Google (`cloudcode-pa`, `oauth2` ni `aiplatform`). Como Node.js volcó las dos sesiones TLS 1.3 completas sin tocar certificados, Wireshark o `tshark` descifran ambos flujos sin necesidad de CA MITM.
 
 ## Prueba 2. Reglas de red en los seis perfiles Seatbelt de macOS incluidos
 
@@ -98,7 +98,7 @@ La revisión de `google-gemini/gemini-cli` (`v0.74.1`, HEAD `4b0312cc`, `package
 
 ### Modo contenedor (`-s` o `GEMINI_SANDBOX=docker|podman|runsc|lxc`)
 
-Sin `GEMINI_SANDBOX_PROXY_COMMAND` ni `"networkAccess": false`, Gemini CLI inyecta `--add-host host.docker.internal:host-gateway`, dejando expuestos los servicios del host al contenedor. Configurar `GEMINI_SANDBOX_PROXY_COMMAND` cambia a una red puente interna aislada, elimina `host-gateway`, levanta un contenedor proxy en el puerto `8877` y reescribe `HTTP_PROXY`/`HTTPS_PROXY` hacia ese contenedor auxiliar.
+Sin `GEMINI_SANDBOX_PROXY_COMMAND` ni `"networkAccess": false`, Gemini CLI inyecta `--add-host host.docker.internal:host-gateway`, dejando expuestos los servicios del host al contenedor. Configurar `GEMINI_SANDBOX_PROXY_COMMAND` cambia a una red puente interna aislada, elimina `host-gateway`, levanta un proxy auxiliar (sidecar) en el puerto `8877` y reescribe `HTTP_PROXY`/`HTTPS_PROXY` hacia ese proxy auxiliar.
 
 ### Sin `npm` ni `npx` globales en la imagen por defecto
 

@@ -25,7 +25,8 @@
  *      sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt \
  *        /path/to/opencode 0x266c4d0 0x30 0x30 > /tmp/opencode.keys
  *
- * Requires CAP_BPF + CAP_PERFMON (or root).
+ * Requires bpftrace >= 0.22 (for uprobe:$1:$2 positional attach args) and
+ * CAP_BPF + CAP_PERFMON (or root). On older bpftrace, substitute $1 and $2 inline.
  */
 
 uprobe:$1:$2
@@ -41,19 +42,31 @@ uprobe:$1:$2
     $s3 = *(uint64 *)uptr($ssl + $s3_off);
     if ($s3 != 0) {
       $cr_ptr = $s3 + $cr_off;
-      printf("%s ", str(uptr($label), 64));
-      $i = (uint64)0;
-      while ($i < 32) {
-        printf("%02x", *(uint8 *)uptr($cr_ptr + $i));
-        $i++;
+      if ($sec_len == 32) {
+        printf("%s %016llx%016llx%016llx%016llx %016llx%016llx%016llx%016llx\n",
+          str(uptr($label), 64),
+          bswap(*(uint64 *)uptr($cr_ptr + 0)),
+          bswap(*(uint64 *)uptr($cr_ptr + 8)),
+          bswap(*(uint64 *)uptr($cr_ptr + 16)),
+          bswap(*(uint64 *)uptr($cr_ptr + 24)),
+          bswap(*(uint64 *)uptr($sec_ptr + 0)),
+          bswap(*(uint64 *)uptr($sec_ptr + 8)),
+          bswap(*(uint64 *)uptr($sec_ptr + 16)),
+          bswap(*(uint64 *)uptr($sec_ptr + 24)));
+      } else {
+        printf("%s %016llx%016llx%016llx%016llx %016llx%016llx%016llx%016llx%016llx%016llx\n",
+          str(uptr($label), 64),
+          bswap(*(uint64 *)uptr($cr_ptr + 0)),
+          bswap(*(uint64 *)uptr($cr_ptr + 8)),
+          bswap(*(uint64 *)uptr($cr_ptr + 16)),
+          bswap(*(uint64 *)uptr($cr_ptr + 24)),
+          bswap(*(uint64 *)uptr($sec_ptr + 0)),
+          bswap(*(uint64 *)uptr($sec_ptr + 8)),
+          bswap(*(uint64 *)uptr($sec_ptr + 16)),
+          bswap(*(uint64 *)uptr($sec_ptr + 24)),
+          bswap(*(uint64 *)uptr($sec_ptr + 32)),
+          bswap(*(uint64 *)uptr($sec_ptr + 40)));
       }
-      printf(" ");
-      $j = (uint64)0;
-      while ($j < $sec_len && $j < 48) {
-        printf("%02x", *(uint8 *)uptr($sec_ptr + $j));
-        $j++;
-      }
-      printf("\n");
     }
   }
 }

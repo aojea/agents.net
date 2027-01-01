@@ -170,11 +170,11 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
 | --- | --- | --- |
 | [Comparativa de plataformas](/agents.net/es/audits/comparison/) | 6 plataformas (dic. 2026) | Matriz comparativa y política base para portátiles de desarrollo |
 | [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) | Servidor local + captura real | Referencia local, captura autenticada (`30-sslsniff`, `bpftrace`, `tcpdump`) y telemetría de flota con OTel y JA4 |
-| [OpenAI Codex CLI](/agents.net/es/audits/codex/) | `rust-v0.180.0` | `network_access=true` restaura el `netns` del host y el `loopback`; `--ephemeral` sigue contactando `ab.chatgpt.com` y `github.com` |
+| [OpenAI Codex CLI](/agents.net/es/audits/codex/) | `rust-v0.180.0` | `network_access=true` restaura el `netns` del host y el `loopback`; `--ephemeral` sigue contactando con `ab.chatgpt.com` y `github.com` |
 | [Claude Code y srt](/agents.net/es/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | Claude Code usa el paquete abierto `srt` en su modo opcional `/sandbox`; `srt` bloquea `AF_UNIX`/`AF_VSOCK`, pero hereda secretos de entorno y `0.0.83` carecía de control SSRF tras DNS |
 | [OpenCode](/agents.net/es/audits/opencode/) | `v2.7.0` | `serve` genera ya una contraseña de 43 caracteres, mientras `run` consulta `models.opencode.ai` y sondea los puertos locales `11434`, `1234` y `8000` |
 | [Google Antigravity CLI (agy)](/agents.net/es/audits/antigravity-cli/) | `v1.6.7` | Respeta `HTTPS_PROXY` (`0` conexiones directas a `:443`) y trae `--sandbox` sin `bwrap` (`io_uring` `ENOSYS`); el arranque envía métricas de tiempo a `play.googleapis.com` y `--sandbox` deja abiertos `AF_VSOCK` y `env` |
-| [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node con clave API: en ejecución autenticada contacta `play.googleapis.com` 95 ms antes que `generativelanguage.googleapis.com`; Seatbelt deja abierto `:9229` |
+| [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node empresarial con clave API: en ejecución autenticada contacta con `play.googleapis.com` 95 ms antes que con `generativelanguage.googleapis.com`; Seatbelt de macOS deja abierto `:9229` entrante |
 | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes de capa de aplicación en pasarelas del SO; `openshell policy lint` se ejecuta sin red pero acepta una URL entera en `host:` |
 
 ### Parte 4. Casos de estudio y Parte 5. Arquitecturas de referencia
@@ -207,7 +207,7 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
 <CardGrid>
   <LinkCard
     title="Lista de seguridad y variables de entorno"
-    description="Listas de endurecimiento para portátiles, CI y Kubernetes, además de la matriz de variables de proxy, CA TLS y URL base en 13 runtimes."
+    description="Listas de endurecimiento para portátiles, CI y Kubernetes, además de la matriz de variables de proxy, CA TLS y URL base en 14 runtimes."
     href="/agents.net/es/reference/security-checklist/"
   />
   <LinkCard

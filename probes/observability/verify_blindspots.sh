@@ -32,7 +32,10 @@ for _ in $(seq 1 30); do
 done
 cat "${WORKDIR}/dump.out"
 strace -p "${DUMP_PID}" -e trace=network 2>&1 | head -n 5 || true
-if [[ -r "/proc/${DUMP_PID}/environ" ]]; then
+if ! kill -0 "${DUMP_PID}" 2>/dev/null; then
+  echo "error: dumpable helper exited before /proc check" >&2
+  exit 1
+elif [[ -r "/proc/${DUMP_PID}/environ" ]]; then
   echo "/proc/${DUMP_PID}/environ: readable"
 else
   echo "/proc/${DUMP_PID}/environ: Permission denied (PR_SET_DUMPABLE=0 active)"
@@ -71,14 +74,17 @@ list_needed_libs() {
   elif command -v objdump >/dev/null 2>&1; then
     objdump -p "${target}" 2>/dev/null | awk '/NEEDED/{print $2}'
   else
-    ldd "${target}" 2>&1 || true
+    echo "error: readelf or objdump required (refusing to execute ldd on target binaries)" >&2
+    return 1
   fi
 }
 
 resolve_soname_path() {
   local soname="$1"
-  if command -v ldconfig >/dev/null 2>&1; then
-    ldconfig -p 2>/dev/null | awk -v s="${soname}" '$1 == s && !found {print $NF; found=1}'
+  local ldcfg
+  ldcfg="$(PATH="${PATH}:/usr/sbin:/sbin" command -v ldconfig 2>/dev/null || true)"
+  if [[ -n "${ldcfg}" ]]; then
+    "${ldcfg}" -p 2>/dev/null | awk -v s="${soname}" '$1 == s && !found {print $NF; found=1}'
   fi
 }
 

@@ -15,6 +15,45 @@ binds:
   listeners:
   - protocol: HTTP
     routes:
+    - name: openai-virtual-origin
+      matches:
+      - path:
+          exact: /openai/v1/responses
+        method: POST
+      policies:
+        apiKey:
+          mode: strict
+          keys:
+          - key: sandbox-demo-token
+            metadata:
+              workload: spiffe://corp/ns/ci/sa/review-bot
+        authorization:
+          # Allowlist-only Flow 3 gate: exact /v1/responses path blocks /v1/files,
+          # /v1/batches, and /v1/containers; permits only client function tools (blocking
+          # web_search, web_search_preview, mcp, code_interpreter, file_search) and
+          # requires store == false for Zero Data Retention (ZDR) environments.
+          rules:
+          - |
+            apiKey.workload == "spiffe://corp/ns/ci/sa/review-bot" &&
+            json(request.body).model == "gpt-5" &&
+            has(json(request.body).store) && json(request.body).store == false &&
+            (!has(json(request.body).tools) ||
+             json(request.body).tools.all(t, has(t.type) && t.type == "function"))
+        urlRewrite:
+          authority:
+            full: api.openai.com
+          path:
+            full: /v1/responses
+        requestHeaderModifier:
+          set:
+            # Unconditionally overwrite Authorization to block BYO-key exfiltration.
+            authorization: "Bearer sk-openai-gateway-injected-demo"
+      backends:
+      - host: api.openai.com:443
+        policies:
+          backendTLS:
+            hostname: api.openai.com
+
     - name: anthropic-virtual-origin
       matches:
       - path:

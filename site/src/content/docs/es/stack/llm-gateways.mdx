@@ -20,7 +20,7 @@ Ese cambio de diseño resuelve cuatro problemas duros de red a la vez:
 1. Sin CA privada dentro del agente. El sandbox se conecta por `AF_UNIX` local o TLS interno estándar contra la pasarela, y esta abre conexiones HTTPS reales verificadas (o por PrivateLink / PSC) hacia OpenAI, Anthropic, Vertex AI, Bedrock o Azure.
 2. Las credenciales reales nunca entran en el sandbox. El agente se autentica ante la pasarela con una identidad de carga efímera (SVID SPIFFE por mTLS, JWT de ServiceAccount en Kubernetes, token OIDC o un Biscuit atenuado) o un token de sesión acotado al sandbox. La pasarela inyecta `x-api-key`, `x-goog-api-key`, ADC de GCP, Entra ID o firmas AWS SigV4 recién calculadas en el tramo saliente.
 3. Autorización L7 completa antes de que salga un byte hacia el proveedor. La pasarela decide qué equipos o cargas pueden llamar a cada modelo, fija cuotas de tokens por minuto (TPM) y gasto, aplica DLP sobre prompts y respuestas, y bloquea o elimina herramientas no aprobadas del Flujo 3 (`web_search`, `web_fetch`, `url_context`, `mcp` remoto, `code_interpreter`) antes de conectar con el destino.
-4. Streaming sin búfer y auditoría unificada. Cada prompt, modelo, conteo de tokens, decisión de política e identidad del llamante queda en un único registro estructurado, manteniendo paso directo para SSE y `vnd.amazon.eventstream` de Bedrock sin bloquear los flujos.
+4. Streaming sin búfer y auditoría unificada. Cada prompt, modelo, recuento de tokens, decisión de política e identidad del llamante queda en un único registro estructurado, manteniendo paso directo para SSE y `vnd.amazon.eventstream` de Bedrock sin bloquear los flujos.
 
 ## Qué diferencia a una pasarela de IA de una pasarela API tradicional
 
@@ -37,7 +37,7 @@ Las conexiones de agentes se parecen más a sesiones interactivas largas que a p
 
 - Cortes por inactividad durante pausas de razonamiento: los modelos de razonamiento y los canales Streamable HTTP de MCP (`GET /mcp`) pueden guardar silencio entre 30 y 180 segundos entre fragmentos. Los timeouts estándar (`proxy_read_timeout`, `stream_idle_timeout` de Envoy, Cloud NAT) cierran el flujo a mitad salvo que amplíes los límites y envíes latidos SSE (`: keepalive\n\n`), tramas HTTP/2 `PING` o keepalives TCP.
 - Tormentas de reintentos y agotamiento de conexiones: los cortes a mitad de flujo o respuestas `429`/`529` hacen que los SDK reenvíen contextos de más de 50 KB en paralelo. Sin retroceso aleatorio ni claves de idempotencia, los reintentos duplican llamadas a herramientas y agotan puertos efímeros (`ip_local_port_range`) o la tabla `nf_conntrack` de Linux.
-- Peculiaridades de WebSocket: los navegadores no hacen comprobación `preflight` CORS en `Upgrade: websocket`, así que cualquier pasarela o demonio local debe validar `Origin` de forma explícita. Detrás de proxies HTTP/2, comprueba si el plano de datos admite Extended `CONNECT` (RFC 8441) o requiere degradar WebSocket a HTTP/1.1.
+- Peculiaridades de WebSocket: los navegadores no hacen comprobación `preflight` CORS en `Upgrade: websocket`, así que cualquier pasarela o demonio local debe validar `Origin` de forma explícita (la causa raíz de varios secuestros de agentes locales). Detrás de proxies HTTP/2, comprueba si el plano de datos admite Extended `CONNECT` (RFC 8441) o requiere degradar WebSocket a HTTP/1.1.
 
 ## Planos de datos autoalojados frente a pasarelas SaaS gestionadas
 
@@ -56,14 +56,34 @@ Una arquitectura completa en servidores combina ambas capas: una pasarela LLM y 
 
 ## Por qué bloquear el Flujo 3 exige listas blancas y no listas negras
 
-Bloquear herramientas del proveedor buscando unos pocos nombres (`web_fetch`, `google_search`) falla enseguida frente a las API reales. Cuatro desvíos concretos explican por qué una pasarela debe aplicar listas blancas estrictas:
+Bloquear herramientas del proveedor buscando unos pocos nombres (`web_fetch`, `google_search`) falla enseguida frente a las API reales. Cuatro evasiones concretas explican por qué una pasarela debe aplicar listas blancas estrictas:
 
 - Tipos de herramienta con fecha y campos de nivel superior: Anthropic acepta tipos versionados como `web_fetch_20250910` y `web_search_20250305`, el array raíz `mcp_servers` y funciones beta mediante la cabecera `anthropic-beta`.
 - Alias camelCase de Protobuf JSON: la API REST de Gemini admite tanto `url_context` como `urlContext`, y tanto `google_search` como `googleSearch`.
 - Rutas alternativas en el mismo origen: las reglas basadas solo en prefijo dejan alcanzar `/v1/messages/batches`, `/v1beta/files` o `:batchGenerateContent` con la credencial inyectada por la pasarela salvo que fijes método y ruta exactos.
-- Claves JSON duplicadas: si el parser de la pasarela conserva la primera clave mientras el proveedor toma la última (o al revés), un atacante puede colar una herramienta del Flujo 3 duplicando campos. La pasarela debe analizar y reserializar JSON canónico (o rechazar claves repetidas) antes de reenviar.
+- Claves JSON duplicadas: si el analizador JSON de la pasarela conserva la primera clave mientras el proveedor toma la última (o al revés), un atacante puede colar una herramienta del Flujo 3 duplicando campos. La pasarela debe analizar y reserializar JSON canónico (o rechazar claves repetidas) antes de reenviar.
 
-El fichero [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demuestra este patrón de lista blanca en vivo con `agentgateway v1.9.0`: fija rutas exactas con `path.exact` en Anthropic y Gemini (y una expresión regular exacta de modelo en Bedrock), elimina `anthropic-beta`, autoriza solo herramientas cliente donde `!has(t.type) || t.type == "custom"` en Anthropic (y bloquea `mcp_servers` en raíz) y permite únicamente `functionDeclarations` / `function_declarations` en Gemini.
+El fichero [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demuestra este patrón de lista blanca en vivo con `agentgateway v1.9.0` para cuatro proveedores. Fija rutas exactas con `path.exact` en OpenAI (`/openai/v1/responses`) y Anthropic (`/anthropic/v1/messages`), mientras Gemini y Bedrock fijan rutas exactas de modelo y método mediante expresiones CEL `request.path.matches(...)`. En Anthropic elimina `anthropic-beta`, autoriza solo herramientas cliente donde `!has(t.type) || t.type == "custom"` y bloquea `mcp_servers` en raíz. En Gemini permite únicamente `functionDeclarations` o `function_declarations`. En `/v1/responses` de OpenAI bloquea `/v1/files`, `/v1/batches` y `/v1/containers` por ruta exacta, exige `store == false` para ZDR, permite solo herramientas cliente `function` y sobrescribe `authorization` siempre:
+
+```yaml
+- name: openai-virtual-origin
+  matches:
+  - path:
+      exact: /openai/v1/responses
+    method: POST
+  policies:
+    authorization:
+      rules:
+      - |
+        apiKey.workload == "spiffe://corp/ns/ci/sa/review-bot" &&
+        json(request.body).model == "gpt-5" &&
+        has(json(request.body).store) && json(request.body).store == false &&
+        (!has(json(request.body).tools) ||
+         json(request.body).tools.all(t, has(t.type) && t.type == "function"))
+    requestHeaderModifier:
+      set:
+        authorization: "Bearer sk-openai-gateway-injected-demo"
+```
 
 ## Inferencia propia en GPU y clústeres locales
 
@@ -77,13 +97,13 @@ Desplegar modelos de pesos abiertos en tus propias GPU elimina la salida hacia p
 
 En vez de probar un script simulado, ejecuta un binario de pasarela real en local frente a producción de Anthropic, Google Gemini y AWS Bedrock sin `root` y sin instalar ninguna CA MITM.
 
-Hemos dejado listos [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) y [`probes/maas-gateway/probe_real_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_gateway.sh). El script descarga en `/tmp` la versión fijada de la pasarela abierta en Rust [`agentgateway`](https://github.com/agentgateway/agentgateway), comprueba su SHA-256 antes de arrancarla, valida el YAML y reenvía rutas locales de origen virtual sobre TLS 1.3 real hacia los servidores de producción:
+Hemos dejado listos [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) y [`probes/maas-gateway/probe_real_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_real_gateway.sh). El script descarga en `${XDG_CACHE_HOME:-$HOME/.cache}/agents-net` la versión fijada de la pasarela abierta en Rust [`agentgateway`](https://github.com/agentgateway/agentgateway), comprueba su SHA-256 antes de darle permisos de ejecución, valida el YAML y reenvía rutas locales de origen virtual sobre TLS 1.3 real hacia los servidores de producción:
 
 - Binario fijado: `agentgateway` `v1.9.0` (commit `c6589dd8a15c54e02eef3aed251ecf4656218124`, Rust `1.101.0`, `x86_64-unknown-linux-musl`, `aws-lc-rs`)
 - SHA-256 de `agentgateway-linux-amd64`: `7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c`
 - SHA-256 de `agentgateway-linux-arm64`: `7eeb2ae5cd373e01a01decff8372191011cecbde9134b63325a43246b6a42a8a`
 
-Ejecútalo en Linux (`amd64` o `arm64`; guarda en caché el binario verificado en `/tmp/agentgateway-v1.9.0`):
+Ejecútalo en Linux (`amd64` o `arm64`; guarda en caché el binario verificado en `${XDG_CACHE_HOME:-$HOME/.cache}/agents-net/agentgateway-v1.9.0`):
 
 ```bash
 bash probes/maas-gateway/probe_real_gateway.sh

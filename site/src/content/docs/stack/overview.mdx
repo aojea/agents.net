@@ -60,7 +60,7 @@ When you audit a harness, map every observed `connect()` syscall into one of six
 | Flow 2: Local tools | Child shell (`bash`, `git`, `curl`, `npm`, headless browser) | Arbitrary internet IPs, `127.0.0.1`, LAN, cloud IMDS | Full host-network access when no empty Linux network namespace (`netns`) isolates the child |
 | Flow 3: Provider tools | Model vendor's cloud | Public URLs, remote MCP servers | Traffic leaves from vendor cloud IPs and never touches your local firewall or `strace` |
 | Flow 4: MCP, A2A, PAP, and UCP | Harness or MCP child | Local `stdio` pipes, Streamable HTTP MCP, A2A peer agents, PAP sessions, UCP merchants | Unverified schemas, broad OAuth scopes, Server-Side Request Forgery (SSRF) in webhooks, and unsigned checkout actions |
-| Flow 5: Client control | IDE, browser, CLI client | `127.0.0.1` HTTP/WS server or `stdio` ACP pipe | Missing auth or permissive `localhost` Cross-Origin Resource Sharing (CORS) lets any open webpage run `fetch("http://127.0.0.1:<port>/...")`, turning a browser tab into local Remote Code Execution (RCE) |
+| Flow 5: Client control | IDE, browser, CLI client | `127.0.0.1` HTTP/WS server or `stdio` ACP pipe | Missing auth or permissive `localhost` Cross-Origin Resource Sharing (CORS) lets a webpage run `fetch("http://127.0.0.1:<port>/...")`, turning a browser tab into local Remote Code Execution (RCE); modern Chromium prompts or blocks public-origin fetches under Local Network Access (LNA), while Firefox and Safari do not yet enforce LNA and same-host `localhost` tabs, Cross-Site WebSocket Hijacking, and DNS rebinding still bypass it |
 | Flow 6: Control plane | Harness startup code | Telemetry, model catalogs, feature flags, update checks | Silent TLS calls that fire even when you override the model URL to `127.0.0.1` |
 
 When an incident happens, the first question is always which flow carried the packet. Blocking Flow 2 inside a sandbox does nothing if the attacker triggers Flow 3 on the provider's cloud, or walks through Flow 5 from a browser tab.
@@ -69,8 +69,8 @@ When an incident happens, the first question is always which flow carried the pa
 
 Agents embedded inside desktop editors (such as VS Code, Cursor, Windsurf, or JetBrains plugins) add two network seams that CLI-only audits miss:
 
-- Split TLS trust stores: the Electron UI renderer uses the OS certificate store while the Extension Host runs on Node.js (`NODE_EXTRA_CA_CERTS`). Corporate proxy certificates often work in one process and fail in the other.
-- Codebase indexing and remote forwarding: background semantic indexers hash and upload repository chunks (Merkle tree syncs) to vendor indexing services as part of Flow 6. Over Remote-SSH or devcontainers, Flow 2 commands execute on the remote host, while forwarded `SSH_AUTH_SOCK`, IDE localhost ports, and client-side MCP `stdio` bridges still reach back onto the developer laptop.
+- Split TLS trust stores: the Electron UI renderer uses the OS certificate store while the Extension Host runs on Node.js (`NODE_EXTRA_CA_CERTS`). Corporate proxy certificates often work in one process and fail in the other; see the [runtime CA matrix](/agents.net/reference/security-checklist/#proxy-ca-trust-store-and-tls-keylog-env-var-matrix) for per-runtime overrides.
+- Codebase indexing and remote forwarding: background semantic indexers hash and upload repository chunks (Merkle tree syncs) to vendor indexing services as part of Flow 6. Over Remote-SSH or devcontainers, Flow 2 commands execute on the remote host, while forwarded `SSH_AUTH_SOCK`, IDE localhost ports, and client-side MCP `stdio` or [ACP editor callbacks](/agents.net/stack/agent-protocols/#how-acp-flips-the-execution-boundary) still reach back onto the developer laptop.
 
 <details class="self-check">
   <summary>Check your understanding (2 quick questions)</summary>

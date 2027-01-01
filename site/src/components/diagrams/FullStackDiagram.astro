@@ -25,12 +25,13 @@ const isEs = lang === 'es';
     <!-- Layer 5: Identity & Credentials -->
     <g transform="translate(20, 38)">
       <rect width="615" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-emerald)" fill-opacity="0.09" />
+      <path d="M 6 0 H 130 V 74 H 6 A 6 6 0 0 1 0 68 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-emerald)" fill-opacity="0.09" />
+      <line x1="130" y1="0" x2="130" y2="74" stroke="var(--diag-emerald)" stroke-opacity="0.35" stroke-width="1" />
       <text x="14" y="30" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 5' : 'LAYER 5'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Identidad / AuthZ' : 'Identity & AuthZ'}</text>
       <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Quién y alcance' : 'Who & what scope'}</text>
 
-      <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">API Keys · OAuth 2.1 · AWS SigV4 · Workload IDs · Biscuit · AP2</text>
+      <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Claves API · OAuth 2.1 · AWS SigV4 · IDs de carga · Biscuit · AP2' : 'API Keys · OAuth 2.1 · AWS SigV4 · Workload IDs · Biscuit · AP2'}</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5">
         {isEs ? 'Autenticación de emisor, delegación acotada por tarea y mandatos firmados' : 'Sender-bound tokens, task-scoped delegation, and signed approvals'}
       </text>
@@ -48,10 +49,11 @@ const isEs = lang === 'es';
     <!-- Layer 4: Agent & MaaS Protocols -->
     <g transform="translate(20, 124)">
       <rect width="615" height="74" rx="6" fill="var(--diag-indigo-bg)" stroke="var(--diag-indigo)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-indigo)" fill-opacity="0.09" />
+      <path d="M 6 0 H 130 V 74 H 6 A 6 6 0 0 1 0 68 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-indigo)" fill-opacity="0.09" />
+      <line x1="130" y1="0" x2="130" y2="74" stroke="var(--diag-indigo)" stroke-opacity="0.35" stroke-width="1" />
       <text x="14" y="30" fill="var(--diag-indigo)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 4' : 'LAYER 4'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'Protocolos L7' : 'Agent Protocols'}</text>
-      <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="9.5">{isEs ? 'MaaS, MCP, A2A, PAP' : 'MaaS, MCP, A2A, PAP'}</text>
+      <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="9">MaaS, MCP, A2A, PAP, UCP</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">MaaS APIs · ACP · MCP · A2A · PAP (Poppy) · UCP</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.2" class="mono">/v1/responses · agent-card.json · poppy.json · /.well-known/ucp</text>
@@ -69,12 +71,13 @@ const isEs = lang === 'es';
     <!-- Layer 3: TLS & Proxies -->
     <g transform="translate(20, 210)">
       <rect width="615" height="74" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-teal)" fill-opacity="0.09" />
+      <path d="M 6 0 H 130 V 74 H 6 A 6 6 0 0 1 0 68 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-teal)" fill-opacity="0.09" />
+      <line x1="130" y1="0" x2="130" y2="74" stroke="var(--diag-teal)" stroke-opacity="0.35" stroke-width="1" />
       <text x="14" y="30" fill="var(--diag-teal)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 3' : 'LAYER 3'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'TLS y Proxies' : 'TLS & Proxies'}</text>
       <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Cifrado y pasarelas' : 'Interception & trust'}</text>
 
-      <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">TLS 1.3 / mTLS · HTTP CONNECT · SOCKS5 · AI Gateways · MITM Proxy</text>
+      <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'TLS 1.3 / mTLS · HTTP CONNECT · SOCKS5 · Pasarelas IA · Proxy MITM' : 'TLS 1.3 / mTLS · HTTP CONNECT · SOCKS5 · AI Gateways · MITM Proxy'}</text>
       <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">HTTPS_PROXY · NO_PROXY · SSL_CERT_FILE · NODE_EXTRA_CA_CERTS</text>
       <text x="144" y="63" fill="var(--diag-muted)" font-size="10.5">
         {isEs ? 'Inspección SNI frente a terminación L7 · almacenes de CA por lenguaje' : 'SNI inspection vs. L7 termination · per-runtime CA trust stores'}
@@ -90,7 +93,8 @@ const isEs = lang === 'es';
     <!-- Layer 2: Transport & DNS -->
     <g transform="translate(20, 296)">
       <rect width="615" height="74" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-blue)" fill-opacity="0.09" />
+      <path d="M 6 0 H 130 V 74 H 6 A 6 6 0 0 1 0 68 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-blue)" fill-opacity="0.09" />
+      <line x1="130" y1="0" x2="130" y2="74" stroke="var(--diag-blue)" stroke-opacity="0.35" stroke-width="1" />
       <text x="14" y="30" fill="var(--diag-blue)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 2' : 'LAYER 2'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'DNS y Transporte' : 'DNS & Transport'}</text>
       <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Nombres y paquetes' : 'Naming & packets'}</text>
@@ -111,7 +115,8 @@ const isEs = lang === 'es';
     <!-- Layer 1: Kernel Sockets & OS Isolation -->
     <g transform="translate(20, 382)">
       <rect width="615" height="74" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
-      <rect x="0" y="0" width="130" height="74" rx="6" fill="var(--diag-border)" fill-opacity="0.35" />
+      <path d="M 6 0 H 130 V 74 H 6 A 6 6 0 0 1 0 68 V 6 A 6 6 0 0 1 6 0 Z" fill="var(--diag-border)" fill-opacity="0.35" />
+      <line x1="130" y1="0" x2="130" y2="74" stroke="var(--diag-border-strong)" stroke-opacity="0.5" stroke-width="1" />
       <text x="14" y="30" fill="var(--diag-text)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 1' : 'LAYER 1'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'Sockets y SO' : 'Sockets & OS'}</text>
       <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Frontera del kernel' : 'Kernel boundary'}</text>

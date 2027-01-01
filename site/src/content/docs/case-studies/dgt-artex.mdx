@@ -37,7 +37,7 @@ Whether the operator runs a remote cloud LLM or a local model, four concrete net
 
 ## Verify L3 confinement against fallback retries in local containers
 
-The pinned source code above (`RuoJi6/ARTEX` commit `8f7e6fa9` and `norma` `tool/webfetch.go:155`) documents the Flow 1/Flow 2 split and proxy-less TLS fallback directly. To verify how Linux kernel Layer 3 confinement stops those exact fallback sockets offline without touching the public internet, [`probes/case-studies/artex-lab/`](https://github.com/aojea/agents.net/tree/site/probes/case-studies/artex-lab) compiles a static `FROM scratch` Go lab binary (zero external Go dependencies, zero registry pulls) and launches four containers across two isolated Docker or Podman networks:
+The pinned source code above (`RuoJi6/ARTEX` commit `8f7e6fa9` and `norma` `tool/webfetch.go:155`) documents the Flow 1/Flow 2 split and proxy-less TLS fallback directly. To verify how Linux kernel Layer 3 confinement stops those fallback sockets offline without touching the public internet, [`probes/case-studies/artex-lab/`](https://github.com/aojea/agents.net/tree/site/probes/case-studies/artex-lab) compiles a static `FROM scratch` Go lab binary (zero external Go dependencies, zero registry pulls) and launches four containers across two isolated Docker or Podman networks:
 
 <ArtexTopologyDiagram />
 

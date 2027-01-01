@@ -21,7 +21,7 @@ KEEP_KEYLOG=0
 if [[ $# -ge 1 && -n "$1" ]]; then
   KEYLOG_FILE="$1"
   KEEP_KEYLOG=1
-  : > "${KEYLOG_FILE}"
+  (umask 077; : > "${KEYLOG_FILE}")
 else
   KEYLOG_FILE="${WORKDIR}/maas.keys"
 fi

@@ -15,9 +15,9 @@ Empieza por tu contexto de despliegue antes de elegir herramientas:
 | --- | --- | --- | --- | --- |
 | Riesgo principal | Claves ambientales en `$HOME`, cookies SSO corporativas, alcance en VPN de túnel dividido | Tokens OIDC efímeros de publicación/despliegue, exfiltración en `pull_request_target`, paquetes envenenados | Escape entre inquilinos, escaneo lateral en CIDR de Pods, DoS de salida por vecino ruidoso | Fugas transfronterizas de datos, ruptura de ZDR contractual, salidas ocultas de Flujo 3/6 |
 | Aislamiento Nivel 1 recomendado | Linux `bwrap`/`srt`/OpenShell; macOS VM Lima/OrbStack + Seatbelt; Windows WSL2 sin interoperabilidad host | MicroVM efímera por tarea (Firecracker/Kata) o contenedor `gVisor` destruido al terminar | VM hardware (`Kata`/`Firecracker`) o `gVisor`, Pods sin IP (`KEP-6313`) o CNI deny-all estricto | VRF/VPC aislado sin salida a internet, VMs por inquilino, red RDMA de GPU separada |
-| Patrón de salida y Flujo 1 | Proxy local con lista blanca (`srt` / SWG) + pasarela LLM corporativa de origen virtual | Espejos internos de paquetes (`npm`/`PyPI`/OCI) + PEP estricto; bloquear Flujo 3 | PEP Nivel 2 + pasarela LLM de origen virtual (`Envoy AI GW`/`agentgateway`/LiteLLM) | PrivateLink / PSC / ExpressRoute o vLLM/NIM local; Flujo 6 en agujero negro |
+| Patrón de salida y Flujo 1 | Proxy local con lista blanca (`srt` / SWG) + pasarela LLM corporativa de origen virtual | Espejos internos de paquetes (`npm`/`PyPI`/OCI) + PEP estricto; bloquear Flujo 3 | PEP Nivel 2 + pasarela LLM de origen virtual (`Envoy AI GW`/`agentgateway`/LiteLLM) | PrivateLink / PSC / ExpressRoute o vLLM/NIM local; Flujo 6 bloqueado (sinkhole) |
 | Frontera de credenciales | Tokens ficticios en shell; proxy externo inyecta claves MaaS; `--user-data-dir` temporal en navegador | Cero tokens de despliegue en el paso del agente; separar "agente propone parche" de "runner firmado publica" | Cero claves estáticas en Pod; SPIFFE/WIF/STS + capacidades atenuadas offline (Biscuit / Txn Tokens) | Firma en pasarela respaldada por KMS/HSM, condiciones IAM regionales, TTL cortos |
-| Postura ante fallos | Fallo cerrado si falta el sandbox (`failIfUnavailable: true`); excepción temporal con ticket | Siempre fallo cerrado; abortar job si falla el PEP o la pasarela | PEPs Nivel 2 en alta disponibilidad multi-AZ; nunca degradar a ruta directa del host | Fallo estrictamente cerrado; nunca conmutar fuera de la frontera soberana |
+| Postura ante fallos | Fallo cerrado si falta el sandbox (`failIfUnavailable: true`); excepción temporal con ticket | Siempre fallo cerrado; abortar la tarea si falla el PEP o la pasarela | PEPs Nivel 2 en alta disponibilidad multi-AZ; nunca degradar a ruta directa del host | Fallo estrictamente cerrado; nunca conmutar fuera de la frontera soberana |
 
 ## Herramientas habituales en el ecosistema
 
@@ -26,13 +26,50 @@ Cada principio arquitectónico de esta guía (separar el confinamiento en nodo d
 | Capa | Opciones habituales en producción | Fortalezas y compromisos |
 | --- | --- | --- |
 | Runtime de sandbox (Nivel 1) | `bwrap` (`srt`, Codex), `gVisor` (`runsc`), Kata Containers, Firecracker, Apple Virtualization / Lima | `bwrap` arranca casi al instante pero comparte kernel; `gVisor` aísla llamadas al sistema y pila TCP/IP en Go; Firecracker/Kata aportan aislamiento hardware de VM con mayor consumo de memoria |
-| Control L3-L4 en nodo y clúster | Cilium (`CiliumNetworkPolicy` FQDN + Hubble) + Tetragon, Calico, OVN-Kubernetes, Istio Ambient (HBONE/`ztunnel`), `aojea/agents.net` (DRA/NRI + `KEP-6313`), OpenShell | Cilium/Tetragon e Istio Ambient funcionan hoy en Kubernetes estándar con amplia madurez operativa; los drivers DRA/NRI sin IP (`aojea/agents.net`) eliminan por completo la IP de Pod y el `veth` del host conforme llegue `KEP-6313` |
+| Control L3-L4 en nodo y clúster | Cilium (`CiliumNetworkPolicy` FQDN + Hubble) + Tetragon, Calico, OVN-Kubernetes, Istio Ambient (HBONE/`ztunnel`), `aojea/agents.net` (DRA/NRI + `KEP-6313`), OpenShell | Cilium/Tetragon e Istio Ambient funcionan hoy en Kubernetes estándar con amplia madurez operativa; los controladores DRA/NRI sin IP (`aojea/agents.net`) eliminan por completo la IP de Pod y el `veth` del host conforme llegue `KEP-6313` |
 | Pasarelas L7 LLM y de agentes (Nivel 2) | Envoy AI Gateway, `agentgateway`, LiteLLM, Kong / APISIX AI, Cloudflare AI Gateway, AWS Bedrock AgentCore, Azure AI Foundry, Vertex AI Model Armor | Las pasarelas autogestionadas mantienen las claves en tu VPC y permiten listas blancas CEL/WASM en Flujo 3 y MCP; las gestionadas reducen operación a cambio de mayor dependencia del proveedor |
 | Identidad multi-red y delegación | SPIFFE/SPIRE + OAuth RFC 8693 / IETF Transaction Tokens, mallas Tailscale / WireGuard, `google/agentmesh` + Eclipse Biscuit | SPIFFE + OAuth/Transaction Tokens encajan con IAM corporativos existentes; Eclipse Biscuit aporta atenuación offline sin ida y vuelta, con el coste de adoptar su SDK verificador y propagar listas de revocación |
 
+## Base práctica hoy en Kubernetes (antes de KEP-6313 GA)
+
+Mientras los Pods sin IP (`KEP-6313`) alcanzan disponibilidad general, puedes implantar hoy una base sólida de denegación por defecto en Kubernetes estándar combinando un `Pod` endurecido (`automountServiceAccountToken: false`, `seccompProfile: RuntimeDefault`, sin capacidades Linux) con una `NetworkPolicy` de salida que bloquee IMDS, EKS Pod Identity y redes privadas salvo tu pasarela de Nivel 2:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: agent-worker
+  labels: { app: agent-worker }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+  - name: agent
+    image: registry.internal/agent:pinned@sha256:...
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: { drop: ["ALL"] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-egress-pep-only
+spec:
+  podSelector: { matchLabels: { app: agent-worker } }
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ai-gateway } }, podSelector: { matchLabels: { app: tier2-pep } } }]
+    ports: [{ protocol: TCP, port: 8443 }]
+```
+
+Como `egress` solo autoriza TCP `8443` hacia el namespace `ai-gateway` (sin reglas de `UDP/53` ni rangos públicos), las conexiones directas a `169.254.169.254`, `169.254.170.23`, nodos RFC 1918 o internet pública se bloquean en el CNI.
+
 ## Alta disponibilidad, excepciones temporales y FinOps
 
-Los diagramas de arquitectura lucen impecables sobre el papel hasta que llega una actualización de pasarela, un incidente urgente o una factura de AWS NAT Gateway.
+Los diagramas de arquitectura quedan impecables sobre el papel hasta que llega una actualización de pasarela, un incidente urgente o una factura de AWS NAT Gateway.
 
 ### Fallo cerrado sin provocar caídas autoinfligidas
 
@@ -46,7 +83,7 @@ Un agente comprometido atrapado en un bucle puede tumbar infraestructura compart
 
 - Impón cuotas por sandbox en sockets simultáneos, consultas DNS por segundo y ancho de banda de salida.
 - Separa la salida de agentes no fiables en **bloques dedicados de IPs públicas NAT**, distintos de las IPs corporativas o de producción, para que un sondeo no haga que WAFs de terceros bloqueen tus IPs de producción.
-- Vigila los límites de puertos efímeros SNAT en nube (AWS NAT Gateway ronda las 55.000 conexiones simultáneas por destino IP:puerto; Cloud NAT asigna puertos fijos por VM). Los flujos SSE, WebSocket y MCP de larga duración retienen puertos SNAT abiertos durante minutos.
+- Vigila los límites de puertos efímeros SNAT en nube (AWS NAT Gateway ronda las 55.000 conexiones simultáneas por destino IP:puerto y por Elastic IP; GCP Cloud NAT asigna puertos fijos por VM salvo que habilites Dynamic Port Allocation). Los flujos SSE, WebSocket y MCP de larga duración retienen puertos SNAT abiertos durante minutos.
 
 ### Compromisos de latencia, rendimiento y coste de salida en nube
 
@@ -59,7 +96,7 @@ Un agente comprometido atrapado en un bucle puede tumbar infraestructura compart
 
 ## Esquema canónico de registro de auditoría para SIEM / SOC
 
-Ejecutar `strace` en un equipo demuestra cómo se comporta un binario al evaluarlo; operar seguridad en flota exige eventos JSON estructurados y consultables emitidos por tu driver de Nivel 1, tu PEP de Nivel 2 y tu pasarela LLM. Alinea los campos con OpenTelemetry GenAI y OCSF para que el SOC trace cualquier paquete bloqueado hasta el turno exacto del prompt:
+Ejecutar `strace` en un equipo demuestra cómo se comporta un binario al evaluarlo; operar seguridad en flota exige eventos JSON estructurados y consultables emitidos por tu controlador de Nivel 1, tu PEP de Nivel 2 y tu pasarela LLM. Alinea los campos con OpenTelemetry GenAI y OCSF para que el SOC trace cualquier paquete bloqueado hasta el turno concreto del prompt:
 
 ```json
 {
@@ -97,7 +134,7 @@ Ejecutar `strace` en un equipo demuestra cómo se comporta un binario al evaluar
     "policy_version": "egress-2026-12-31.4",
     "rule_id": "deny-flow3-cloud-fetch",
     "decision": "DENY",
-    "proxy_status": "llm-gateway; error=flow3_tool_blocked; details=\"url_context disallowed\"",
+    "proxy_status": "llm-gateway; error=http_request_denied; details=\"flow3_tool_blocked: url_context disallowed\"",
     "termination_reason": "policy_denied"
   },
   "metrics": {
@@ -108,8 +145,18 @@ Ejecutar `strace` en un equipo demuestra cómo se comporta un binario al evaluar
 }
 ```
 
-Registra cabeceras `Proxy-Status` estructuradas (RFC 9209) junto al identificador de regla L7: usa tipos estándar de RFC 9209 como `error=destination_ip_prohibited` en bloqueos L4/anti-SSRF (`HTTP 502`) y detalles explícitos de política en rechazos L7 del Flujo 3 (`HTTP 403`).
+Registra cabeceras `Proxy-Status` estructuradas (RFC 9209) junto al identificador de regla L7: usa tipos estándar de RFC 9209 como `error=destination_ip_prohibited` en bloqueos L4/anti-SSRF (`HTTP 502`) y `error=http_request_denied` (RFC 9209 §2.3.17) con detalles explícitos de política en rechazos L7 del Flujo 3 (`HTTP 403`).
 
 Reglas obligatorias de anonimización en índices SIEM generales: nunca registres cabeceras `Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`, `Cookie`, `Poppy-Session` ni cuerpos de prompt o respuesta sin censurar en el registro de red. Guarda las capturas de DLP en un almacén cifrado aparte con acceso restringido y retención breve.
+
+## Procedimiento de contención de incidentes en cinco pasos
+
+Cuando salte una alerta en el SIEM por sospecha de inyección de prompt, servidor MCP comprometido o exfiltración bloqueada en Flujo 3 o 6:
+
+1. Revoca la identidad y corta los flujos activos: añade el `revocation_id` del Biscuit (o el token OAuth) a las listas de revocación de Nivel 2 y cierra activamente los flujos SSE, WebSocket, gRPC y túneles HTTP/2 `CONNECT` abiertos (`TCP RST` / `RST_STREAM`).
+2. Congela o detiene el sandbox sin destruir pruebas: corta cualquier nueva salida del contenedor o Pod conservando los registros del PEP de Nivel 2, los registros de pasarela y las trazas OpenTelemetry con `gen_ai.conversation.id`.
+3. Rota las credenciales potencialmente expuestas: rota cualquier clave de API, token de refresco OAuth o sesión cloud efímera que haya podido entrar en el entorno del sandbox o saltar a un servidor MCP/A2A.
+4. Correlaciona los seis flujos: cruza `trace_id`, `gen_ai.conversation.id` y `ja4` en los Flujos 1 a 6, revisando descargas en nube del Flujo 3, imágenes Markdown del Flujo 5 en navegadores y escrituras en almacenamiento o ramas Git.
+5. Endurece la política antes de reactivar: fija o elimina el hash del esquema MCP comprometido, añade la ruta o regla del Flujo 3 a la lista blanca de la pasarela y reproduce el disparo en pruebas de Fase 1/2 antes de reanudar la automatización.
 
 Siguiente: inspecciona una implementación abierta concreta de aislamiento en dos niveles sin IP y delegación multi-red en [Aislamiento en dos niveles y Agent Mesh](/agents.net/es/architecture/overview/).

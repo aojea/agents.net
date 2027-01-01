@@ -5,6 +5,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "site/src/content/docs"
@@ -123,7 +124,8 @@ def check_html_links_and_ssr():
                 errors.append(f"[LINK] Broken internal link {href} in {rel}")
                 continue
             if frag and target_html is not None:
-                if frag not in page_ids.get(target_html, set()):
+                ids = page_ids.get(target_html, set())
+                if frag not in ids and unquote(frag) not in ids:
                     errors.append(
                         f"[ANCHOR] Missing #{frag} on {target_html.relative_to(DIST)} (linked from {rel})"
                     )

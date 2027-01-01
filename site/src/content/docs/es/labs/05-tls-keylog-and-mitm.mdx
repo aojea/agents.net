@@ -16,12 +16,12 @@ Lectura previa: [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) 
 1. Entregar a Wireshark la clave privada del servidor TLS 1.3 no descifra una captura, mientras que cinco líneas NSS Key Log del cliente descifran HTTP/1.1, HTTP/2, gRPC, WebSockets y QUIC sin tocar ningún certificado.
 2. `NODE_OPTIONS="--tls-keylog=..."` y un pequeño módulo `LD_PRELOAD` (`openssl_keylog_preload.c`) capturan secretos TLS 1.3 sin `root` ni desplazamientos de estructuras en Node y clientes OpenSSL dinámicos.
 3. [`elfscan`](https://github.com/aojea/agents.net/tree/site/probes/tls-inspection/elfscan) clasifica binarios ELF reales (Go sin símbolos, Go PIE con cgo, OpenSSL dinámico, BoringSSL empotrado y Rustls sin símbolos) para elegir el método adecuado.
-4. Un proxy MITM con CA propia falla en cerrado (`curl: (60)`) hasta que se confía en la CA, pero sigue siendo necesario cuando debes bloquear rutas L7 o inyectar credenciales fuera del sandbox.
+4. Un proxy MITM con CA propia corta la conexión (fallo cerrado, `curl: (60)`) hasta que se confía en la CA, pero sigue siendo necesario cuando debes bloquear rutas L7 o inyectar credenciales fuera del sandbox.
 
 ## Requisitos
 
 - Pasos 1 a 4 (sin `root`): Linux x86-64 con `cc` (`gcc` o `clang`), `openssl >= 1.1.1`, `node >= 18`, `go >= 1.22`, `python3` y `curl` (~5 minutos)
-- Paso 5 (opcional, para eBPF en vivo y descifrado de PCAP): `sudo`, kernel `>= 5.3`, `bpftrace >= 0.14`, `iptables`, `tcpdump`, `tshark` (o Wireshark) y `editcap` (`wireshark-common`)
+- Paso 5 (opcional, para eBPF en vivo y descifrado de PCAP): `sudo`, kernel `>= 5.3`, `bpftrace >= 0.22` (por `uprobe:$1:$2`; en versiones anteriores de `bpftrace`, sustituye la ruta y el desplazamiento en línea), `iptables`, `tcpdump`, `tshark` (o Wireshark) y `editcap` (`wireshark-common`)
 
 <Aside type="tip" title="Requisito del repositorio">
   Clona la rama `site` antes de ejecutar los scripts del Lab 5:
@@ -63,7 +63,7 @@ EXPORTER_SECRET                 <64-hex-client-random> <64-o-96-hex-secreto>
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5. Keylogging TLS 1.3 (Node, elfscan) y MITM" posterSec={4.99} lang="es" />
+<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5. Keylogging TLS 1.3 (Node, LD_PRELOAD, elfscan) y MITM" posterSec={4.99} lang="es" />
 
 ## Paso 1. Ejecuta la batería completa sin privilegios
 
@@ -75,7 +75,7 @@ bash probes/tls-inspection/verify_tls_inspection.sh
 bash probes/tls-inspection/verify_tls_inspection.sh /ruta/a/opencode /ruta/a/codex /ruta/a/openshell
 ```
 
-En la sección 1, Node.js se conecta a un servidor local TLS 1.3 real (`TLS_AES_256_GCM_SHA384`) con `NODE_OPTIONS="--tls-keylog=..."` y escribe los cinco tipos de secretos NSS Key Log sin tocar el certificado del servidor ni pasar por ningún proxy (Node 24 imprime además un aviso por `stderr` recordando que `--tls-keylog` guarda secretos en disco, y puede escribir 10 líneas si `localhost` prueba IPv6 e IPv4):
+En la sección 1, Node.js se conecta a un servidor local TLS 1.3 real (`TLS_AES_256_GCM_SHA384`) con `NODE_OPTIONS="--tls-keylog=..."` y escribe los cinco tipos de secretos NSS Key Log sin tocar el certificado del servidor ni pasar por ningún proxy (Node 24 imprime además un aviso por `stderr` recordando que `--tls-keylog` guarda secretos en disco, y `undici` puede emitir líneas duplicadas con el mismo `client_random`; `verify_tls_inspection.sh` las deduplica):
 
 ```text
 node_response: {"tls_version": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384", "path": "/v1/responses", "authorization": "Bearer demo-keylog-token"}
@@ -156,7 +156,7 @@ También puedes ejecutar las pruebas unitarias de `elfscan` directamente:
   | `/usr/bin/curl`, `/usr/bin/openssl`, `/usr/bin/node`, `libssl.so.3` | `ET_DYN`, `libssl.so.3` dinámica | Exporta `SSL_CTX_new`, `SSL_CTX_new_ex` y `SSL_CTX_set_keylog_callback`; `client_random` en `0x370(%r14)` | `LD_PRELOAD` genérico (`openssl_keylog_preload.so`, sin `root` ni desplazamientos) o `ecapture` |
   | `opencode v2.7.0` (Bun autónomo) | `ET_EXEC` no PIE, BoringSSL empotrado | Dos `mov $imm32, %esi` llaman a `ssl_log_secret` (`file_offset=0x266c4d0`) antes de `keylog_callback == NULL`; `ssl->s3` en `+0x30`, `client_random` en `+0x30` | Referencias localizan `ssl_log_secret`; `boringssl_keylog.bt` usa `0x30`, `0x30` |
   | `openshell v0.1.15` | `ET_DYN` static-PIE, Rustls (`aws-lc`) sin símbolos | Llama primero a `dyn KeyLog::will_log` (`call *0x30(%rsp)`) y salta con `je 0x1772788` sobre `KeyLog::log` bajo `NoKeyLog` | Difícil: `KeyLog::log` no se ejecuta; los huecos de pila cambian en cada compilación |
-  | `codex-cli 0.180.0` | `ET_DYN` static-PIE, sin símbolos, `.gnu_debuglink=codex.debug` | Combina OpenSSL estático (`0x370(%r14)`) y punteros Rustls en `.data.rel.ro` | Requiere desplazamientos por compilación, `codex.debug`, binario sin strip o proxy de frontera |
+  | `codex-cli 0.180.0` | `ET_DYN` static-PIE, sin símbolos, `.gnu_debuglink=codex.debug` | Combina OpenSSL estático (`0x370(%r14)`) y punteros Rustls en `.data.rel.ro` | Requiere desplazamientos por compilación, `codex.debug`, binario con símbolos o proxy de frontera |
 
   Desensamblado de `openshell v0.1.15` en `0x177272e` (salta `KeyLog::log` con `NoKeyLog`):
 
@@ -179,7 +179,7 @@ También puedes ejecutar las pruebas unitarias de `elfscan` directamente:
   288d3f0: call   28744d0              ; ssl_log_secret(ssl, label, secret, len)
   ```
 
-  En cuanto un agente opaco empaqueta Rustls o actualiza compilador, el keylogging en espacio de usuario se vuelve una carrera contra el compilador y además nunca puede bloquear una petición ni inyectar credenciales. Para auditar y controlar agentes distintos de forma uniforme, el punto de control pertenece al borde de red fuera del proceso.
+  En cuanto un agente opaco empaqueta Rustls o actualiza el compilador, el keylogging en espacio de usuario se vuelve una carrera contra el compilador y además nunca puede bloquear una petición ni inyectar credenciales. Para auditar y controlar agentes distintos de forma uniforme, el punto de control pertenece al borde de red fuera del proceso.
 </details>
 
 ## Paso 4. Compáralo con un proxy MITM con CA propia
@@ -197,7 +197,7 @@ curl: (60) SSL certificate OpenSSL verify result: unable to get local issuer cer
 {"connect": "localhost:35207", "decrypted_headers": ["GET /v1/models HTTP/1.1", "Host: localhost:35207", "User-Agent: curl/8.23.0", "Accept: */*", "Authorization: Bearer demo-mitm-token"]}
 ```
 
-Si el cliente no confía en la CA del proxy (mediante `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` o el almacén del sistema), la verificación TLS corta la conexión (`curl: (60)`). Incluso instalando la CA, cualquier cliente con fijado de certificados, mTLS o raíces empotradas (`webpki-roots` en Rust) rechazará el proxy. Usa MITM cuando necesites bloquear rutas L7 o inyectar claves fuera del proceso; usa keylogger con `tcpdump` cuando quieras auditar tráfico real de Fase 2 sin alterar el cliente.
+Si el cliente no confía en la CA del proxy (mediante `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` o el almacén del sistema), la verificación TLS corta la conexión (`curl: (60)`, y `mitm.log` registra el rechazo esperado `mitm_error` de la Prueba A). Incluso instalando la CA, cualquier cliente con fijado de certificados, mTLS o raíces empotradas (`webpki-roots` en Rust) rechazará el proxy. Usa MITM cuando necesites bloquear rutas L7 o inyectar claves fuera del proceso; usa keylogger con `tcpdump` cuando quieras auditar tráfico real de Fase 2 sin alterar el cliente.
 
 ## Paso 5. Descifra una captura real de `tcpdump` con el keylog (con `sudo`)
 
@@ -208,17 +208,17 @@ En un Linux con `sudo` y `tshark` (o Wireshark), combina el keylogger eBPF adecu
 # Usa umask 077 para que /tmp/agent.keys nunca quede legible por otros usuarios (0644).
 BIN=$(readlink -f /ruta/al/agente-go)
 OFFSET=$(cd probes/tls-inspection/elfscan && go run . "$BIN" \
-  | sed -nE 's/^go_writeKeyLog=.*file_offset://p; s/^code_xref .*pattern=go_pie_writeKeyLog .*call_file_offset=//p' | head -n 1)
+  | sed -nE 's/^go_writeKeyLog=.*file_offset:(0x[0-9a-fA-F]+).*/\1/p; s/^code_xref .*pattern=go_pie_writeKeyLog .*call_file_offset=(0x[0-9a-fA-F]+).*/\1/p' | head -n 1)
 (umask 077; sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt "$BIN" "$OFFSET" > /tmp/agent.keys)
 
 # O Terminal 1 (BoringSSL sin símbolos como opencode, tras verificar desplazamientos de s3 y client_random):
 BIN=$(readlink -f /ruta/a/opencode)
 OFFSET=$(cd probes/tls-inspection/elfscan && go run . "$BIN" \
-  | sed -n 's/^code_xref .*pattern=boringssl_ssl_log_secret .*call_file_offset=//p' | head -n 1)
+  | sed -nE 's/^code_xref .*pattern=boringssl_ssl_log_secret .*call_file_offset=(0x[0-9a-fA-F]+).*/\1/p' | head -n 1)
 (umask 077; sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt "$BIN" "$OFFSET" 0x30 0x30 > /tmp/agent.keys)
 
 # Terminal 2: captura el tráfico fuera del namespace del sandbox (detectando la interfaz de salida)
-OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent.pcap -- /ruta/al/agente
 
 # Descifra HTTP/1.1, HTTP/2, gRPC o QUIC sin MITM:

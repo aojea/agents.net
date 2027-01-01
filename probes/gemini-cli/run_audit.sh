@@ -9,17 +9,26 @@ GEMINI_JS="${GEMINI_JS:-gemini}"
 
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/gemini-net-audit.XXXXXX")"
 MOCK_PID=""
+STAGE2_PROXY_PID=""
 cleanup() {
-  [[ -n "${MOCK_PID}" ]] && kill "${MOCK_PID}" 2>/dev/null || true
+  for p in "${MOCK_PID}" "${STAGE2_PROXY_PID}"; do
+    [[ -n "${p}" ]] && kill "${p}" 2>/dev/null || true
+  done
   rm -rf "${WORKDIR}"
 }
 trap cleanup EXIT
 
+NODE_BIN="$(readlink -f "$(command -v node)")"
 if [[ -f "${GEMINI_JS}" ]]; then
-  GEMINI_CMD=(node "${GEMINI_JS}")
   GEMINI_PATH="$(readlink -f "${GEMINI_JS}")"
+  GEMINI_CMD=("${NODE_BIN}" "${GEMINI_PATH}")
 else
-  GEMINI_PATH="$(readlink -f "$(command -v "${GEMINI_JS}")")"
+  GEMINI_RESOLVED="$(command -v "${GEMINI_JS}" 2>/dev/null || true)"
+  if [[ -z "${GEMINI_RESOLVED}" ]]; then
+    echo "error: set GEMINI_JS=/path/to/gemini.js (or install gemini on PATH)" >&2
+    exit 2
+  fi
+  GEMINI_PATH="$(readlink -f "${GEMINI_RESOLVED}")"
   GEMINI_CMD=("${GEMINI_PATH}")
 fi
 
@@ -105,11 +114,15 @@ if [[ -n "${GEMINI_API_KEY_FILE:-}" && -f "${GEMINI_API_KEY_FILE}" ]]; then
   (cd "${REPO_ROOT}/probes/case-studies/artex-lab" && go build -o "${WORKDIR}/sim" .)
   "${WORKDIR}/sim" -mode proxy -listen "127.0.0.1:${STAGE2_PORT}" >"${WORKDIR}/stage2-proxy.log" 2>&1 </dev/null &
   STAGE2_PROXY_PID=$!
-  sleep 0.3
+  for _ in $(seq 1 40); do
+    ss -tln 2>/dev/null | grep -q ":${STAGE2_PORT} " && break
+    sleep 0.05
+  done
   (
     cd "${WORKDIR}/proj"
-    timeout -k 2 20 env -i PATH=/usr/bin:/bin \
+    timeout -k 2 20 env -i PATH="$(dirname "${NODE_BIN}"):/usr/bin:/bin" \
       HOME="${WORKDIR}/home" \
+      XDG_CONFIG_HOME="${WORKDIR}/home/.config" \
       GEMINI_API_KEY="${KEY}" \
       HTTPS_PROXY="http://127.0.0.1:${STAGE2_PORT}" \
       HTTP_PROXY="http://127.0.0.1:${STAGE2_PORT}" \
@@ -119,6 +132,7 @@ if [[ -n "${GEMINI_API_KEY_FILE:-}" && -f "${GEMINI_API_KEY_FILE}" ]]; then
   )
   kill "${STAGE2_PROXY_PID}" 2>/dev/null || true
   wait "${STAGE2_PROXY_PID}" 2>/dev/null || true
+  STAGE2_PROXY_PID=""
   echo "--- Stage 2 response ---"
   sed "s|${KEY}|<REDACTED>|g" "${WORKDIR}/stage2.out" | head -n 5
   echo "--- Stage 2 CONNECT targets ---"

@@ -7,7 +7,7 @@ import { Aside } from '@astrojs/starlight/components';
 import CodexTopologyDiagram from '../../../../components/diagrams/CodexTopologyDiagram.astro';
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
-<div class="layer-meta"><span>Pruebas reales + Código</span><span>rust-v0.180.0</span><span>Linux</span><span>Fase 1</span><span>Probado dic. 2026</span></div>
+<div class="layer-meta"><span>Ejecución real + código</span><span>rust-v0.180.0</span><span>Linux</span><span>Fase 1</span><span>Probado dic. 2026</span></div>
 
 Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Método: [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/)
 
@@ -15,7 +15,7 @@ Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Mé
 
 1. Activar `network_access=true` devuelve el sandbox al namespace de red del host. De serie, `codex sandbox linux` encierra al hijo en un `netns` vacío y devuelve `EPERM` ante `AF_INET`, `AF_INET6`, `AF_VSOCK` y `AF_NETLINK`. Al pasar `sandbox_workspace_write.network_access=true`, el inodo de `netns` volvió a coincidir con el del host, dejando conectar al hijo directamente contra nuestra trampa en `127.0.0.1` y contra UDP 53 mientras mantenía bloqueado solo `AF_VSOCK`.
 2. `codex exec --ephemeral` sigue abriendo conexiones TLS hacia `ab.chatgpt.com` y `github.com`. Al apuntarlo a un servidor HTTP local en `127.0.0.1` con el prompt `"say ok"`, Codex mandó un `POST /v1/responses` de `50.265` bytes en local y además lanzó conexiones TLS no solicitadas del Flujo 6 a `172.64.155.209:443` (`ab.chatgpt.com`) y `140.82.121.4:443` (`github.com`).
-3. `codex-responses-api-proxy` resuelve muy bien el aislamiento de credenciales entre procesos, mientras que `codex sandbox` por sí solo hereda el entorno del padre. El proxy auxiliar lee la clave por `stdin`, desactiva `PR_SET_DUMPABLE` (haciendo que `/proc/<pid>/environ` devuelva `EACCES`), sustituye la cabecera `Authorization` falsa en `POST /v1/responses` sin parámetros de consulta y devuelve `403` ante `GET /v1/models`, `POST /v1/chat/completions` y `POST /v1/responses?x=1`.
+3. `codex-responses-api-proxy` aplica aislamiento de credenciales entre procesos, mientras que `codex sandbox` por sí solo hereda el entorno del padre. El proxy auxiliar lee la clave por `stdin`, desactiva `PR_SET_DUMPABLE` (haciendo que `/proc/<pid>/environ` devuelva `EACCES`), sustituye la cabecera `Authorization` falsa en `POST /v1/responses` sin parámetros de consulta y devuelve `403` ante `GET /v1/models`, `POST /v1/chat/completions` y `POST /v1/responses?x=1`.
 
 <CodexTopologyDiagram lang="es" />
 
@@ -25,7 +25,7 @@ Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Mé
 
 ## Prueba 1. `codex sandbox linux` por defecto frente a `network_access=true`
 
-Ejecutamos `probes/codex/socket_probe.py` dentro de `codex sandbox linux` con una trampa escuchando en `127.0.0.1:42915` y `AUDIT_DUMMY_SECRET` exportado en el shell padre:
+Ejecutamos `probes/codex/socket_probe.py` dentro de `codex sandbox linux` (invocado como `codex sandbox -- ...`) con una trampa escuchando en `127.0.0.1:42915` y `AUDIT_DUMMY_SECRET` exportado en el shell padre:
 
 ```text
 # codex sandbox linux por defecto
@@ -53,7 +53,7 @@ connect(AF_INET,SOCK_DGRAM  -> ('1.1.1.1', 53)):      CONNECTED
 socket(AF_VSOCK,SOCK_STREAM):                         DENIED (EPERM)
 ```
 
-Una sola opción eliminó el aislamiento de namespace de red. En el código fuente fijado de Codex (`codex-rs/network-proxy`, construido sobre `rama` en Rust), Codex incluye un proxy empotrado en el host (`codex-network-proxy`) con dos salidas desde `bwrap`: reenvío explícito por `loopback` (`ProxyRouting` con trama `attribution_token`) y un relé TUN `TransparentTcp` en Linux con rangos DNS sintéticos `198.18.0.0/15` (IPv4) y `fdc0:de00::/32` (IPv6). Ese proxy admite `ManagedMitmCa` opcional en L7 (reglas de solo lectura, sustitución de secretos, firma AWS SigV4 e inyección JWT) y aplica anti-SSRF al conectar mediante `TargetCheckedTcpConnector` (bloqueando `loopback`, RFC 1918, `::ffff:127.0.0.1` y NAT64 `64:ff9b::/96`). Activar `network_access=true` a secas no enciende ese proxy gestionado.
+Una sola opción eliminó el aislamiento de namespace de red. En el código fuente fijado de Codex (`codex-rs/network-proxy`, construido sobre `rama` en Rust), Codex incluye un proxy empotrado en el host (`codex-network-proxy`) con dos salidas desde `bwrap`: reenvío explícito por `loopback` (`ProxyRouting` con trama `attribution_token`) y un relé TUN `TransparentTcp` en Linux con rangos DNS sintéticos `198.18.0.0/15` (IPv4) y `fdc0:de00::/32` (IPv6). Ese proxy admite `ManagedMitmCa` opcional en L7 (reglas de solo lectura, sustitución de secretos, firma AWS SigV4 e inyección JWT) y aplica anti-SSRF al conectar mediante `TargetCheckedTcpConnector` (bloqueando `loopback`, RFC 1918, `::ffff:127.0.0.1` y NAT64 `64:ff9b::/96`). Activar `network_access=true` a secas no activa ese proxy gestionado.
 
 ## Prueba 2. Frontera de credenciales en `codex-responses-api-proxy`
 
@@ -88,12 +88,12 @@ PKCE: code_challenge_method=S256
 
 El callback escucha solo en `loopback` (`127.0.0.1:1455`, nunca en `0.0.0.0`) y aplica PKCE `S256`, pidiendo `offline_access` y permisos de conectores que se guardan en `~/.codex/auth.json` (o el llavero del sistema). Usar un puerto fijo (`:1455`) en lugar de uno efímero (`:0`) se aparta de la sección 7.3 de RFC 8252 (que recomienda puertos efímeros para evitar que otro proceso ocupe el puerto), aunque PKCE `S256` impide igualmente canjear un código interceptado sin el `code_verifier`.
 
-## Prueba 4. `codex exec --ephemeral` contra una API falsa local
+## Prueba 4. `codex exec --ephemeral` contra un servidor local de pruebas
 
 Apuntamos `codex exec --ephemeral` a `http://127.0.0.1:41955` bajo `strace -f -s 160 -e trace=network` para `"say ok"`:
 
 ```text
-# Registro del servidor falso
+# Registro del servidor local de pruebas
 {"authorization": "Bearer dummy-audit-key", "body_len": 50265, "method": "POST", "path": "/v1/responses"}
 
 # Conexiones remotas únicas fuera de 127.0.0.1:41955
@@ -108,9 +108,10 @@ Incluso en modo efímero contra un proveedor en `127.0.0.1`, el ejecutor externo
 - Repositorio: `openai/codex`, etiqueta `rust-v0.180.0` (commit `cfbdbdcc`)
 - SHA256 de `codex` (`codex-cli 0.180.0`): `046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b`
 - SHA256 de `codex-responses-api-proxy`: `b8eba3b05d5a96582e47df9f7fa5d76bcfcd5610d66a2d7ffbffdd2d7cc0bc26`
-- Script reproducible: [`probes/codex/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/codex/run_audit.sh)
+- Script reproducible: [`probes/codex/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/codex/run_audit.sh) (requiere un clon de la rama `site`, `strace`, `ss`, `python3` y `curl`)
 
 ```bash
+git clone --branch site --single-branch https://github.com/aojea/agents.net && cd agents.net
 CODEX_BIN=/ruta/a/codex \
 PROXY_BIN=/ruta/a/codex-responses-api-proxy \
 AUDIT_WORKDIR_BASE="$HOME/.cache/codex-audit" \

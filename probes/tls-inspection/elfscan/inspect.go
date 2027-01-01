@@ -106,13 +106,7 @@ func InspectELF(path string) (*ELFReport, error) {
 	rep.NeededTLSLibs = collectTransitiveTLSLibs(f, absPath, defaultLibSearchDirs())
 
 	if dynsyms, err := f.DynamicSymbols(); err == nil {
-		for _, s := range dynsyms {
-			if s.Name == "SSL_CTX_set_keylog_callback" || s.Name == "SSL_CTX_new" || s.Name == "SSL_do_handshake" {
-				if !slices.Contains(rep.ExportedKeylogAPIs, s.Name) {
-					rep.ExportedKeylogAPIs = append(rep.ExportedKeylogAPIs, s.Name)
-				}
-			}
-		}
+		rep.ExportedKeylogAPIs = collectExportedKeylogAPIs(dynsyms)
 	}
 
 	if rep.HasGoPCLNTab {
@@ -274,9 +268,27 @@ func isTLSLibraryName(name string) bool {
 	return false
 }
 
+// collectExportedKeylogAPIs returns deduplicated OpenSSL keylog/lifecycle API
+// names that are defined (exported, not SHN_UNDEF imports) in dynsyms.
+func collectExportedKeylogAPIs(dynsyms []elf.Symbol) []string {
+	var apis []string
+	for _, s := range dynsyms {
+		if s.Section == elf.SHN_UNDEF {
+			continue
+		}
+		switch s.Name {
+		case "SSL_CTX_set_keylog_callback", "SSL_CTX_new", "SSL_CTX_new_ex", "SSL_do_handshake":
+			if !slices.Contains(apis, s.Name) {
+				apis = append(apis, s.Name)
+			}
+		}
+	}
+	return apis
+}
+
 func vaddrToFileOffset(progs []*elf.Prog, vaddr uint64) (uint64, bool) {
 	for _, p := range progs {
-		if p.Type == elf.PT_LOAD && vaddr >= p.Vaddr && vaddr < p.Vaddr+p.Memsz {
+		if p.Type == elf.PT_LOAD && vaddr >= p.Vaddr && vaddr < p.Vaddr+p.Filesz {
 			return vaddr - p.Vaddr + p.Off, true
 		}
 	}

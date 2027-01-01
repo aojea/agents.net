@@ -30,33 +30,33 @@ const isEs = lang === 'es';
     <text x="30" y="38" fill="var(--diag-amber)" font-size="10.5" font-weight="700" class="mono">BWRAP + CLONE_NEWNET + SECCOMP</text>
 
     <!-- Workload Box -->
-    <rect x="30" y="54" width="264" height="82" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.2" />
-    <text x="42" y="74" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Shell / herramienta en sandbox' : 'Sandboxed Shell / Tool Process'}</text>
-    <text x="42" y="92" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'PR_SET_NO_NEW_PRIVS · x32 bloqueado' : 'PR_SET_NO_NEW_PRIVS · x32 blocked'}</text>
-    <text x="42" y="108" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'AF_VSOCK denegado · sin ruta directa' : 'AF_VSOCK denied · no direct route'}</text>
-    <text x="42" y="124" fill="var(--diag-muted)" font-size="10">{isEs ? 'Solo lo (y TUN opcional en Ruta B)' : 'Only lo (and optional TUN in Path B)'}</text>
+    <rect x="38" y="54" width="256" height="82" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.2" />
+    <text x="50" y="74" fill="var(--diag-text)" font-size="12" font-weight="700">{isEs ? 'Shell / herramienta en sandbox' : 'Sandboxed Shell / Tool Process'}</text>
+    <text x="50" y="92" fill="var(--diag-muted)" font-size="9.8" class="mono">{isEs ? 'PR_SET_NO_NEW_PRIVS · x32 bloqueado' : 'PR_SET_NO_NEW_PRIVS · x32 blocked'}</text>
+    <text x="50" y="108" fill="var(--diag-muted)" font-size="9.8" class="mono">{isEs ? 'AF_VSOCK denegado · sin ruta directa' : 'AF_VSOCK denied · no direct route'}</text>
+    <text x="50" y="124" fill="var(--diag-muted)" font-size="10">{isEs ? 'Solo lo (y TUN opcional en Ruta B)' : 'Only lo (and optional TUN in Path B)'}</text>
 
     <!-- Path A: Explicit -->
-    <rect x="30" y="160" width="264" height="94" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-blue)" stroke-width="1.2" />
-    <text x="42" y="180" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">{isEs ? 'RUTA A · ProxyRouting explícito' : 'PATH A · Explicit ProxyRouting'}</text>
-    <text x="42" y="198" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Puente proxy en loopback (lo activo)' : 'Loopback Proxy Bridge (lo up)'}</text>
-    <text x="42" y="215" fill="var(--diag-muted)" font-size="10" class="mono">HTTP_PROXY / HTTPS_PROXY → 127.0.0.1</text>
-    <text x="42" y="231" fill="var(--diag-muted)" font-size="10">{isEs ? 'Reenvía por FD AF_UNIX heredado' : 'Forwards over inherited AF_UNIX FD'}</text>
-    <text x="42" y="245" fill="var(--diag-muted)" font-size="10">{isEs ? '+ trama attribution_token' : '+ attribution_token frame'}</text>
+    <rect x="38" y="160" width="256" height="94" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-blue)" stroke-width="1.2" />
+    <text x="50" y="180" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">{isEs ? 'RUTA A · ProxyRouting explícito' : 'PATH A · Explicit ProxyRouting'}</text>
+    <text x="50" y="198" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Puente proxy en loopback (lo activo)' : 'Loopback Proxy Bridge (lo up)'}</text>
+    <text x="50" y="215" fill="var(--diag-muted)" font-size="9.6" class="mono">HTTP_PROXY / HTTPS_PROXY → 127.0.0.1</text>
+    <text x="50" y="231" fill="var(--diag-muted)" font-size="10">{isEs ? 'Reenvía por FD AF_UNIX heredado' : 'Forwards over inherited AF_UNIX FD'}</text>
+    <text x="50" y="245" fill="var(--diag-muted)" font-size="10">{isEs ? '+ trama attribution_token' : '+ attribution_token frame'}</text>
 
     <!-- Path B: TransparentTcp -->
-    <rect x="30" y="274" width="264" height="142" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-teal)" stroke-width="1.2" />
-    <text x="42" y="294" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'RUTA B · Relé TransparentTcp' : 'PATH B · TransparentTcp Relay'}</text>
-    <text x="42" y="312" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'TUN + TCP usuario + DNS sintético' : 'TUN + Userspace TCP + Synthetic DNS'}</text>
-    <text x="42" y="330" fill="var(--diag-muted)" font-size="10" class="mono">IPv4: 198.18.0.0/15 (RFC 2544)</text>
-    <text x="42" y="346" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'IPv6: fdc0:de00::/32 (máx. 8192)' : 'IPv6: fdc0:de00::/32 (max 8192 names)'}</text>
-    <text x="42" y="364" fill="var(--diag-muted)" font-size="10">{isEs ? 'Traduce la IP sintética de nuevo a' : 'Unmodified sockets map synthetic IP'}</text>
-    <text x="42" y="379" fill="var(--diag-muted)" font-size="10">{isEs ? 'SOCKS5 Address::Domain(host)' : 'back to SOCKS5 Address::Domain(host)'}</text>
-    <text x="42" y="399" fill="var(--diag-teal)" font-size="9.5" class="mono">{isEs ? 'seccomp permite NETLINK_ROUTE' : 'seccomp allows NETLINK_ROUTE'}</text>
+    <rect x="38" y="274" width="256" height="142" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-teal)" stroke-width="1.2" />
+    <text x="50" y="294" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'RUTA B · Relé TransparentTcp' : 'PATH B · TransparentTcp Relay'}</text>
+    <text x="50" y="312" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'TUN + TCP usuario + DNS sintético' : 'TUN + Userspace TCP + Synthetic DNS'}</text>
+    <text x="50" y="330" fill="var(--diag-muted)" font-size="9.8" class="mono">IPv4: 198.18.0.0/15 (RFC 2544)</text>
+    <text x="50" y="346" fill="var(--diag-muted)" font-size="9.6" class="mono">{isEs ? 'IPv6: fdc0:de00::/32 (máx. 8192)' : 'IPv6: fdc0:de00::/32 (max 8192 names)'}</text>
+    <text x="50" y="364" fill="var(--diag-muted)" font-size="10">{isEs ? 'Traduce la IP sintética de nuevo a' : 'Unmodified sockets map synthetic IP'}</text>
+    <text x="50" y="379" fill="var(--diag-muted)" font-size="10">{isEs ? 'SOCKS5 Address::Domain(host)' : 'back to SOCKS5 Address::Domain(host)'}</text>
+    <text x="50" y="399" fill="var(--diag-teal)" font-size="9.5" class="mono">{isEs ? 'seccomp permite NETLINK_ROUTE' : 'seccomp allows NETLINK_ROUTE'}</text>
 
-    <!-- Vertical arrows inside sandbox (Path B routed on left gutter to avoid crossing Path A exit) -->
-    <line x1="162" y1="136" x2="162" y2="154" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#cx-blue)" />
-    <path d="M 30 116 L 23 116 L 23 306 L 26 306" fill="none" stroke="var(--diag-teal)" stroke-width="1.5" marker-end="url(#cx-teal)" />
+    <!-- Vertical arrows inside sandbox (Path B routed cleanly on left gutter) -->
+    <line x1="166" y1="136" x2="166" y2="154" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#cx-blue)" />
+    <path d="M 38 116 L 25 116 L 25 306 L 33 306" fill="none" stroke="var(--diag-teal)" stroke-width="1.5" marker-end="url(#cx-teal)" />
 
     <!-- MIDDLE: Outer Host Supervisor & Proxies -->
     <rect x="342" y="18" width="276" height="414" rx="8" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
@@ -80,13 +80,13 @@ const isEs = lang === 'es';
     <text x="368" y="254" fill="var(--diag-muted)" font-size="10.5">{isEs ? '1. Entrada HTTP CONNECT y SOCKS5' : '1. HTTP CONNECT & SOCKS5 ingress'}</text>
     <text x="368" y="272" fill="var(--diag-muted)" font-size="10.5">{isEs ? '2. Lista blanca de dominios' : '2. Domain allowlist & review hooks'}</text>
     <text x="368" y="290" fill="var(--diag-muted)" font-size="10.5">{isEs ? '3. ManagedMitmCa opcional (L7)' : '3. Optional ManagedMitmCa (L7)'}</text>
-    <text x="368" y="308" fill="var(--diag-muted)" font-size="10.5">{isEs ? '   • Solo lectura GET/HEAD/OPTIONS' : '   • GET/HEAD/OPTIONS read-only'}</text>
-    <text x="368" y="324" fill="var(--diag-muted)" font-size="10.5">{isEs ? '   • Sustitución acotada de secretos' : '   • Bounded secret substitution'}</text>
-    <text x="368" y="340" fill="var(--diag-muted)" font-size="10.5">{isEs ? '   • Firma AWS SigV4 e inyección JWT' : '   • AWS SigV4 & JWT injection'}</text>
+    <text x="380" y="308" fill="var(--diag-muted)" font-size="10.2">{isEs ? '• Solo lectura GET/HEAD/OPTIONS' : '• GET/HEAD/OPTIONS read-only'}</text>
+    <text x="380" y="324" fill="var(--diag-muted)" font-size="10.2">{isEs ? '• Sustitución acotada de secretos' : '• Bounded secret substitution'}</text>
+    <text x="380" y="340" fill="var(--diag-muted)" font-size="10.2">{isEs ? '• Firma AWS SigV4 e inyección JWT' : '• AWS SigV4 & JWT injection'}</text>
     <text x="368" y="358" fill="var(--diag-emerald)" font-size="10" class="mono">4. TargetCheckedTcpConnector</text>
-    <text x="368" y="374" fill="var(--diag-muted)" font-size="10">{isEs ? '   Bloquea loopback, RFC1918,' : '   Blocks loopback, RFC1918,'}</text>
-    <text x="368" y="389" fill="var(--diag-muted)" font-size="10">   ::ffff:127.0.0.1 &amp; 64:ff9b::/96</text>
-    <text x="368" y="405" fill="var(--diag-muted)" font-size="10">{isEs ? '   al conectar (anti-rebinding)' : '   at dial time (anti-rebind)'}</text>
+    <text x="380" y="374" fill="var(--diag-muted)" font-size="10">{isEs ? 'Bloquea loopback, RFC1918,' : 'Blocks loopback, RFC1918,'}</text>
+    <text x="380" y="389" fill="var(--diag-muted)" font-size="10">::ffff:127.0.0.1 &amp; 64:ff9b::/96</text>
+    <text x="380" y="405" fill="var(--diag-muted)" font-size="10">{isEs ? 'al conectar (anti-rebinding)' : 'at dial time (anti-rebind)'}</text>
 
     <!-- Arrows from Sandbox Paths to Host Proxy -->
     <line x1="294" y1="220" x2="350" y2="220" stroke="var(--diag-blue)" stroke-width="1.8" marker-end="url(#cx-blue)" />

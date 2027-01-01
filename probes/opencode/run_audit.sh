@@ -5,8 +5,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OPENCODE_BIN="${OPENCODE_BIN:-opencode}"
-OPENCODE_BIN="$(command -v "${OPENCODE_BIN}")"
+OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode 2>/dev/null || true)}"
+if [[ -z "${OPENCODE_BIN}" || ! -x "${OPENCODE_BIN}" ]]; then
+  echo "error: set OPENCODE_BIN=/path/to/opencode" >&2
+  exit 2
+fi
+OPENCODE_BIN="$(readlink -f "${OPENCODE_BIN}")"
+
+pick_free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+}
 
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/opencode-net-audit.XXXXXX")"
 MOCK_PID=""
@@ -33,7 +41,7 @@ sha256sum "${OPENCODE_BIN}" | awk '{print "opencode_sha256: " $1}'
 
 echo
 echo "=== 1. opencode serve default bind, auto-generated auth, and CORS ==="
-SERVE_PORT=40961
+SERVE_PORT="$(pick_free_port)"
 "${OPENCODE_BIN}" serve --port "${SERVE_PORT}" --print-logs > "${WORKDIR}/serve.log" 2>&1 &
 SRV_PID=$!
 for _ in $(seq 1 50); do
@@ -70,7 +78,7 @@ SRV_PID=""
 
 echo
 echo "=== 2. opencode serve with OPENCODE_PASSWORD ==="
-SERVE_AUTH_PORT=40962
+SERVE_AUTH_PORT="$(pick_free_port)"
 OPENCODE_PASSWORD="audit-password-123" \
   "${OPENCODE_BIN}" serve --port "${SERVE_AUTH_PORT}" > "${WORKDIR}/serve_auth.log" 2>&1 &
 SRV_AUTH_PID=$!

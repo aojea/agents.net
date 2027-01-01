@@ -61,14 +61,20 @@ case "${ARCH}" in
 esac
 
 if [[ -n "${AGENTGATEWAY_BIN:-}" ]]; then
-  AGW_BIN="${AGENTGATEWAY_BIN}"
+  AGW_BIN="$(readlink -f "${AGENTGATEWAY_BIN}")"
 else
-  CACHE_DIR="${TMPDIR:-/tmp}/agentgateway-${AGW_VERSION}"
+  CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/agents-net/agentgateway-${AGW_VERSION}"
   AGW_BIN="${CACHE_DIR}/${AGW_ASSET}"
   if [[ ! -x "${AGW_BIN}" ]]; then
     mkdir -p "${CACHE_DIR}"
     curl -fsSL -o "${AGW_BIN}.tmp" \
       "https://github.com/agentgateway/agentgateway/releases/download/${AGW_VERSION}/${AGW_ASSET}"
+    TMP_SHA256="$(sha256sum "${AGW_BIN}.tmp" | awk '{print $1}')"
+    if [[ "${TMP_SHA256}" != "${AGW_SHA256}" ]]; then
+      rm -f "${AGW_BIN}.tmp"
+      echo "SHA-256 mismatch for downloaded ${AGW_ASSET}" >&2
+      exit 1
+    fi
     chmod +x "${AGW_BIN}.tmp"
     mv "${AGW_BIN}.tmp" "${AGW_BIN}"
   fi
@@ -142,7 +148,7 @@ strace -f -s 160 -e trace=connect,sendto -o "${WORKDIR}/flow3.strace" \
 tr -d '\r' < "${WORKDIR}/h2.txt" | head -n 1
 jq -c '{text: .candidates[0].content.parts[0].text, urlContextMetadata: .candidates[0].urlContextMetadata}' "${WORKDIR}/b2.txt"
 echo "--- unique local connect() targets from curl strace ---"
-grep -oE 'connect\([0-9]+, \{sa_family=AF_INET6?, sin6?_port=htons\([0-9]+\), sin6?_addr=[^}]+\}' "${WORKDIR}/flow3.strace" | sort -u
+grep -oE 'connect\([0-9]+, \{sa_family=AF_INET6?, sin6?_port=htons\([0-9]+\), (sin_addr=inet_addr\("[^"]+"\)|.*inet_pton\(AF_INET6, "[^"]+")' "${WORKDIR}/flow3.strace" | sort -u || true
 TARGET_HOST="$(printf '%s' "${FLOW3_TARGET_URL}" | sed -E 's#^https?://([^/]+).*#\1#')"
 echo "local_strace_matches_for_${TARGET_HOST}: $(grep -ci "${TARGET_HOST}" "${WORKDIR}/flow3.strace" || true)"
 

@@ -102,14 +102,14 @@ It hooks `kprobe:tcp_v4_connect`, `kprobe:tcp_v6_connect`, `kprobe:udp_sendmsg`,
 
 ## Step 5. Capture wire ground truth outside the sandbox with `tcpdump` (with `sudo`)
 
-Find your host's outbound network interface first (`OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')`), then run [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh) to inspect full DNS QNAMEs, TLS SNI, QUIC (UDP 443), and raw sockets from outside the agent's network namespace (set `NETNS_DNS=<ip>` if your corporate network blocks `1.1.1.1`):
+Find your host's outbound network interface first (`OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')`), then run [`probes/observability/capture_netns_tcpdump.sh`](https://github.com/aojea/agents.net/blob/site/probes/observability/capture_netns_tcpdump.sh) to inspect full DNS QNAMEs, TLS SNI, QUIC (UDP 443), and raw sockets from outside the agent's network namespace (set `NETNS_DNS=<ip>` if your corporate network blocks `1.1.1.1`):
 
 ```bash
 # Offline capture (no outbound NAT; logs every attempted egress packet)
 sudo bash probes/observability/capture_netns_tcpdump.sh /tmp/agent-stage2.pcap -- <agent-command>
 
 # Stage 2 live internet capture (adds temporary NAT on $OUT_IF + DNS and drops back to $SUDO_USER)
-OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent-stage2.pcap -- <agent-command>
 ```
 
@@ -123,7 +123,7 @@ Run Steps 1 to 3 cleanly with zero root privileges:
 bash probes/observability/verify_blindspots.sh | grep -E 'Operation not permitted|trap hits|30-sslsniff_libssl_uprobe'
 ```
 
-Expected output confirms `Operation not permitted` on `PR_SET_DUMPABLE=0`, `0` vs `1` trap hits for `TracerPid` evasion, and `COVERED` vs `BLIND` linkage across your installed binaries.
+Expected output confirms `Operation not permitted` on `PR_SET_DUMPABLE=0`, `0` vs `1` trap hits for `TracerPid` evasion, and `COVERED` vs `BLIND` linkage across your installed binaries (pass a static binary such as `$(command -v go)` as an extra argument to see a `BLIND` entry alongside `COVERED`).
 
 ## Clean up and takeaway
 

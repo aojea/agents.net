@@ -36,15 +36,21 @@ case "${ARCH}" in
 esac
 
 if [[ -n "${AGENTGATEWAY_BIN:-}" ]]; then
-  BIN="${AGENTGATEWAY_BIN}"
+  BIN="$(readlink -f "${AGENTGATEWAY_BIN}")"
 else
-  CACHE_DIR="${TMPDIR:-/tmp}/agentgateway-${AGW_VERSION}"
+  CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/agents-net/agentgateway-${AGW_VERSION}"
   BIN="${CACHE_DIR}/${AGW_ASSET}"
   if [[ ! -x "${BIN}" ]]; then
     mkdir -p "${CACHE_DIR}"
     URL="https://github.com/agentgateway/agentgateway/releases/download/${AGW_VERSION}/${AGW_ASSET}"
     echo "Downloading ${URL} -> ${BIN}" >&2
     curl -fsSL -o "${BIN}.tmp" "${URL}"
+    TMP_SHA256="$(sha256sum "${BIN}.tmp" | awk '{print $1}')"
+    if [[ "${TMP_SHA256}" != "${AGW_SHA256}" ]]; then
+      rm -f "${BIN}.tmp"
+      echo "SHA-256 mismatch for downloaded ${AGW_ASSET}: expected ${AGW_SHA256}, got ${TMP_SHA256}" >&2
+      exit 1
+    fi
     chmod +x "${BIN}.tmp"
     mv "${BIN}.tmp" "${BIN}"
   fi

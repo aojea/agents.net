@@ -9,8 +9,8 @@ Every empirical claim in the [agents.net reference guide](https://aojea.github.i
 | `probes/observability/capture_netns_tcpdump.sh` & `trace_agent.bt` | Lab 4 & Umber Finch | Yes | `ip`, `tcpdump`, `iptables`, `bpftrace >= 0.15` (kernel `>= 6.4`) | `sudo bash probes/observability/capture_netns_tcpdump.sh /tmp/agent.pcap -- <cmd>` |
 | `probes/tls-inspection/verify_tls_inspection.sh` | Lab 5 (TLS Keyloggers vs MITM) | `bpftrace`: Yes; rest: No | `go >= 1.22`, `cc`, `node >= 18`, `openssl >= 1.1.1`, `curl`, `python3` | `bash probes/tls-inspection/verify_tls_inspection.sh` |
 | `probes/tls-inspection/elfscan/` | Lab 5 & Antigravity audit | No | `go >= 1.22` | `(cd probes/tls-inspection/elfscan && go test -race ./...)` |
-| `probes/maas-gateway/probe_real_maas.sh` | MaaS Providers | No | `curl`, `python3` | `bash probes/maas-gateway/probe_real_maas.sh /tmp/maas.keys` |
-| `probes/maas-gateway/probe_real_gateway.sh` | LLM and Agent Gateways | No | `curl`, `sha256sum`, `python3`, `ss` (downloads pinned `agentgateway v1.9.0` to `/tmp`) | `bash probes/maas-gateway/probe_real_gateway.sh` |
+| `probes/maas-gateway/probe_real_maas.sh` | MaaS Providers | No | `curl`, `sha256sum`, optional `cc` | `bash probes/maas-gateway/probe_real_maas.sh /tmp/maas.keys` |
+| `probes/maas-gateway/probe_real_gateway.sh` | LLM and Agent Gateways | No | `curl`, `sha256sum`, `python3`, `ss` (downloads pinned `agentgateway v1.9.0` to `$XDG_CACHE_HOME`) | `bash probes/maas-gateway/probe_real_gateway.sh` |
 | `probes/maas-gateway/probe_real_protocols.sh` | Agent Protocols (MCP, UCP) | No | `curl`, `jq` | `bash probes/maas-gateway/probe_real_protocols.sh` |
 | `probes/maas-gateway/probe_stage2_gemini.sh` | MaaS Providers & LLM Gateways | No | `curl`, `strace`, `agentgateway v1.9.0`, `GEMINI_API_KEY_FILE` | `GEMINI_API_KEY_FILE=/path/to/key bash probes/maas-gateway/probe_stage2_gemini.sh` |
 | `probes/a2a-biscuit/` | Agent Protocols, Identity, Architecture | No | `go >= 1.26` (`a2a-go/v2`, `biscuit-go/v2`) | `bash probes/a2a-biscuit/run_probe.sh` |

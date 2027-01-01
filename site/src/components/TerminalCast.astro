@@ -10,7 +10,8 @@ interface Props {
   defaultWrap?: boolean;
 }
 
-const { src, title = 'Terminal session', posterSec = 2.0, lang = 'en', defaultWrap = true } = Astro.props;
+const { lang = 'en', src, posterSec = 2.0, defaultWrap = true } = Astro.props;
+const title = Astro.props.title ?? (lang === 'es' ? 'Sesión de terminal' : 'Terminal session');
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const castUrl = src.startsWith('http') ? src : `${base}${src.startsWith('/') ? src : `/${src}`}`;
 const labels = lang === 'es'
@@ -24,6 +25,7 @@ const labels = lang === 'es'
       wrap: 'Ajustar',
       unwrap: 'Sin ajuste',
       loading: 'Cargando sesión de terminal...',
+      error: 'No se pudo cargar',
       timeline: 'Línea de tiempo',
       speed: 'Velocidad de reproducción',
     }
@@ -37,6 +39,7 @@ const labels = lang === 'es'
       wrap: 'Wrap',
       unwrap: 'No wrap',
       loading: 'Loading terminal session...',
+      error: 'Could not load',
       timeline: 'Timeline',
       speed: 'Playback speed',
     };
@@ -130,6 +133,7 @@ if (!src.startsWith('http')) {
   data-wrap-label={labels.wrap}
   data-unwrap-label={labels.unwrap}
   data-speed-label={labels.speed}
+  data-error-label={labels.error}
 >
   <div class="tcast-header" data-pagefind-ignore>
     <div class="tcast-dots" aria-hidden="true">
@@ -408,7 +412,7 @@ if (!src.startsWith('http')) {
     'ACP initialize': 'Inicialización ACP',
     'Audit public agy v1.6.7': 'Auditoría de agy v1.6.7',
     '1. ELF/TLS scan (Go PIE xref)': '1. Escaneo ELF/TLS (Go PIE)',
-    '2. Cold startup CONNECT proxy + strace': '2. Arranque en frío con proxy CONNECT',
+    '2. Cold startup CONNECT proxy + strace': '2. Arranque en frío con proxy CONNECT + strace',
     '3. unshare -Urn and --hub bind': '3. unshare -Urn y puerto --hub',
     '4. Stage 2 CONNECT targets': '4. Destinos CONNECT de Fase 2',
     '5. Stage 2 --sandbox socket_probe.py': '5. Fase 2 --sandbox (socket_probe.py)',
@@ -426,7 +430,7 @@ if (!src.startsWith('http')) {
     'Delayed Flow 6 teaching demo': 'Demo didáctica de Flujo 6 diferido',
     '1. Baseline (Chrome 159 + netns)': '1. Base (Chrome 159 + netns)',
     '2. --remote-debugging-port=9222': '2. --remote-debugging-port=9222',
-    '3. --remote-debugging-pipe + flags': '3. --remote-debugging-pipe y flags',
+    '3. --remote-debugging-pipe + flags': '3. --remote-debugging-pipe y opciones',
   };
 
   function translateMarker(label: string, lang: string): string {
@@ -449,6 +453,7 @@ if (!src.startsWith('http')) {
     const wrapLabel = root.dataset.wrapLabel || 'Wrap';
     const unwrapLabel = root.dataset.unwrapLabel || 'No wrap';
     const speedLabel = root.dataset.speedLabel || 'Playback speed';
+    const errorLabel = root.dataset.errorLabel || 'Could not load';
 
     const screen = root.querySelector('.tcast-screen') as HTMLElement;
     const codeEl = screen.querySelector('code') as HTMLElement;
@@ -469,6 +474,7 @@ if (!src.startsWith('http')) {
     let lastRenderedCount = -1;
     let currentRawText = '';
     let playing = false;
+    let atPoster = true;
     let rafId = 0;
     let lastTs = 0;
 
@@ -539,10 +545,11 @@ if (!src.startsWith('http')) {
         setPlayButtonLabel(playLabel);
         return;
       }
-      if (current >= duration) {
+      if (atPoster || current >= duration - 0.5) {
         current = 0;
         lastRenderedCount = -1;
       }
+      atPoster = false;
       playing = true;
       lastTs = 0;
       setPlayButtonLabel(pauseLabel);
@@ -556,19 +563,24 @@ if (!src.startsWith('http')) {
         togglePlay();
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
+        atPoster = false;
         renderAt(current - 2, true);
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
+        atPoster = false;
         renderAt(current + 2, true);
       } else if (e.code === 'Home') {
         e.preventDefault();
+        atPoster = false;
         renderAt(0, true);
       } else if (e.code === 'End') {
         e.preventDefault();
+        atPoster = false;
         renderAt(duration, true);
       }
     });
     scrub.addEventListener('input', () => {
+      atPoster = false;
       const target = (Number(scrub.value) / 1000) * duration;
       renderAt(target, true);
     });
@@ -617,7 +629,9 @@ if (!src.startsWith('http')) {
         if (markers.length > 0) {
           markersEl.hidden = false;
           markersEl.innerHTML = '';
-          for (const mk of markers) {
+          for (let mi = 0; mi < markers.length; mi++) {
+            const mk = markers[mi];
+            const nextT = mi + 1 < markers.length ? Math.max(mk.t + 0.05, markers[mi + 1].t - 0.05) : Math.min(posterSec, duration);
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'tcast-marker';
@@ -625,18 +639,21 @@ if (!src.startsWith('http')) {
             btn.addEventListener('click', () => {
               playing = false;
               cancelAnimationFrame(rafId);
-              renderAt(mk.t + 0.05, true);
+              atPoster = false;
+              renderAt(nextT, true);
+              updateActiveMarker(mk.t);
             });
             markersEl.appendChild(btn);
             markerEntries.push({ t: mk.t, btn });
           }
         }
         const initialSec = posterSec >= duration && duration > 1 ? Math.max(0.5, duration * 0.5) : Math.min(posterSec, duration);
+        atPoster = true;
         renderAt(initialSec, true);
       })
       .catch((err) => {
         if (!codeEl.textContent || codeEl.textContent.trim().length === 0) {
-          codeEl.textContent = `Could not load ${url}: ${err.message}`;
+          codeEl.textContent = `${errorLabel} ${url}: ${err.message}`;
         }
       });
   }

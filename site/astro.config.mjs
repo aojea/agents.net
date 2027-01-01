@@ -237,7 +237,7 @@ export default defineConfig({
             },
             {
               label: 'Standards, RFCs, and Specs Index',
-              translations: { 'es-ES': 'Índice de estándares, RFCs y specs' },
+              translations: { 'es-ES': 'Índice de estándares, RFCs y especificaciones' },
               slug: 'reference/standards-index',
             },
           ],

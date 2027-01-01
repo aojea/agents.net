@@ -21,7 +21,7 @@ Background reading: [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxie
 ## Requirements
 
 - Steps 1 to 4 (no root required): Linux x86-64 with `cc` (`gcc` or `clang`), `openssl >= 1.1.1`, `node >= 18`, `go >= 1.22`, `python3`, and `curl` (~5 minutes)
-- Step 5 (optional live eBPF attach and PCAP decryption): `sudo`, kernel `>= 5.3`, `bpftrace >= 0.14`, `iptables`, `tcpdump`, `tshark` (or Wireshark), and `editcap` (`wireshark-common`)
+- Step 5 (optional live eBPF attach and PCAP decryption): `sudo`, kernel `>= 5.3`, `bpftrace >= 0.22` (for parameterized `uprobe:$1:$2`; on older `bpftrace` versions, substitute the binary path and offset inline), `iptables`, `tcpdump`, `tshark` (or Wireshark), and `editcap` (`wireshark-common`)
 
 <Aside type="tip" title="Checkout prerequisite">
   Clone the `site` branch before running the Lab 5 scripts:
@@ -75,7 +75,7 @@ bash probes/tls-inspection/verify_tls_inspection.sh
 bash probes/tls-inspection/verify_tls_inspection.sh /path/to/opencode /path/to/codex /path/to/openshell
 ```
 
-In Section 1, Node.js connects to a local TLS 1.3 server (`TLS_AES_256_GCM_SHA384`) with `NODE_OPTIONS="--tls-keylog=..."` and writes all five NSS Key Log secret types without modifying the server certificate or running a proxy (Node 24 also prints a stderr reminder that keylogging writes secrets to disk, and may log 10 lines if dual-stack `localhost` probes both IPv6 and IPv4):
+In Section 1, Node.js connects to a local TLS 1.3 server (`TLS_AES_256_GCM_SHA384`) with `NODE_OPTIONS="--tls-keylog=..."` and writes all five NSS Key Log secret types without modifying the server certificate or running a proxy (Node 24 also prints a stderr reminder that keylogging writes secrets to disk, and `undici` can emit duplicate lines with the same `client_random`; `verify_tls_inspection.sh` deduplicates them):
 
 ```text
 node_response: {"tls_version": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384", "path": "/v1/responses", "authorization": "Bearer demo-keylog-token"}
@@ -197,7 +197,7 @@ curl: (60) SSL certificate OpenSSL verify result: unable to get local issuer cer
 {"connect": "localhost:35207", "decrypted_headers": ["GET /v1/models HTTP/1.1", "Host: localhost:35207", "User-Agent: curl/8.23.0", "Accept: */*", "Authorization: Bearer demo-mitm-token"]}
 ```
 
-Without trusting the MITM CA (via `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, or the OS trust store), TLS verification fails closed (`curl: (60)`). Even after trusting the CA, clients using TLS certificate pinning, mutual TLS (mTLS), or statically bundled root stores (`webpki-roots` in Rust) reject the proxy. Use MITM when you must enforce L7 policy or inject secrets out of process; use keylogging plus `tcpdump` when you want lossless, non-invasive Stage 2 auditing.
+Without trusting the MITM CA (via `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, or the OS trust store), TLS verification fails closed (`curl: (60)`, and `mitm.log` records the expected `mitm_error` handshake drop from Test A). Even after trusting the CA, clients using TLS certificate pinning, mutual TLS (mTLS), or statically bundled root stores (`webpki-roots` in Rust) reject the proxy. Use MITM when you must enforce L7 policy or inject secrets out of process; use keylogging plus `tcpdump` when you want lossless, non-invasive Stage 2 auditing.
 
 ## Step 5. Decrypt a real `tcpdump` capture with your keylog (with `sudo`)
 
@@ -208,17 +208,17 @@ On a Linux host with `sudo` and `tshark` (or Wireshark), pair the eBPF keylogger
 # Use umask 077 so /tmp/agent.keys is never created world-readable (0644) on multi-user hosts.
 BIN=$(readlink -f /path/to/go-agent)
 OFFSET=$(cd probes/tls-inspection/elfscan && go run . "$BIN" \
-  | sed -nE 's/^go_writeKeyLog=.*file_offset://p; s/^code_xref .*pattern=go_pie_writeKeyLog .*call_file_offset=//p' | head -n 1)
+  | sed -nE 's/^go_writeKeyLog=.*file_offset:(0x[0-9a-fA-F]+).*/\1/p; s/^code_xref .*pattern=go_pie_writeKeyLog .*call_file_offset=(0x[0-9a-fA-F]+).*/\1/p' | head -n 1)
 (umask 077; sudo bpftrace --unsafe -q probes/tls-inspection/go_tls_keylog.bt "$BIN" "$OFFSET" > /tmp/agent.keys)
 
 # Or Terminal 1 (stripped BoringSSL binary such as opencode, after checking s3/client_random offsets):
 BIN=$(readlink -f /path/to/opencode)
 OFFSET=$(cd probes/tls-inspection/elfscan && go run . "$BIN" \
-  | sed -n 's/^code_xref .*pattern=boringssl_ssl_log_secret .*call_file_offset=//p' | head -n 1)
+  | sed -nE 's/^code_xref .*pattern=boringssl_ssl_log_secret .*call_file_offset=(0x[0-9a-fA-F]+).*/\1/p' | head -n 1)
 (umask 077; sudo bpftrace --unsafe -q probes/tls-inspection/boringssl_keylog.bt "$BIN" "$OFFSET" 0x30 0x30 > /tmp/agent.keys)
 
 # Terminal 2: capture wire traffic outside the sandbox namespace (detect outbound NIC automatically)
-OUT_IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/agent.pcap -- /path/to/agent
 
 # Decrypt HTTP/1.1, HTTP/2, gRPC, or QUIC offline with zero MITM:

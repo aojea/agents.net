@@ -132,7 +132,8 @@ const isEs = lang === 'es';
     <!-- Flow 4: Harness -> Remote MCP/A2A/UCP -->
     <path d="M 518 142 L 540 142 L 540 314 L 566 314" fill="none" stroke="var(--diag-teal)" stroke-width="1.75" marker-end="url(#arr-teal)" />
 
-    <!-- Flow 4 (local stdio MCP child -> remote SaaS/APIs) -->
+    <!-- Flow 4 (local stdio MCP child -> remote SaaS/APIs, with subtle bridge cutouts over vertical Flow 2 lines) -->
+    <path d="M 141 290 L 141 334 L 566 334" fill="none" stroke="var(--diag-bg)" stroke-width="5.5" />
     <path d="M 141 290 L 141 334 L 566 334" fill="none" stroke="var(--diag-teal)" stroke-width="1.65" stroke-dasharray="5 3" marker-end="url(#arr-teal)" />
     <text x="195" y="328" fill="var(--diag-teal)" font-size="9.5" class="mono">{isEs ? 'MCP local sale directo' : 'local MCP dials directly'}</text>
 

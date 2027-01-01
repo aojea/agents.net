@@ -146,6 +146,23 @@ starlight-theme-select select {
   --sl-select-width: 9.2em !important;
 }
 
+/* Keep EN/ES language switcher accessible in mobile header on splash pages (no sidebar drawer) */
+@media (max-width: 50rem) {
+  [data-has-hero] header.header .right-group {
+    display: flex !important;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  [data-has-hero] header.header .right-group .social-icons,
+  [data-has-hero] header.header .right-group starlight-theme-select {
+    display: none;
+  }
+  [data-has-hero] header.header starlight-lang-select select {
+    --sl-select-width: 7.6em;
+    font-size: 0.82rem;
+  }
+}
+
 /* Tighten vertical gap between doc page H1 panel and body panel */
 .content-panel:first-of-type {
   padding-block-end: 0.75rem;
@@ -224,6 +241,19 @@ main h1,
 
 .sl-markdown-content :is(th, td):first-child {
   padding-inline-start: 0.75rem;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  border-right: 1px solid var(--sl-color-gray-5);
+}
+
+.sl-markdown-content th:first-child {
+  z-index: 2;
+  background: var(--sl-color-gray-6);
+}
+
+.sl-markdown-content td:first-child {
+  background: var(--sl-color-black);
 }
 
 .sl-markdown-content :is(th, td):last-child {
@@ -231,7 +261,8 @@ main h1,
 }
 
 .sl-markdown-content td code {
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sl-markdown-content td code,
@@ -406,5 +437,21 @@ main h1,
   .tcast,
   table {
     break-inside: avoid;
+  }
+
+  .sl-markdown-content table {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+    overflow: visible;
+    font-size: 7.5pt;
+  }
+
+  .sl-markdown-content th,
+  .sl-markdown-content td {
+    min-width: 0;
+    position: static !important;
+    word-break: break-word;
+    overflow-wrap: anywhere;
   }
 }

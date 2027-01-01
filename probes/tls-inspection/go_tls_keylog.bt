@@ -21,7 +21,8 @@
  * 3. Decrypt an external tcpdump capture without MITM:
  *      tshark -r /tmp/agent.pcap -o tls.keylog_file:/tmp/tls.keys -Y 'http or http2'
  *
- * Requires CAP_BPF + CAP_PERFMON (or root).
+ * Requires bpftrace >= 0.22 (for uprobe:$1:$2 positional attach args) and
+ * CAP_BPF + CAP_PERFMON (or root). On older bpftrace, substitute $1 and $2 inline.
  */
 
 uprobe:$1:$2
@@ -33,21 +34,29 @@ uprobe:$1:$2
   $sec_ptr   = reg("r9");
   $sec_len   = (uint64)reg("r10");
 
-  if ($label_len > 0 && $label_len <= 64 && $cr_len == 32 && ($sec_len == 32 || $sec_len == 48)) {
-    printf("%s ", str(uptr($label_ptr), $label_len));
-    // Print 32-byte client_random as 64 lowercase hex characters (NSS Key Log format).
-    $i = (uint64)0;
-    while ($i < 32) {
-      printf("%02x", *(uint8 *)uptr($cr_ptr + $i));
-      $i++;
-    }
-    printf(" ");
-    // Print 32-byte (AES-128/ChaCha20) or 48-byte (AES-256/SHA-384) traffic secret as hex.
-    $j = (uint64)0;
-    while ($j < $sec_len && $j < 48) {
-      printf("%02x", *(uint8 *)uptr($sec_ptr + $j));
-      $j++;
-    }
-    printf("\n");
+  if ($label_len > 0 && $label_len <= 64 && $cr_len == 32 && $sec_len == 32) {
+    printf("%s %016llx%016llx%016llx%016llx %016llx%016llx%016llx%016llx\n",
+      str(uptr($label_ptr), $label_len),
+      bswap(*(uint64 *)uptr($cr_ptr + 0)),
+      bswap(*(uint64 *)uptr($cr_ptr + 8)),
+      bswap(*(uint64 *)uptr($cr_ptr + 16)),
+      bswap(*(uint64 *)uptr($cr_ptr + 24)),
+      bswap(*(uint64 *)uptr($sec_ptr + 0)),
+      bswap(*(uint64 *)uptr($sec_ptr + 8)),
+      bswap(*(uint64 *)uptr($sec_ptr + 16)),
+      bswap(*(uint64 *)uptr($sec_ptr + 24)));
+  } else if ($label_len > 0 && $label_len <= 64 && $cr_len == 32 && $sec_len == 48) {
+    printf("%s %016llx%016llx%016llx%016llx %016llx%016llx%016llx%016llx%016llx%016llx\n",
+      str(uptr($label_ptr), $label_len),
+      bswap(*(uint64 *)uptr($cr_ptr + 0)),
+      bswap(*(uint64 *)uptr($cr_ptr + 8)),
+      bswap(*(uint64 *)uptr($cr_ptr + 16)),
+      bswap(*(uint64 *)uptr($cr_ptr + 24)),
+      bswap(*(uint64 *)uptr($sec_ptr + 0)),
+      bswap(*(uint64 *)uptr($sec_ptr + 8)),
+      bswap(*(uint64 *)uptr($sec_ptr + 16)),
+      bswap(*(uint64 *)uptr($sec_ptr + 24)),
+      bswap(*(uint64 *)uptr($sec_ptr + 32)),
+      bswap(*(uint64 *)uptr($sec_ptr + 40)));
   }
 }

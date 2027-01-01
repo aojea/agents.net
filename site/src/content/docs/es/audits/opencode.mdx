@@ -11,7 +11,7 @@ Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Mé
 
 ## Tres hallazgos principales (`opencode v2.7.0`)
 
-1. `opencode run --standalone` llama a `models.opencode.ai` y escanea tres puertos locales en `loopback` aunque lo apuntes a una API falsa con `autoupdate: false`. Al enviar `"say ok"` contra un servidor local en `127.0.0.1`, OpenCode mandó dos peticiones (`21.750` bytes del turno principal y `2.114` bytes para generar el título), resolvió y conectó por TLS a `models.opencode.ai` (`104.18.10.66:443`) y sondeó `127.0.0.1:11434` (Ollama), `:1234` (LM Studio) y `:8000` (vLLM).
+1. `opencode run --standalone` llama a `models.opencode.ai` y escanea tres puertos locales en `loopback` aunque lo apuntes a un servidor local de pruebas con `autoupdate: false`. Al enviar `"say ok"` contra un servidor local en `127.0.0.1`, OpenCode mandó dos peticiones (`21.750` bytes del turno principal y `2.114` bytes para generar el título), resolvió y conectó por TLS a `models.opencode.ai` (`104.18.10.66:443`) y sondeó `127.0.0.1:11434` (Ollama), `:1234` (LM Studio) y `:8000` (vLLM).
 2. `opencode serve` genera ya por defecto una contraseña aleatoria de 43 caracteres, cerrando la antigua brecha sin autenticación (`CVE-2026-22812`), aunque sigue reflejando cualquier origen `localhost:*` en CORS. La `v2.7.0` escucha en `127.0.0.1`, imprime una contraseña aleatoria cuando no defines `OPENCODE_PASSWORD` y responde `401 Unauthorized` en `/api/v2/*`; sin embargo, mandar `Origin: http://localhost:3000` sigue devolviendo `access-control-allow-origin: http://localhost:3000`.
 3. OpenCode ejecuta las herramientas hijas en el namespace de red del host sin ningún sandbox propio del sistema operativo. Depende de avisos de permiso y de las reglas `fetch` de Code Mode en lugar de `netns` o `seccomp`. Si necesitas aislamiento real en el kernel, envuelve `opencode` con `srt`, un contenedor u OpenShell.
 
@@ -65,7 +65,7 @@ Ten en cuenta además dos detalles documentados en el código de `anomalyco/open
 Configuramos un proveedor `localaudit` apuntando a `http://127.0.0.1:43953/v1`, pusimos `"autoupdate": false` y trazamos `opencode run --standalone --model localaudit/audit-model "say ok"`:
 
 ```text
-# Registro del servidor falso
+# Registro del servidor local de pruebas
 {"authorization": "Bearer dummy-audit-key", "body_len": 21750, "method": "POST", "path": "/v1/chat/completions", "user_agent": "opencode/latest/2.7.0/cli"}
 {"authorization": "Bearer dummy-audit-key", "body_len": 2114,  "method": "POST", "path": "/v1/chat/completions", "user_agent": "opencode/latest/2.7.0/cli"}
 
@@ -80,14 +80,14 @@ connect(20, 127.0.0.1:1234)             # LM Studio
 connect(20, 127.0.0.1:8000)             # vLLM / servidor local
 ```
 
-Llaman la atención dos cosas: desactivar `autoupdate` no detiene la descarga del catálogo remoto en `models.opencode.ai`, y el sondeo automático de `127.0.0.1:11434`, `:1234` y `:8000` tocará cualquier servicio local que escuche en esos puertos en cada ejecución.
+Llaman la atención dos cosas: desactivar `autoupdate` no detiene la descarga del catálogo remoto en `models.opencode.ai`, y el sondeo automático de `127.0.0.1:11434`, `:1234` y `:8000` tocará cualquier servicio local que escuche en esos puertos en un equipo compartido en cada ejecución.
 
 ## Prueba 3. Inicialización JSON-RPC real con `opencode acp`
 
 Canalizar una petición ACP `initialize` por `stdio` devolvió la declaración real de capacidades de OpenCode:
 
 ```bash
-printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}\n' | opencode acp
+(printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"audit","version":"0.1"}}}\n'; sleep 2) | timeout 5 opencode acp
 ```
 
 ```json
@@ -101,9 +101,10 @@ Fíjate en `mcpCapabilities: {"http": true, "sse": false}`: OpenCode anuncia MCP
 - Repositorio: `anomalyco/opencode`, versión `v2.7.0` (rama `dev`, HEAD `6bdb63ed9300b1b6d44b51246a94d91df909e608`)
 - SHA256 de `opencode-linux-x64.tar.gz`: `da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60`
 - SHA256 del binario `opencode`: `bf3ddd8cf109662af4653847461b6e557dc3cf5b1595af72bfea8dbc837f9f6a`
-- Script reproducible: [`probes/opencode/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/opencode/run_audit.sh)
+- Script reproducible: [`probes/opencode/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/opencode/run_audit.sh) (requiere un clon de la rama `site`, `strace`, `ss`, `python3` y `curl`)
 
 ```bash
+git clone --branch site --single-branch https://github.com/aojea/agents.net && cd agents.net
 OPENCODE_BIN=/ruta/a/opencode bash probes/opencode/run_audit.sh
 ```
 

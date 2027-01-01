@@ -15,21 +15,21 @@ Muchos agentes en producción no se limitan al shell. Los agentes de navegador y
 
 La mayoría de ejecutores de navegador controlan Chromium con el Chrome DevTools Protocol (CDP). Los tutoriales suelen pasar `--remote-debugging-port=9222`, que abre un servidor HTTP y WebSocket sin autenticación en `127.0.0.1:9222`.
 
-- Cualquier proceso local puede llamar a `GET http://127.0.0.1:9222/json/version`, obtener `webSocketDebuggerUrl`, abrir pestañas, leer cookies o ejecutar JavaScript en cualquier sitio con sesión iniciada.
+- Cualquier proceso local puede llamar a `GET http://127.0.0.1:9222/json/version`, obtener `webSocketDebuggerUrl`, abrir pestañas, leer cookies, ejecutar JavaScript en cualquier sitio con sesión iniciada o leer ficheros locales si el acceso a ficheros está habilitado.
 - Añadir `--remote-allow-origins=*` convierte ese puerto local en una vulnerabilidad de secuestro de WebSocket entre sitios (CSWSH): cualquier web maliciosa abierta en otra pestaña puede abrir `ws://127.0.0.1:9222/...` porque las actualizaciones WebSocket no disparan comprobación `preflight` de CORS. El DNS rebinding contra `127.0.0.1:9222` también burla filtros basados solo en `Origin` si no se valida la cabecera `Host`.
 - Desde Chrome 136, Chromium rechaza tanto `--remote-debugging-port` como `--remote-debugging-pipe` sobre el directorio de perfil por defecto del usuario para frenar el robo de sesiones reales. Pasa siempre un `--user-data-dir` temporal limpio.
-- Usa `--remote-debugging-pipe` siempre que el ejecutor lance el navegador directamente. Habla CDP por descriptores de archivo heredados (`FD 3` y `FD 4`) y no abre ningún puerto TCP, cerrando a la vez el secuestro local y el CSWSH desde pestañas del navegador. Recuerda que CDP otorga capacidades más allá de `Page.navigate`: `Page.navigate("file:///etc/passwd")` lee ficheros locales, `Network.getAllCookies` roba cookies `HttpOnly`, y `Fetch.enable` o `Page.setBypassCSP` desactivan las políticas de seguridad de la página.
+- Usa `--remote-debugging-pipe` siempre que el ejecutor lance el navegador directamente. Habla CDP por descriptores de fichero heredados (`FD 3` y `FD 4`) y no abre ningún puerto TCP, cerrando a la vez el secuestro local y el CSWSH desde pestañas del navegador. Recuerda que CDP otorga capacidades más allá de `Page.navigate`: `Page.navigate("file:///etc/passwd")` lee ficheros locales, `Network.getAllCookies` roba cookies `HttpOnly`, y `Fetch.enable` o `Page.setBypassCSP` desactivan las políticas de seguridad de la página.
 
 ## La pila de red de Chromium sortea el proxy del sistema operativo
 
 Aunque pases `HTTP_PROXY` o `--proxy-server` a Chromium, un motor de navegador completo tiene varias rutas que esquivan los proxies TCP en un host sin confinar:
 
-- DNS asíncrono integrado y DNS-over-HTTPS (DoH) automático: Chromium resuelve nombres con su propio cliente UDP/53 y puede escalar automáticamente a DoH (`UDP/443` o `TCP/443`) contra resolutores públicos, saltándose trampas en `/etc/resolv.conf`.
+- DNS asíncrono integrado y DNS-over-HTTPS (DoH) automático: Chromium resuelve nombres con su propio cliente UDP/53 y puede escalar automáticamente a DoH (`UDP/443` o `TCP/443`) contra resolvedores públicos, saltándose trampas en `/etc/resolv.conf`.
 - HTTP/3 y QUIC (`UDP/443`): Chromium sondea QUIC por `UDP/443`. Un proxy TCP transparente o una regla basada solo en `HTTP_PROXY` nunca ve datagramas UDP salvo que bloquees QUIC en Capa 3 o elimines la ruta directa del host.
 - WebRTC STUN e ICE (`UDP`) y WebTransport (`HTTP/3` `UDP/443`): el JavaScript de una página visitada puede abrir una `RTCPeerConnection` contra un servidor STUN atacante y filtrar la IP local, de VPN o pública sorteando `HTTP_PROXY`, o abrir flujos bidireccionales sobre WebTransport incluso con UDP de WebRTC desactivado. Pasa `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` y ejecuta el navegador dentro de un `netns` vacío para que todo UDP directo falle en el kernel.
 - Service Workers persistentes y exfiltración pasiva en HTML: los Service Workers y Background Fetch persisten dentro de `--user-data-dir` tras cerrar pestañas si no destruyes el perfil al terminar cada tarea, y elementos sin JS (`<link rel="dns-prefetch">`, CSS `url(...)`, `<img>`, `<a ping>`, `OpenAction` en PDF) siguen filtrando datos hacia dominios permitidos.
 
-## Escapes por IPC de escritorio en agentes de computer-use
+## Escapes por IPC de escritorio en agentes de escritorio
 
 Los agentes completos de escritorio que controlan una interfaz gráfica abren rutas de escape sin IP que sortean un `netns` vacío siempre que haya sockets de escritorio del host montados en el sandbox:
 
@@ -41,7 +41,7 @@ Los agentes completos de escritorio que controlan una interfaz gráfica abren ru
 
 Apuntar un agente de navegador al `--user-data-dir` habitual de un desarrollador invalida todas las fronteras de credenciales de Flujo 1 y Flujo 4. Ese perfil ya contiene cookies SSO corporativas, tokens en IndexedDB, autenticación Kerberos/NTLM y certificados cliente mTLS. Una sola inyección de prompt escondida en una web externa puede ordenar al agente abrir un panel interno en otra pestaña y exfiltrar datos con la sesión real del desarrollador.
 
-Lanza siempre los agentes de navegador con un `--user-data-dir` temporal y limpio por tarea, y asigna solo la cuenta mínima necesaria para ese trabajo. En la web abierta, el grupo de trabajo `webbotauth` del IETF (`draft-meunier-webbotauth-httpsig-protocol`) estandariza firmas criptográficas de mensajes HTTP (RFC 9421) para que los agentes web demuestren su identidad ante CDNs y WAFs sin suplantar perfiles de navegador humanos.
+Lanza siempre los agentes de navegador con un `--user-data-dir` temporal y limpio por tarea, y asigna solo la cuenta mínima necesaria para ese trabajo. En la web abierta, el grupo de trabajo `webbotauth` del IETF (`draft-ietf-webbotauth-httpsig-protocol`) estandariza firmas criptográficas de mensajes HTTP (RFC 9421) para que los agentes web demuestren su identidad ante CDNs y WAFs sin suplantar perfiles de navegador humanos.
 
 ## Qué bloquea Local Network Access (LNA) y qué deja pasar
 
@@ -87,12 +87,14 @@ udp53_connects=0
 
 En esa traza destacan dos hechos reales. Primero, `--remote-debugging-pipe` junto a `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"` cerró el puerto TCP `:9222` sin autenticación (`port_9222_binds=0`) y dejó en `0` las conexiones directas a `UDP/53`. Segundo, Chromium siguió intentando un sondeo IPv6 hacia `2001:4860:4860::8888:443` incluso con `--proxy-server` activado, y solo el namespace vacío `unshare -Urn` lo frenó en el kernel (`ENETUNREACH`). En portátiles corporativos gestionados, `/etc/opt/chrome/policies/managed/` suele bloquear `--remote-debugging-port` en `/usr/bin/google-chrome`, así que el script prioriza `chromium` o el binario `Google Chrome for Testing` de Playwright.
 
-En entornos de producción, combina aislamiento de kernel (`unshare -Urn` o una microVM) con opciones estrictas de Chromium para que toda conexión atraviese el PEP externo. Evita pasar `--no-sandbox` en producción (desactiva el sandbox del renderizador y permite que un RCE en una página comprometa el contenedor al instante; habilita namespaces de usuario o `seccomp` dentro de la microVM/contenedor) y añade `--proxy-bypass-list="<-loopback>"` si quieres enrutar también peticiones locales por el proxy:
+En entornos de producción, combina aislamiento de kernel (`unshare -Urn` o una microVM) con opciones estrictas de Chromium para que toda conexión atraviese el PEP externo y se corte el tráfico en segundo plano. Evita pasar `--no-sandbox` en producción (desactiva el sandbox del renderizador y permite que un RCE en una página comprometa el contenedor al instante; habilita namespaces de usuario o `seccomp` dentro de la microVM/contenedor) y mantén `--proxy-bypass-list="<-loopback>"` para que tampoco se salten el proxy las rutas locales:
 
 ```bash
 google-chrome --headless --user-data-dir="$WORKDIR/profile" \
   --remote-debugging-pipe \
+  --disable-background-networking --no-first-run --disable-extensions \
   --proxy-server="http://127.0.0.1:3128" \
+  --proxy-bypass-list="<-loopback>" \
   --host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1" \
   --force-webrtc-ip-handling-policy=disable_non_proxied_udp
 ```
