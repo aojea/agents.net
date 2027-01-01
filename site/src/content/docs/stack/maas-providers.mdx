@@ -136,13 +136,44 @@ Notice four concrete wire facts that only real production probing reveals:
 3. AWS Bedrock parses `Authorization: AWS4-HMAC-SHA256` and enforces credential scope (`InvalidSignatureException: Credential should be scoped to correct service: 'bedrock'`) before looking up the IAM key (`UnrecognizedClientException`).
 4. Every request ran over TLS 1.3 + HTTP/2 (with OpenAI also advertising HTTP/3 via `alt-svc: h3=":443"`), and `SSLKEYLOGFILE` captured all five TLS 1.3 secrets for every handshake with zero MITM CA.
 
-## Where Stage 1 stops and Stage 2 begins
+## Stage 2 live proof: `200 OK` SSE, TLS keylog, and Flow 3 `url_context` under `strace`
 
-Stage 1 zero-credential probes prove live wire transport, auth header routing, SigV4 header framing, and credential-scope checks without spending a cent. Stage 1 stops before post-authentication server behavior:
+Stage 1 zero-credential probes prove live wire transport, auth header routing, SigV4 header framing, and credential-scope checks without spending a cent. To validate post-authentication behavior (`200 OK` SSE streaming, Flow 3 cloud fetching, and service-scope enforcement), run [`probes/maas-gateway/probe_stage2_gemini.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_stage2_gemini.sh) with a disposable Gemini API key:
 
-- Verifying Anthropic's `anthropic-version` check, `200 OK` SSE streaming, or Bedrock `vnd.amazon.eventstream` binary framing requires a disposable Stage 2 credential.
-- Triggering AWS Bedrock's body-mutation `InvalidSignatureException` (`The request signature we calculated does not match the signature you provided`) requires a real zero-permission IAM key so AWS advances past `UnrecognizedClientException` and verifies the HMAC-SHA256 digest over the modified body.
-- Capturing live Stage 2 frames without installing a MITM CA uses the same [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) workflow: pair `tcpdump -w /tmp/maas.pcap 'tcp port 443'` with `SSLKEYLOGFILE=/tmp/maas.keys` (or `LD_PRELOAD=openssl_keylog_preload.so` / eBPF keylog) and inspect decrypted HTTP/2 streams in `tshark -r /tmp/maas.pcap -o tls.keylog_file:/tmp/maas.keys -Y http2`.
+```bash
+GEMINI_API_KEY_FILE=/path/to/gemini.key bash probes/maas-gateway/probe_stage2_gemini.sh
+```
+
+Observed live Stage 2 output against production `generativelanguage.googleapis.com` (`gemini-2.5-flash-lite`, with the key never printed or stored in the repo):
+
+```text
+=== 1. Stage 2 Live HTTP/2 200 OK SSE + TLS 1.3 Keylog (gemini-2.5-flash-lite) ===
+HTTP/2 200
+content-type: text/event-stream
+server: scaffolding on HTTPServer2
+{"text":"Stage","modelVersion":"gemini-2.5-flash-lite","totalTokenCount":11}
+{"text":"2 ok","modelVersion":"gemini-2.5-flash-lite","totalTokenCount":13}
+tls13_keylog_labels:
+      1   CLIENT_HANDSHAKE_TRAFFIC_SECRET
+      1   CLIENT_TRAFFIC_SECRET_0
+      1   EXPORTER_SECRET
+      1   SERVER_HANDSHAKE_TRAFFIC_SECRET
+      1   SERVER_TRAFFIC_SECRET_0
+
+=== 2. Stage 2 Live Flow 3 Proof (url_context under strace -f) ===
+HTTP/2 200
+{"text":" The page headline is \"Agent Networking the Hard Way | agents.net\".","urlContextMetadata":{"urlMetadata":[{"retrievedUrl":"https://aojea.github.io/agents.net/","urlRetrievalStatus":"URL_RETRIEVAL_STATUS_SUCCESS","urlRetrievedTime":"2027-01-01T11:09:29.021Z"}]}}
+--- unique local connect() targets from curl strace ---
+connect(8, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.217.112.4")}
+...
+connect(8, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.217.119.4")}
+connect(8, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}
+local_strace_matches_for_aojea.github.io: 0
+```
+
+That second block proves Flow 3 live on your own machine: Google's cloud infrastructure fetched `https://aojea.github.io/agents.net/` and returned `"Agent Networking the Hard Way | agents.net"`, while `strace -f` on the local host recorded zero DNS lookups and zero TCP connections to `aojea.github.io`. Reusing the same restricted Gemini key against `us-central1-aiplatform.googleapis.com` returned `HTTP/2 403 PERMISSION_DENIED` (`API_KEY_SERVICE_BLOCKED` on an enabled project, or `SERVICE_DISABLED` otherwise).
+
+For OpenAI (`platform.openai.com`), Anthropic (`console.anthropic.com`), and AWS Bedrock Stage 2 checks (verifying Anthropic `anthropic-version` enforcement, Bedrock `vnd.amazon.eventstream` binary framing, or body-mutation `InvalidSignatureException` with a zero-permission IAM key), pair the same `SSLKEYLOGFILE` or [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) `LD_PRELOAD` keylogger with `tcpdump -w /tmp/maas.pcap 'tcp port 443'` and decrypt in `tshark -r /tmp/maas.pcap -o tls.keylog_file:/tmp/maas.keys -Y http2`.
 
 To place one consistent authentication, authorization, and Flow 3 control point in front of every MaaS provider without installing a MITM CA inside every agent, put a dedicated LLM and agent gateway at the boundary.
 

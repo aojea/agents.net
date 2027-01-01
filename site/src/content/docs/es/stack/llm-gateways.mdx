@@ -116,8 +116,30 @@ Lee la prueba directamente en las respuestas de los servidores reales y en el re
 3. En `/gemini/v1beta/...`, el servidor real de Google devolvió `"Invalid API key: AIza-gateway-injected-demo"`, confirmando que la cabecera `x-goog-api-key` inyectada por la pasarela llegó sobre TLS real sin haber entrado nunca en el cliente.
 4. En `/bedrock/...`, el módulo nativo `backendAuth.aws` de `agentgateway` firmó la petición fuera del cliente con AWS SigV4 (`serviceName: bedrock`), de modo que AWS respondió `UnrecognizedClientException` en vez de `AccessDeniedException: Invalid API Key format`.
 
-## Pasar a streaming real en Etapa 2
+## Streaming real `200 OK` en Etapa 2 con `agentgateway v1.9.0`
 
-Para probar respuestas reales `200 OK` en SSE o `ConverseStream` de Bedrock sobre el mismo `agentgateway.yaml`, copia el fichero fuera del repositorio, sustituye los tres valores de prueba por claves desechables o rutas de ficheros de secretos (`backendAuth.key.value.file` o credenciales STS de AWS en entorno) y apunta `ANTHROPIC_BASE_URL` o `GOOGLE_GEMINI_BASE_URL` de tu agente a `http://127.0.0.1:<puerto>/anthropic` o `/gemini`. Acompaña la prueba con `tcpdump` en la interfaz de salida del host para comprobar que solo `agentgateway` abre conexiones al puerto 443 mientras el sandbox permanece en un `netns` vacío.
+Pasando una clave desechable de Gemini a [`probes/maas-gateway/probe_stage2_gemini.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_stage2_gemini.sh), el mismo patrón de origen virtual en `agentgateway v1.9.0` se prueba de extremo a extremo contra `generativelanguage.googleapis.com:443`:
+
+```bash
+GEMINI_API_KEY_FILE=/ruta/a/gemini.key bash probes/maas-gateway/probe_stage2_gemini.sh
+```
+
+Salida real observada en la Sección 4 (el cliente solo envía `Authorization: Bearer sandbox-demo-token` y no confía en ninguna CA MITM):
+
+```text
+--- 4a. Flow 3 url_context through agentgateway -> blocked locally in 0ms ---
+HTTP/1.1 403 Forbidden
+authorization failed
+--- 4b. Normal prompt with dummy Bearer token -> real 200 OK SSE from Google ---
+HTTP/1.1 200 OK
+content-type: text/event-stream
+server: scaffolding on HTTPServer2
+{"text":"Gateway ok","modelVersion":"gemini-2.5-flash-lite"}
+--- 4c. Real agentgateway access log ---
+request ... route=default/gemini-stage2-virtual-origin http.path=/gemini/v1beta/models/gemini-2.5-flash-lite:generateContent http.status=403 error="authorization failed" reason=Authorization duration=0ms
+request ... route=default/gemini-stage2-virtual-origin endpoint=generativelanguage.googleapis.com:443 http.path=/gemini/v1beta/models/gemini-2.5-flash-lite:streamGenerateContent?alt=sse http.status=200 duration=250ms
+```
+
+El cliente nunca tuvo la clave real `x-goog-api-key` ni instaló ninguna CA raíz privada, y aun así `agentgateway` cortó el Flujo 3 `url_context` en `0ms` sin abrir ningún socket saliente y devolvió en `250ms` un streaming SSE `HTTP/1.1 200 OK` real desde Google. El mismo patrón se extiende a `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` o Bedrock cargando credenciales desechables en una copia local de `agentgateway.yaml` fuera del repositorio (`backendAuth.key.value.file` o credenciales STS de AWS).
 
 Siguiente capítulo: [ACP, MCP, A2A, UCP y tráfico en la nube](/agents.net/es/stack/agent-protocols/).

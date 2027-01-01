@@ -136,13 +136,44 @@ Fíjate en cuatro hechos reales de red que solo salen a la luz probando contra p
 3. AWS Bedrock analiza `Authorization: AWS4-HMAC-SHA256` y exige el alcance de servicio (`InvalidSignatureException: Credential should be scoped to correct service: 'bedrock'`) antes siquiera de buscar la clave IAM (`UnrecognizedClientException`).
 4. Todas las llamadas viajaron sobre TLS 1.3 + HTTP/2 (con OpenAI anunciando también HTTP/3 en `alt-svc: h3=":443"`), y `SSLKEYLOGFILE` capturó los cinco secretos TLS 1.3 de cada negociación sin ninguna CA MITM.
 
-## Dónde acaba la Etapa 1 y empieza la Etapa 2
+## Prueba real en Etapa 2: SSE `200 OK`, keylog TLS y Flujo 3 `url_context` bajo `strace`
 
-Las sondas de Etapa 1 sin credenciales prueban en vivo el transporte, el enrutado por cabeceras de autenticación, la estructura de firma SigV4 y el control de alcance sin gastar un céntimo. Se detienen justo antes de la lógica posterior a la autenticación:
+Las sondas de Etapa 1 sin credenciales prueban en vivo el transporte, el enrutado por cabeceras de autenticación, la estructura de firma SigV4 y el control de alcance sin gastar un céntimo. Para validar el comportamiento tras autenticarse (streaming SSE `200 OK`, descargas en nube del Flujo 3 y restricción por servicio), ejecuta [`probes/maas-gateway/probe_stage2_gemini.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/probe_stage2_gemini.sh) con una clave desechable de Gemini:
 
-- Comprobar la validación de `anthropic-version`, el streaming SSE `200 OK` o las tramas binarias `vnd.amazon.eventstream` de Bedrock requiere credenciales desechables de Etapa 2.
-- Provocar el error `InvalidSignatureException` de AWS Bedrock por mutación del cuerpo (`The request signature we calculated does not match the signature you provided`) exige una clave IAM real sin permisos para que AWS pase de `UnrecognizedClientException` y recalcule el HMAC-SHA256 sobre el cuerpo alterado.
-- Para inspeccionar tramas reales de Etapa 2 sin instalar una CA MITM, repite el flujo del [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/): combina `tcpdump -w /tmp/maas.pcap 'tcp port 443'` con `SSLKEYLOGFILE=/tmp/maas.keys` (o `LD_PRELOAD=openssl_keylog_preload.so` / eBPF keylog) y abre el tráfico descifrado en `tshark -r /tmp/maas.pcap -o tls.keylog_file:/tmp/maas.keys -Y http2`.
+```bash
+GEMINI_API_KEY_FILE=/ruta/a/gemini.key bash probes/maas-gateway/probe_stage2_gemini.sh
+```
+
+Salida real observada en Etapa 2 contra `generativelanguage.googleapis.com` (`gemini-2.5-flash-lite`, sin imprimir ni guardar nunca la clave):
+
+```text
+=== 1. Stage 2 Live HTTP/2 200 OK SSE + TLS 1.3 Keylog (gemini-2.5-flash-lite) ===
+HTTP/2 200
+content-type: text/event-stream
+server: scaffolding on HTTPServer2
+{"text":"Stage","modelVersion":"gemini-2.5-flash-lite","totalTokenCount":11}
+{"text":"2 ok","modelVersion":"gemini-2.5-flash-lite","totalTokenCount":13}
+tls13_keylog_labels:
+      1   CLIENT_HANDSHAKE_TRAFFIC_SECRET
+      1   CLIENT_TRAFFIC_SECRET_0
+      1   EXPORTER_SECRET
+      1   SERVER_HANDSHAKE_TRAFFIC_SECRET
+      1   SERVER_TRAFFIC_SECRET_0
+
+=== 2. Stage 2 Live Flow 3 Proof (url_context under strace -f) ===
+HTTP/2 200
+{"text":" The page headline is \"Agent Networking the Hard Way | agents.net\".","urlContextMetadata":{"urlMetadata":[{"retrievedUrl":"https://aojea.github.io/agents.net/","urlRetrievalStatus":"URL_RETRIEVAL_STATUS_SUCCESS","urlRetrievedTime":"2027-01-01T11:09:29.021Z"}]}}
+--- unique local connect() targets from curl strace ---
+connect(8, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.217.112.4")}
+...
+connect(8, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.217.119.4")}
+connect(8, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}
+local_strace_matches_for_aojea.github.io: 0
+```
+
+Ese segundo bloque demuestra el Flujo 3 en vivo en tu propio equipo: la infraestructura cloud de Google descargó `https://aojea.github.io/agents.net/` y devolvió `"Agent Networking the Hard Way | agents.net"`, mientras `strace -f` en el equipo local registró cero consultas DNS y cero conexiones TCP hacia `aojea.github.io`. Reutilizar la misma clave restringida de Gemini contra `us-central1-aiplatform.googleapis.com` devolvió `HTTP/2 403 PERMISSION_DENIED` (`API_KEY_SERVICE_BLOCKED` en un proyecto con el servicio habilitado, o `SERVICE_DISABLED` en caso contrario).
+
+Para pruebas de Etapa 2 con OpenAI (`platform.openai.com`), Anthropic (`console.anthropic.com`) y AWS Bedrock (validar `anthropic-version`, tramas binarias `vnd.amazon.eventstream` o provocar `InvalidSignatureException` por mutación del cuerpo con una clave IAM sin permisos), combina el mismo `SSLKEYLOGFILE` o el `LD_PRELOAD` del [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) con `tcpdump -w /tmp/maas.pcap 'tcp port 443'` y descifra el tráfico en `tshark -r /tmp/maas.pcap -o tls.keylog_file:/tmp/maas.keys -Y http2`.
 
 Para aplicar una única política coherente de autenticación, autorización y filtrado del Flujo 3 delante de todos tus proveedores MaaS sin instalar una CA MITM dentro de cada agente, sitúa una pasarela dedicada de LLM y agentes en la frontera.
 
