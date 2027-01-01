@@ -452,6 +452,24 @@ func classifyCallSite(code []byte, insIdx, insLen int, opOrModRM byte, baseVA ui
 		}
 	}
 
+	// Go PIE (cgo/external-linked stripped binary without .gopclntab section):
+	// Go 1.17+ amd64 register ABI loads label.ptr into %rbx (modrm=0x1d),
+	// immediately followed by mov $len, %ecx (b9 <len> 00 00 00) and direct
+	// `call rel32` (0xe8) to crypto/tls.(*Config).writeKeyLog.
+	if xref.Kind == "LEA" && opOrModRM == 0x1d {
+		movEcxLen := []byte{0xb9, expectedLen, 0x00, 0x00, 0x00}
+		if bytes.HasPrefix(win, movEcxLen) {
+			if callVA, ok := findDirectCallTarget(code, after+len(movEcxLen), min(after+len(movEcxLen)+8, len(code)), baseVA); ok {
+				xref.Pattern = "go_pie_writeKeyLog"
+				xref.CallVA = callVA
+				if off, ok := vaddrToFileOffset(progs, callVA); ok {
+					xref.CallOffset = off
+				}
+				return
+			}
+		}
+	}
+
 	// BoringSSL pattern: loads label into arg1 (%esi via 0xbe, or %rsi via modrm 0x35),
 	// followed within ~16 bytes by direct `call rel32` (0xe8) to ssl_log_secret.
 	loadsRSI := (xref.Kind == "MOV_IMM32" && opOrModRM == 0xbe) || (xref.Kind == "LEA" && opOrModRM == 0x35)
@@ -501,11 +519,14 @@ func classifyStrategy(rep *ELFReport) string {
 		}
 		return "dynamic_tls_shared_lib (ecapture / symbol uprobe)"
 	}
+	hasGoPIE := false
 	hasBoring := false
 	hasRustls := false
 	hasOpenSSL := false
 	for _, x := range rep.CodeXrefs {
 		switch x.Pattern {
+		case "go_pie_writeKeyLog":
+			hasGoPIE = true
 		case "boringssl_ssl_log_secret":
 			hasBoring = true
 		case "rustls_will_log_guard":
@@ -515,6 +536,8 @@ func classifyStrategy(rep *ELFReport) string {
 		}
 	}
 	switch {
+	case hasGoPIE:
+		return "go_ebpf_pie_xref (no .gopclntab section, writeKeyLog located via Go ABI xref; zero struct offsets)"
 	case hasBoring:
 		return "bundled_boringssl_uprobe (ssl_log_secret located; needs ssl->s3->client_random offset)"
 	case hasOpenSSL && len(rep.DataPtrHits) > 0:

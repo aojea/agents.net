@@ -53,6 +53,7 @@ func printReport(rep *ELFReport) {
 		fmt.Printf("keylog_label_strings=%d\n", len(rep.StringHits))
 	}
 	printedBoringHint := false
+	printedGoPIEHint := false
 	for _, x := range rep.CodeXrefs {
 		line := fmt.Sprintf("code_xref kind=%s label=%s vaddr=0x%x file_offset=0x%x pattern=%s",
 			x.Kind, x.Label, x.VAddr, x.FileOffset, x.Pattern)
@@ -60,6 +61,11 @@ func printReport(rep *ELFReport) {
 			line += fmt.Sprintf(" call_vaddr=0x%x call_file_offset=0x%x", x.CallVA, x.CallOffset)
 		}
 		fmt.Println(line)
+		if !printedGoPIEHint && x.Pattern == "go_pie_writeKeyLog" && x.CallOffset != 0 {
+			fmt.Printf("go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt %s 0x%x\n",
+				rep.Path, x.CallOffset)
+			printedGoPIEHint = true
+		}
 		if !printedBoringHint && x.Pattern == "boringssl_ssl_log_secret" && x.CallOffset != 0 {
 			fmt.Printf("boringssl_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/boringssl_keylog.bt %s 0x%x 0x30 0x30\n",
 				rep.Path, x.CallOffset)

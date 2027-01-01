@@ -111,6 +111,7 @@ func TestFindDirectCallTarget(t *testing.T) {
 func TestScanX86CodeXrefs(t *testing.T) {
 	progs := []*elf.Prog{
 		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0x2800000, Memsz: 0x100000, Off: 0x25f8000}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Vaddr: 0xa206000, Memsz: 0x6400000, Off: 0xa206000}},
 	}
 	tests := []struct {
 		name        string
@@ -123,6 +124,23 @@ func TestScanX86CodeXrefs(t *testing.T) {
 		wantCallVA  uint64
 		wantCallOff uint64
 	}{
+		{
+			name: "go_pie_lea_rbx_call_writeKeyLog",
+			// Real agy v1.6.7 bytes at 0xa70ba0a:
+			// lea -0x1398ecb(%rip),%rbx; mov $0x17,%ecx; call 0xa6ef780
+			code: []byte{
+				0x48, 0x8d, 0x1d, 0x35, 0x71, 0xc6, 0xfe,
+				0xb9, 0x17, 0x00, 0x00, 0x00,
+				0xe8, 0x65, 0x3d, 0xfe, 0xff,
+			},
+			baseVA:      0xa70ba0a,
+			baseOff:     0xa70ba0a,
+			vaToLabel:   map[uint64]string{0x9372b46: labelClientTraffic0},
+			wantKind:    "LEA",
+			wantPattern: "go_pie_writeKeyLog",
+			wantCallVA:  0xa6ef780,
+			wantCallOff: 0xa6ef780,
+		},
 		{
 			name: "boringssl_mov_imm32_call_ssl_log_secret",
 			// Real opencode v2.7.0 bytes at 0x288d3e5:

@@ -149,6 +149,11 @@ export default defineConfig({
               slug: 'audits/opencode',
             },
             {
+              label: 'Google Antigravity CLI (agy)',
+              translations: { es: 'Google Antigravity CLI (agy)' },
+              slug: 'audits/antigravity-cli',
+            },
+            {
               label: 'Google Gemini CLI',
               translations: { es: 'Google Gemini CLI' },
               slug: 'audits/gemini-cli',

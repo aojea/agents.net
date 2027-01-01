@@ -5,6 +5,8 @@ description: "Auditoría con strace en Linux e inspección de los perfiles Seatb
 
 import TerminalCast from '../../../../components/TerminalCast.astro';
 
+Nota sobre los CLI de Google: desde junio de 2026, Google migró a los usuarios gratuitos, Google AI Pro y Ultra desde Gemini CLI en Node.js hacia [Antigravity CLI (`agy`)](/agents.net/es/audits/antigravity-cli/) en Go, manteniendo `@google/gemini-cli` para clientes empresariales de Gemini Code Assist y uso con clave de API de pago. Auditamos ambos porque utilizan runtimes, pilas TLS y modelos de aislamiento distintos.
+
 ## Tres hallazgos principales (`gemini-cli 0.74.1`)
 
 1. Apuntar Gemini CLI a una API local falsa sigue disparando una conexión TLS de fondo a `play.googleapis.com`. Al ejecutar `gemini --skip-trust -p "say ok"` con `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<puerto>`, el cliente mandó un `POST` de `31.291` bytes con `x-goog-api-key` a nuestro servidor local y además resolvió y conectó a `play.googleapis.com` (`172.217.115.4:443`) para telemetría.

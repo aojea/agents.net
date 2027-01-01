@@ -5,6 +5,8 @@ description: "Live strace audit and bundled Seatbelt profile inspection of Googl
 
 import TerminalCast from '../../../components/TerminalCast.astro';
 
+Note on Google's CLI lineup: since June 2026, Google moved free, Google AI Pro, and Ultra users from Node.js Gemini CLI to the native Go [Antigravity CLI (`agy`)](/agents.net/audits/antigravity-cli/), while keeping `@google/gemini-cli` maintained for enterprise Gemini Code Assist and paid API-key deployments. We audit both because they run different runtimes, TLS stacks, and sandboxes.
+
 ## Three sharpest findings (`gemini-cli 0.74.1`)
 
 1. Pointing Gemini CLI at a local mock API still sends a background TLS call to `play.googleapis.com`. Running `gemini --skip-trust -p "say ok"` with `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<port>` sent a `31,291`-byte `POST` to our local mock with `x-goog-api-key` and resolved and connected to `play.googleapis.com` (`172.217.115.4:443`) for telemetry.

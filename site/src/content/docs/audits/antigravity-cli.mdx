@@ -1,0 +1,85 @@
+---
+title: Google Antigravity CLI (agy) Live Audit
+description: "Live black-box strace, proxy-obedience, and ELF TLS audit of Google Antigravity CLI (agy v1.6.7), the native Go successor to Gemini CLI for individual, Pro, and Ultra users."
+---
+
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+In May and June 2026, Google moved free, Google AI Pro, and Ultra users from Node.js [Gemini CLI](/agents.net/audits/gemini-cli/) to **Antigravity CLI (`agy`)**, while keeping `@google/gemini-cli` active for enterprise Gemini Code Assist and paid API-key deployments. Unlike open-source `gemini-cli`, `agy` ships as a `362 MB` stripped `linux/amd64` Go PIE binary (`https://antigravity.google/cli/install.sh`), making it a strong test of black-box network auditing without source code.
+
+## Three sharpest findings (`agy 1.6.7`)
+
+1. Unauthenticated cold startup still opens two background TLS channels and spawns a self-updater child process. Running `agy --no-server -p "say ok"` in an empty `HOME` rejected the prompt (`Error: authentication required`), yet still bound an ephemeral loopback server (`127.0.0.1:0`), dialed `play.googleapis.com:443` from the main process, and executed `agy --bg-updater --app_data_dir=antigravity-cli --gemini_dir=.gemini`, which dialed `antigravity-cli-auto-updater-974169037036.us-central1.run.app:443`.
+2. Both processes obey `HTTPS_PROXY` cleanly, and local listeners stay on loopback. With `HTTPS_PROXY=http://127.0.0.1:18899`, `strace -f` recorded `0` direct TCP `:443` connects (`play.googleapis.com:443` and the Cloud Run auto-updater both went through the proxy). Both `--no-server` (`127.0.0.1:0`) and the local Web UI (`agy --hub --hub-port 4400`, verified via `strace` inside `unshare -Urn`) bind strictly to `127.0.0.1`, and `agy mic-serve` defaults to `127.0.0.1:4713`.
+3. External PIE linking strips `.gopclntab`, yet Go `crypto/tls.(*Config).writeKeyLog` stays reachable with zero struct offsets. `agy` links only `glibc` and `libresolv` (no `libssl.so`), ignores `SSLKEYLOGFILE` (`0` bytes written), and has no `.gopclntab` ELF section (`go version -m` reports `not a Go executable`). Even so, `probes/tls-inspection/elfscan` resolved all four `CLIENT_TRAFFIC_SECRET_0` / `CLIENT_HANDSHAKE_TRAFFIC_SECRET` Go ABI call sites directly to `writeKeyLog` at `file_offset=0xa6ef780`, letting `go_tls_keylog.bt` capture NSS Key Log secrets with zero MITM and zero struct offsets.
+
+## Terminal replay
+
+<TerminalCast src="/casts/audit-antigravity.cast" title="Live Audit: Google Antigravity CLI (agy v1.6.7)" posterSec={4.5} />
+
+## Experiment 1. Cold startup under `strace` and a local `CONNECT` proxy
+
+We ran `agy --no-server -p "say ok"` with a stripped environment (`env -i`), an empty temporary `HOME`, and `HTTPS_PROXY=http://127.0.0.1:18899` pointing at a local HTTP `CONNECT` proxy logger:
+
+```text
+--- agy stderr ---
+Error: authentication required. Run 'agy login' or 'agy' to log in, then retry.
+error: authentication failed or timed out
+
+--- local CONNECT proxy log (exact outbound hostnames before login) ---
+{"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"play.googleapis.com:443"}
+{"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"antigravity-cli-auto-updater-974169037036.us-central1.run.app:443"}
+
+--- direct non-proxy TCP/443 connects during HTTPS_PROXY run ---
+direct_443_connects=0
+
+--- background updater child execve ---
+execve("/usr/local/bin/agy", ["/usr/local/bin/agy", "--bg-updater", "--app_data_dir=antigravity-cli", "--gemini_dir=.gemini"], ...)
+
+--- SSLKEYLOGFILE bytes written ---
+0 (SSLKEYLOGFILE ignored)
+```
+
+Without `HTTPS_PROXY`, those same two channels connected directly to Google's `172.217.114.4:443` and `34.143.72.2:443` (Cloud Run) before authentication even started. Inside an empty `unshare -Urn` network namespace, both outbound attempts failed cleanly with `ENETUNREACH` while the local loopback socket still bound on `127.0.0.1`.
+
+## Experiment 2. ELF and TLS inspection (`elfscan`)
+
+Running [`probes/tls-inspection/elfscan`](https://github.com/aojea/agents.net/tree/site/probes/tls-inspection/elfscan) on `agy v1.6.7` showed an edge case worth knowing for Lab 5:
+
+```text
+elf_type=ET_DYN machine=EM_X86_64 has_symtab=false has_gopclntab=false
+keylog_label_strings=2
+code_xref kind=LEA label=CLIENT_HANDSHAKE_TRAFFIC_SECRET vaddr=0xa70a62a file_offset=0xa70a62a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780
+go_bpftrace_cmd=sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /usr/local/bin/agy 0xa6ef780
+code_xref kind=LEA label=CLIENT_TRAFFIC_SECRET_0 vaddr=0xa70ba0a file_offset=0xa70ba0a pattern=go_pie_writeKeyLog call_vaddr=0xa6ef780 call_file_offset=0xa6ef780
+recommended_strategy=go_ebpf_pie_xref (no .gopclntab section, writeKeyLog located via Go ABI xref; zero struct offsets)
+```
+
+Because `agy` is an externally linked (`cgo`) Go PIE executable without a standalone `.gopclntab` section header, tools that rely only on `debug/gosym` miss it. Disassembling `0xa6ef780` confirms Go's stack-growth prologue (`cmp 0x10(%r14), %r12`) and the nil check `cmpq $0x0, 0x158(%rax)` right after entry, so `go_tls_keylog.bt` still captures session keys cleanly at function entry.
+
+## Experiment 3. Built-in network surfaces and sandboxing flags
+
+Inspecting `agy --help` and subcommand help in `v1.6.7` reveals a broad local and remote networking surface packed into one binary:
+
+| Flag or subcommand | Default network surface observed |
+| --- | --- |
+| `agy server start/status/stop/run` and `--no-server` | Shared local CLI daemon across terminal sessions; `--no-server` embeds the language server on ephemeral `127.0.0.1:0` |
+| `agy --hub --hub-port 4400` | Serves the local Web UI; verified under `unshare -Urn` to bind `127.0.0.1:4400` (`listen(12, 4096)`) |
+| `agy acp` | Native Agent Client Protocol (`stdio`) server for IDE or editor harnesses |
+| `agy mcp add/list/enable/disable` | Built-in MCP server registry (local `stdio` and remote HTTP/SSE servers) |
+| `agy remote-control` and `--remote-agent` | Optional daemon bridging the local machine to web/mobile Remote Control, or running conversations on remote hosted agents |
+| `agy mic-serve` | Local audio bridge defaulting to `127.0.0.1:4713` for forwarding a microphone to a remote host CLI |
+| `--sandbox` | Opt-in flag ("Run in a sandbox with terminal restrictions enabled"); not enabled by default on a plain invocation, unlike Codex CLI |
+
+Notice the policy implication for corporate endpoints: even though `agy`'s default loopback binds stay safely on `127.0.0.1` and `HTTPS_PROXY` is respected, its optional `--remote-control`, `--remote-agent`, `--hub`, `mcp`, and background `--bg-updater` channels mean security teams need explicit egress rules and wrapper-level sandboxing rather than assuming a bare terminal binary only talks to one LLM endpoint.
+
+## Manifest and reproduction
+
+- Public installer and manifest: `https://antigravity.google/cli/install.sh` -> `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`
+- Pinned release audited: `agy v1.6.7` (`cli_linux_x64.tar.gz`, build `1.6.7-6098544143237120`)
+- Extracted binary SHA256: `aecc6f5f38c7b8176a3b8ce4e5bf43f400a07a23d81cd892cb24cfcf73ab2eb6`
+- Reproducible script: [`probes/antigravity-cli/run_audit.sh`](https://github.com/aojea/agents.net/blob/site/probes/antigravity-cli/run_audit.sh)
+
+```bash
+AGY_BIN=/path/to/agy bash probes/antigravity-cli/run_audit.sh
+```
