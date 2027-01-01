@@ -50,7 +50,7 @@ Más allá de las APIs de inferencia, cuatro protocolos habituales de capa de ap
 
 Cuando un editor habla con un agente mediante el protocolo ACP (Agent Client Protocol), el sentido de la confianza puede darse la vuelta.
 
-Probamos directamente el servidor ACP de OpenCode (`opencode acp` por `stdio`) enviándole una petición JSON-RPC 2.0 `initialize`:
+Probamos directamente el servidor ACP de OpenCode (`opencode acp` por `stdio`; Antigravity CLI de Google también incluye `agy acp` sobre el mismo transporte) enviándole una petición JSON-RPC 2.0 `initialize`:
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}}},"agentInfo":{"name":"OpenCode","version":"2.7.0"}}}
@@ -87,7 +87,7 @@ Conviene vigilar cuatro detalles de red al llevar A2A a producción:
 1. Agent Cards firmadas (`/.well-known/agent-card.json`). El agente llamante descarga la tarjeta del par para descubrir endpoints, capacidades, soporte de streaming y esquemas de autenticación admitidos (OAuth 2.0/OIDC, mTLS, claves API). Las tarjetas pueden llevar una firma JSON Web Signature (JWS) para impedir alteraciones, y un servidor puede publicar una tarjeta extendida tras autenticarse para habilidades sensibles.
 2. Tres enlaces de transporte. A2A proyecta las mismas operaciones sobre JSON-RPC 2.0 (`message/send`, `message/stream`, `tasks/get`), HTTP+JSON/REST (`POST /v1/message:send`) y gRPC. Los proxies y pasarelas L7 que solo entienden JSON-RPC perderán el tráfico A2A sobre gRPC si no inspeccionan protobuf sobre HTTP/2.
 3. Ciclo de vida asíncrono y `auth required` durante la tarea. Las tareas avanzan por estados explícitos (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). El streaming usa SSE o flujos gRPC, y el agente remoto puede pausar en `auth required` para pedir credenciales acotadas justo cuando hacen falta en lugar de exigir permisos amplios por adelantado.
-4. Los webhooks de notificaciones push abren SSRF inverso. Para tareas largas, un cliente puede registrar una URL de webhook con `tasks/pushNotificationConfig/set` para que el agente remoto le envíe actualizaciones mediante `HTTP POST`. Si el agente remoto llama a URLs suministradas por el cliente sin validar y fijar la IP resuelta (bloqueando `127.0.0.1`, RFC 1918 y `169.254.169.254`), cualquier llamante puede convertir al servidor A2A en un proxy SSRF contra su propio clúster o VPC.
+4. Los webhooks de notificaciones push abren SSRF inverso. Para tareas largas, un cliente puede registrar una URL de webhook con `tasks/pushNotificationConfig/set` para que el agente remoto le envíe actualizaciones mediante `HTTP POST`. Si el agente remoto llama a URLs suministradas por el cliente sin validar y fijar la IP resuelta (bloqueando `127.0.0.1`, RFC 1918 y `169.254.169.254`), cualquier llamante puede convertir al servidor A2A en un proxy SSRF contra su propio clúster o VPC. En `github.com/a2aproject/a2a-go/v2` (`v2.9.0`), `push.NewHTTPPushSender` aplica ya este filtro al abrir el socket mediante `net.Dialer.Control` (bloqueando `loopback`, RFC 1918 y rangos link-local en cada salto y eliminando `A2A-Notification-Token` al redirigir entre hosts), salvo que se desactive con `AllowPrivateNetworks: true`.
 
 ## UCP y AP2 comercio verificable y mandatos de pago
 
@@ -162,14 +162,51 @@ Fíjate en las diferencias reales entre estos servidores en producción:
 - Tanto Stripe (`https://access.stripe.com/mcp`) como GitHub (`https://github.com/login/oauth`) usan URLs de emisor con ruta, así que la inserción de la sección 3 de RFC 8414 (`https://<host>/.well-known/oauth-authorization-server/<ruta>`) es obligatoria; añadir `/.well-known/oauth-authorization-server` al final devuelve `404`.
 - El perfil real `/.well-known/ucp` de Allbirds publica UCP `2026-08-25` sobre MCP (`https://weareallbirds.myshopify.com/api/ucp/mcp`), que completa en vivo el saludo JSON-RPC `initialize` devolviendo `link: </.well-known/ucp>; rel="ucp"; version="2026-08-25"`.
 
-Para revisar los puertos locales de tu equipo o inspeccionar un servidor A2A propio en tu clúster (en Etapa 2 si exige autenticación):
+## Comprueba en vivo Agent Cards JWS de A2A v1.0, atenuación Biscuit y bloqueo SSRF
+
+Puedes comprobar el comportamiento real en red de A2A v1.0 en tu máquina sin credenciales externas con [`probes/a2a-biscuit/run_probe.sh`](https://github.com/aojea/agents.net/blob/site/probes/a2a-biscuit/run_probe.sh), construido directamente sobre los SDK oficiales en Go (`github.com/a2aproject/a2a-go/v2 v2.9.0` y `github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3`):
+
+```bash
+bash probes/a2a-biscuit/run_probe.sh
+```
+
+Salida real observada sobre TLS 1.3:
+
+```text
+=== 1. Live A2A v1.0 Signed Agent Card Discovery (TLS 1.3) ===
+card_url=https://127.0.0.1:38851/.well-known/agent-card.json
+{
+  "jwsSignaturesCount": 1,
+  "jwsVerified": true,
+  "name": "Code Review Worker Agent",
+  "protocolVersion": "1.0",
+  "securitySchemes": {
+    "biscuit": {
+      "httpAuthSecurityScheme": { "bearerFormat": "Biscuit", "scheme": "Bearer" }
+    }
+  },
+  "skills": ["code-review", "deploy-prod"],
+  "supportedInterfaces": [
+    { "url": "https://127.0.0.1:38851/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+  ]
+}
+
+=== 3. Live a2a-go/v2 Push Notification Webhook SSRF Guard ===
+webhook_target=http://169.254.169.254/latest/meta-data/iam/security-credentials/ blocked=true err="...dial tcp 169.254.169.254:80: push notification target resolves to a blocked address range: 169.254.169.254"
+webhook_target=http://127.0.0.1:36553/internal-admin                             blocked=true err="...dial tcp 127.0.0.1:36553: push notification target resolves to a blocked address range: 127.0.0.1"
+local_loopback_trap_hits=0
+```
+
+La misma ejecución captura cuatro secretos NSS Key Log de TLS 1.3 (`CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`, `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0`) sin CA MITM, y `probes/tls-inspection/elfscan` localiza `writeKeyLog` directamente en el binario sin símbolos (`go_ebpf_gopclntab`).
+
+Para revisar los puertos locales de tu equipo o inspeccionar un servidor A2A propio en tu clúster:
 
 ```bash
 # 1. Localiza cualquier puerto HTTP, WebSocket o callback OAuth abierto por tu cliente
-ss -tlnp | grep -E 'codex|opencode|claude|gemini|node'
+ss -tlnp | grep -E 'codex|opencode|claude|agy|gemini|node'
 
 # 2. Descarga la Agent Card de un servidor A2A interno o de un socio
-curl -fsS https://<tu-host-a2a>/.well-known/agent-card.json | jq '{name, url, supportedInterfaces, capabilities, securitySchemes}'
+curl -fsS https://<tu-host-a2a>/.well-known/agent-card.json | jq '{name, supportedInterfaces, capabilities, securitySchemes, signatures}'
 ```
 
 Siguiente capítulo: [Autenticación, autorización y fronteras de credenciales](/agents.net/es/stack/identity-and-credentials/).

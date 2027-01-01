@@ -46,6 +46,17 @@ const rows: Array<{ name: string; ver: string; cells: Array<{ s: Status; t: stri
     ],
   },
   {
+    name: 'Google Antigravity CLI',
+    ver: 'agy v1.6.7',
+    cells: [
+      { s: 'warn', t: 'Opt-in (--sandbox)' },
+      { s: 'warn', t: es ? 'Solo --sandbox' : 'Opt-in sandbox' },
+      { s: 'fail', t: es ? 'OAuth en proceso' : 'In-process OAuth' },
+      { s: 'fail', t: 'play + updater' },
+      { s: 'warn', t: es ? 'Solo 127.0.0.1' : '127.0.0.1 only' },
+    ],
+  },
+  {
     name: 'Google Gemini CLI',
     ver: 'v0.74.1',
     cells: [
@@ -87,8 +98,8 @@ const colorMap: Record<Status, { fill: string; stroke: string; text: string }> =
 };
 ---
 <figure class="diagram-figure">
-  <svg viewBox="0 0 820 344" role="img" aria-label={es ? 'Matriz comparativa de controles de red en las plataformas auditadas' : 'Visual matrix comparing network controls across audited agent platforms'}>
-    <rect x="0" y="0" width="820" height="344" rx="8" fill="var(--diag-bg)" />
+  <svg viewBox="0 0 820 390" role="img" aria-label={es ? 'Matriz comparativa de controles de red en las plataformas auditadas' : 'Visual matrix comparing network controls across audited agent platforms'}>
+    <rect x="0" y="0" width="820" height="390" rx="8" fill="var(--diag-bg)" />
 
     <!-- Column headers -->
     <text x="20" y="34" fill="var(--diag-muted)" font-size="11" font-weight="600">{es ? 'PLATAFORMA' : 'PLATFORM'}</text>

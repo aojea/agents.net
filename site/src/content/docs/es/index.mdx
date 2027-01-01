@@ -4,7 +4,7 @@ description: "Cómo usan los agentes de IA los sockets de Linux, el DNS, los pro
 template: splash
 hero:
   title: Cómo usan la red los agentes de IA
-  tagline: Trazas reales de strace, laboratorios en Linux, auditorías empíricas de cinco plataformas y análisis de incidentes reales.
+  tagline: Trazas reales de strace, laboratorios en Linux, auditorías empíricas de seis plataformas y análisis de incidentes reales.
   actions:
     - text: Empezar por los seis flujos
       link: /agents.net/es/stack/overview/
@@ -15,9 +15,9 @@ hero:
       variant: secondary
 ---
 
-Apunta un agente de programación a un servidor de pruebas en `127.0.0.1`, desactiva el guardado de sesiones y mándale dos palabras: `"say ok"`.
+Apunta un agente de programación a un servidor de pruebas en `127.0.0.1` (o arráncalo en frío en un `HOME` vacío sin iniciar sesión), desactiva el guardado de sesiones y mándale dos palabras: `"say ok"`.
 
-Si observas el árbol de procesos con `strace -f -e trace=network`, esto es lo que salió del equipo en tres clientes muy extendidos que probamos en Linux en diciembre de 2026, antes de que el modelo ejecutase un solo comando de terminal:
+Si observas el árbol de procesos con `strace -f -e trace=network,execve`, esto es lo que salió del equipo en tres clientes muy extendidos que probamos en Linux en diciembre de 2026, antes de que el modelo ejecutase un solo comando de terminal:
 
 ```text
 codex exec --ephemeral (v0.180.0)
@@ -30,9 +30,10 @@ opencode run --standalone (v2.7.0, autoupdate: false)
   -> TLS  104.18.10.66:443              (models.opencode.ai)
   -> TCP  127.0.0.1:11434, :1234, :8000 (escaneo local de Ollama, LM Studio y vLLM)
 
-gemini --skip-trust -p "say ok" (v0.74.1)
-  -> POST 127.0.0.1:35191/v1beta/models/gemini-2.5-flash:streamGenerateContent (31.291 bytes)
-  -> TLS  172.217.115.4:443             (play.googleapis.com)
+agy --no-server -p "say ok" (Antigravity CLI v1.6.7, HOME vacío)
+  -> TLS  play.googleapis.com:443       (telemetría antes del inicio de sesión)
+  -> EXEC agy --bg-updater              (proceso hijo autoactualizador)
+  -> TLS  antigravity-cli-auto-updater-974169037036.us-central1.run.app:443
 ```
 
 Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis caminos distintos, lanza subprocesos que heredan claves y acceso al `loopback` local, y puede pedir al proveedor del modelo que descargue URLs desde IPs en la nube que jamás aparecerán en tu cortafuegos.
@@ -71,11 +72,12 @@ Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis 
 
 | Auditoría | Versión probada | Hallazgo principal |
 | --- | --- | --- |
-| [Comparativa de plataformas](/agents.net/es/audits/comparison/) | 5 plataformas (dic. 2026) | Matriz comparativa y reglas prácticas para portátiles corporativos |
+| [Comparativa de plataformas](/agents.net/es/audits/comparison/) | 6 plataformas (dic. 2026) | Matriz comparativa y reglas prácticas para portátiles corporativos |
 | [OpenAI Codex CLI](/agents.net/es/audits/codex/) | `rust-v0.180.0` | Activar `network_access=true` devuelve el subproceso al `netns` del host; `--ephemeral` sigue llamando a `ab.chatgpt.com` y `github.com` |
 | [Claude Code y srt](/agents.net/es/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | `netns` vacío y bloqueo `seccomp` en `AF_UNIX`/`AF_VSOCK`, aunque el hijo hereda variables de entorno y `0.0.83` no fijaba IPs tras DNS |
 | [OpenCode](/agents.net/es/audits/opencode/) | `v2.7.0` | `serve` ya genera una contraseña aleatoria de 43 caracteres, pero `run` llama a `models.opencode.ai` y sondea `11434`, `1234` y `8000` |
-| [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | Incluso contra un servidor local llama a `play.googleapis.com`; los perfiles Seatbelt de macOS fijan salida al `:8877` y dejan abierto `:9229` |
+| [Google Antigravity CLI (agy)](/agents.net/es/audits/antigravity-cli/) | `v1.6.7` | El arranque sin sesión llama a `play.googleapis.com` y lanza `--bg-updater` a Cloud Run; Go PIE sin `.gopclntab` sigue admitiendo keylog vía `elfscan` |
+| [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node para empresas y claves API: contra servidor local llama a `play.googleapis.com`; Seatbelt en macOS fija salida a `:8877` y deja abierto `:9229` |
 | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes con controles en JS dentro de pasarelas de SO; `openshell policy lint` se ejecuta sin red pero acepta URLs completas en `host:` |
 | [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) | Metodología Fase 1 + Fase 2 | Base local con API falsa más captura real autenticada (`30-sslsniff`, `bpftrace`, `tcpdump` externo) |
 

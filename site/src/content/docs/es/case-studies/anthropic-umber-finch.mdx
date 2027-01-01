@@ -11,7 +11,7 @@ Técnicamente, Umber Finch no era un rootkit de kernel: se ejecutaba con los pri
 
 ## Por qué una auditoría corta con servidor falso no lo habría visto
 
-En nuestras auditorías de Fase 1 (`codex`, `opencode`, `gemini-cli`), apuntar el cliente a un servidor de pruebas en `127.0.0.1` destapó de inmediato el tráfico de arranque del Flujo 6 (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com`).
+En nuestras auditorías de Fase 1 (`codex`, `opencode`, `agy`, `gemini-cli`), apuntar el cliente a un servidor de pruebas en `127.0.0.1` (o arrancarlo en frío tras un proxy `CONNECT` local) destapó de inmediato el tráfico de arranque del Flujo 6 (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com` y el autoactualizador en Cloud Run de `agy`).
 
 Umber Finch actuaba de forma muy distinta según los análisis publicados y la respuesta posterior de Anthropic:
 

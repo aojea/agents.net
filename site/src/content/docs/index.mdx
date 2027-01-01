@@ -4,7 +4,7 @@ description: "How AI agents touch Linux sockets, DNS, proxies, and credentials, 
 template: splash
 hero:
   title: How AI Agents Use the Network
-  tagline: Real strace captures, runnable Linux labs, empirical audits of five agent platforms, and real-world incident analyses.
+  tagline: Real strace captures, runnable Linux labs, empirical audits of six agent platforms, and real-world incident analyses.
   actions:
     - text: Start with the Six Flows
       link: /agents.net/stack/overview/
@@ -15,9 +15,9 @@ hero:
       variant: secondary
 ---
 
-Point an AI coding agent at a local mock server on `127.0.0.1`, disable session persistence, and send two words: `"say ok"`.
+Point an AI coding agent at a local mock server on `127.0.0.1` (or start it cold in an empty `HOME` without logging in), disable session persistence, and send two words: `"say ok"`.
 
-Watch the process tree with `strace -f -e trace=network`. Across three widely used coding CLIs we tested on Linux in December 2026, here is what left the host before the model ran a single shell tool:
+Watch the process tree with `strace -f -e trace=network,execve`. Across three widely used coding CLIs we tested on Linux in December 2026, here is what left the host before the model ran a single shell tool:
 
 ```text
 codex exec --ephemeral (v0.180.0)
@@ -30,9 +30,10 @@ opencode run --standalone (v2.7.0, autoupdate: false)
   -> TLS  104.18.10.66:443              (models.opencode.ai)
   -> TCP  127.0.0.1:11434, :1234, :8000 (loopback scan for Ollama, LM Studio, vLLM)
 
-gemini --skip-trust -p "say ok" (v0.74.1)
-  -> POST 127.0.0.1:35191/v1beta/models/gemini-2.5-flash:streamGenerateContent (31,291 bytes)
-  -> TLS  172.217.115.4:443             (play.googleapis.com)
+agy --no-server -p "say ok" (Antigravity CLI v1.6.7, empty HOME)
+  -> TLS  play.googleapis.com:443       (telemetry before login)
+  -> EXEC agy --bg-updater              (spawned child self-updater)
+  -> TLS  antigravity-cli-auto-updater-974169037036.us-central1.run.app:443
 ```
 
 One prompt never equals one HTTPS request. An agent opens sockets across six distinct paths, spawns child tools that inherit secrets and loopback access, and can ask remote model providers to fetch URLs from cloud IPs you never see in local logs.
@@ -71,11 +72,12 @@ One prompt never equals one HTTPS request. An agent opens sockets across six dis
 
 | Audit | Version tested | Sharpest live finding |
 | --- | --- | --- |
-| [Cross-platform comparison](/agents.net/audits/comparison/) | 5 platforms (Dec 2026) | Side-by-side matrix and developer laptop allow/block policy |
+| [Cross-platform comparison](/agents.net/audits/comparison/) | 6 platforms (Dec 2026) | Side-by-side matrix and developer laptop allow/block policy |
 | [OpenAI Codex CLI](/agents.net/audits/codex/) | `rust-v0.180.0` | `network_access=true` restores host `netns` and loopback; `--ephemeral` still dials `ab.chatgpt.com` and `github.com` |
 | [Claude Code and srt](/agents.net/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | Empty `netns` + `AF_UNIX`/`AF_VSOCK` seccomp drop, yet child inherits env secrets and `0.0.83` lacked post-DNS SSRF pinning |
 | [OpenCode](/agents.net/audits/opencode/) | `v2.7.0` | `serve` now auto-generates a 43-char password, while `run` dials `models.opencode.ai` and probes local ports `11434`, `1234`, `8000` |
-| [Google Gemini CLI](/agents.net/audits/gemini-cli/) | `v0.74.1` | Mock-pointed `-p` still dials `play.googleapis.com`; macOS Seatbelt proxied profiles pin egress to `:8877` while leaving `:9229` inbound open |
+| [Google Antigravity CLI (agy)](/agents.net/audits/antigravity-cli/) | `v1.6.7` | Cold unauthenticated start dials `play.googleapis.com` and spawns `--bg-updater` to Cloud Run; stripped Go PIE still keyloggable via `elfscan` ABI xrefs |
+| [Google Gemini CLI](/agents.net/audits/gemini-cli/) | `v0.74.1` | Enterprise/API-key Node CLI: mock-pointed `-p` still dials `play.googleapis.com`; macOS Seatbelt proxied profiles pin egress to `:8877` while leaving `:9229` inbound open |
 | [OpenClaw and OpenShell](/agents.net/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Why enterprises wrap app-level agents in OS gateways; `openshell policy lint` runs strictly offline yet accepts a full URL in `host:` |
 | [How to audit any agent](/agents.net/audits/methodology/) | Stage 1 + Stage 2 harness | Local mock baseline plus real authenticated capture (`30-sslsniff`, `bpftrace`, external `tcpdump`) |
 

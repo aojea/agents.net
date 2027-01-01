@@ -1,73 +1,132 @@
 ---
 title: Fixing the Stack on Servers and Across Networks
-description: "How aojea/agents.net solves kernel egress isolation on Kubernetes and how google/agentmesh adds cross-network identity and offline Biscuit attenuation."
+description: "The Two-Tier Kubernetes architecture in aojea/agents.net (KEP-6313, Warm-Pool vs Envelope Pods, zero-MITM gateways, Unified PEP DoH, IP-less inbound, and GAIA) paired with google/agentmesh offline Biscuit delegation."
 ---
+
+import TwoTierArchitectureDiagram from '../../../components/diagrams/TwoTierArchitectureDiagram.astro';
 
 Every audit in this guide points to two structural problems:
 
 1. Inside a single machine or pod, environment variables and application-level `fetch` guards fail whenever a tool opens a raw socket, ignores `HTTP_PROXY`, abuses UDP 53, or reaches host `127.0.0.1` and cloud IMDS.
 2. Across services and networks, static API keys and broad human OAuth tokens hand every compromised child shell or downstream agent the full blast radius of the caller.
 
-Separating kernel egress isolation from cross-network identity and task-scoped delegation keeps each layer simple and auditable.
+Separating node-level confinement from off-host L7 policy and cross-network task delegation keeps each layer simple, swappable, and auditable. The full Kubernetes architecture draft lives in [`docs/architecture.md`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) on the `main` branch of `aojea/agents.net`.
 
 ## What to build next quarter on servers
 
 If you are moving agents from developer laptops into shared Kubernetes clusters or CI runners, phase the rollout in three steps:
 
-1. Month 1 (LLM and MCP gateway): route Flow 1 through a central gateway that injects real API keys out-of-process and strips unapproved Flow 3 provider web-fetch tools (`web_search`, `web_fetch`, `url_context`, remote `mcp`).
-2. Month 2 (Single-pod kernel isolation): run server agents in `netns`-isolated pods or microVMs with no host `veth` to the cluster CNI, no path to `169.254.169.254`, and name-based egress (`198.18.0.0/15` synthetic DNS + `kube-netstack` + external mTLS PEP per `aojea/agents.net` and KEP-6313).
-3. Month 2 (Fail-closed defaults): enforce default-deny domain allowlists with post-DNS IP pinning at the PEP so Flow 6 telemetry (`ab.chatgpt.com`, `play.googleapis.com`) and DNS rebinding fail closed.
-4. Month 3 (Workload identity): replace static bearer keys with SPIFFE or Kubernetes ServiceAccount JWTs exchanged via RFC 8693 at the border.
-5. Month 3 (Multi-agent delegation): adopt offline task-scoped Biscuit attenuation (`google/agentmesh`) so delegated sub-agents and remote MCP hops receive narrow, short-lived capabilities they cannot widen.
+1. Month 1 (LLM and MCP gateway): route Flow 1 through a virtual-origin gateway that injects real API keys out of process (with zero TLS MITM) and strips unapproved Flow 3 provider web-fetch tools (`web_search`, `web_fetch`, `url_context`, remote `mcp`).
+2. Month 2 (Tier 1 kernel confinement and fail-closed Tier 2 PEP): run server agents in IP-less isolated pods or microVMs (`spec.podNetwork: Isolated` under KEP-6313) with no default CNI `veth`, no route to `169.254.169.254`, and policy-before-DNS name allowlists with post-DNS anti-SSRF checks at an off-host PEP.
+3. Month 3 (Workload identity and offline delegation): replace static bearer keys with host-held node-attested Pod/Actor identities, RFC 8693 token exchange at borders, and offline task-scoped Eclipse Biscuit attenuation (`google/agentmesh`).
 
-## Part A. Server and Kubernetes egress isolation (`aojea/agents.net`)
+## Part A. Two-Tier server and Kubernetes networking (`aojea/agents.net`)
 
-OpenAI Codex's Linux `TransparentTcp` mode and [`aojea/agents.net`](https://github.com/aojea/agents.net) converged on the same core egress pattern: synthetic DNS in `198.18.0.0/15`, an isolated network namespace with no host routes, and a userspace TCP/IP stack that maps flows back to domain names before leaving the node.
+Standard Pod networking assumes long-lived trusted microservices with always-on Pod IPs tracked across etcd, CNI plugins, `EndpointSlice`, and IP-based `NetworkPolicy`. Agentic workloads ("Actors") flip those assumptions: they run untrusted code, suspend and resume in sub-second cycles, pack at 10x+ density, and call rotating CDN endpoints by hostname rather than fixed CIDRs.
 
-On Kubernetes, `aojea/agents.net` builds on KEP-6313 (`spec.podNetwork: Isolated`), Dynamic Resource Allocation (DRA), and Node Resource Interface (NRI) hooks:
+Five invariants hold across containers, sandboxes, and microVMs:
 
-- Zero host routes inside the agent pod: the sandbox pod starts in an isolated network namespace with no default CNI `veth`, no node loopback access, and no route to cluster APIs or cloud IMDS (`169.254.169.254`).
-- Runtime-matched packet channels to `kube-netstack`: `runc` attaches a `tun0` device (`tunFD`), gVisor (`runsc`) uses an isolated `veth` peer paired with an `AF_PACKET` fd, and microVMs (Kata, Firecracker, QEMU) use `virtio-net` TAP or `AF_VSOCK` (`kube-tun2connect`). `kube-net-driver` hands packet file descriptors over host `AF_UNIX` (`SCM_RIGHTS`) to unprivileged `kube-netstack`.
-- Synthetic DNS (`198.18.0.0/15` for IPv4, `100::/64` for IPv6): `kube-netstack` answers DNS lookups with synthetic IPs, rejects raw literal IP dials on the node, and maps synthetic IPs back to hostnames. `kube-net-driver` then tunnels flows via mTLS HTTP/2 `CONNECT` (plus RFC 9298 `connect-udp` and RFC 8484 DoH) to an external Policy Enforcement Point (PEP), which enforces domain allowlists and anti-SSRF checks.
-- Out-of-process secret injection at the PEP: real API keys and cloud credentials stay outside the pod, so prompt injection can never read a real key from `env`, `/proc`, or disk.
+1. Fail-closed confinement: an Actor starts network-isolated with no Pod IP and no direct route to host or cluster networks.
+2. Zero secrets inside the sandbox: untrusted code never holds long-lived API keys or mTLS private keys; identity is host-attested and credentials are injected outside the sandbox.
+3. Decouple the Pod from the Actor: Kubernetes manages the Pod envelope and immutable Pod identity, while Actors bind, suspend, resume, and multiplex without Pod IP or etcd churn.
+4. Separate confinement from policy: Tier 1 on the node enforces isolation and identity; Tier 2 off-host enforces L4/L7 policy, credentials, and routing. Neither tier dictates the other's implementation.
+5. Address by name and identity, not IP: outbound policy authorizes destinations by hostname or service identity, and inbound locates `(node, pod, actor)` off-etcd without assigning Pod IPs.
 
-Here is what one agent turn looks like on the wire under that architecture:
+<TwoTierArchitectureDiagram />
+
+### Tier 1: Node Confinement
+
+Tier 1 runs on the node and forms the sandbox's only network boundary. Under KEP-6313 (`spec.podNetwork: Isolated`, merged as Alpha in Kubernetes v1.38 via `kubernetes#143280`), Kubernetes skips CNI completely and leaves `Pod.status.podIP` unset. Clusters that still need CNI compatibility (such as `agent-sandbox` on older clusters) can keep standard Pods and route egress through the same Tier 2 PEPs.
+
+Tier 1 exposes one of two interfaces to the sandbox depending on what the workload runs:
+
+- Explicit local capability sockets: for workloads calling structured APIs (LLM gateways, MCP servers, A2A peers), the host or VMM mounts a per-endpoint `AF_UNIX` socket or `AF_VSOCK` port. Holding the socket is the capability to call that upstream over plain HTTP or gRPC with zero guest IP stack and zero DNS.
+- Transparent IP compatibility: for unmodified tools (`curl`, `git`, `pip`, generated scripts) that expect standard TCP/UDP sockets, Tier 1 attaches a private virtual interface (`TUN`, `TAP`, or `virtio-net`), drops raw literal IP dials and direct port 53/853 bypasses locally, and funnels flows over an authenticated tunnel (`mTLS` HTTP/2 `CONNECT`, optional RFC 9298 `connect-udp`, and RFC 8484 DoH) to Tier 2.
+
+Following OpenSSH privilege separation, `aojea/agents.net` splits raw sandbox packet parsing into an unprivileged `kube-netstack` worker (`AF_UNIX`-only seccomp filter, zero capabilities, no cluster tokens or mTLS keys) separated across `AF_UNIX SOCK_SEQPACKET` (`SCM_RIGHTS`) from the privileged `kube-net-driver` node plumbing. That keeps untrusted guest packets completely out of the host kernel network stack (`conntrack`, `nf_tables`, routing tables).
+
+### Tier 2: Policy, Credentials, and Gateways (GAIA)
+
+Tier 2 handles L7 policy, anti-SSRF checks, credential injection, and routing off-host. Existing proxies and gateways plug into the same boundary: Envoy Gateway, Istio, kgateway, Linkerd, `agentgateway`, Pingora-based proxies, or enterprise Secure Web Gateways. Under Kubernetes Gateway API, **GAIA** (Gateway for AI and Agents) brings `InferencePool` and `XAccessPolicy` together into one portable policy layer decoupled from node plumbing.
+
+Tier 2 supports three outbound egress modes with clear trade-offs:
+
+| Egress mode | Custom CA in sandbox? | L7 inspection and secret injection? | Best fit |
+| --- | --- | --- | --- |
+| L4 / SNI passthrough | No | No (host, port, and SNI only) | Certificate-pinned HTTPS clients and arbitrary TCP/TLS endpoints |
+| L7 virtual origin or capability socket (zero MITM) | No | Yes (full L7, Flow 3 stripping, key injection, SigV4 signing) | LLM APIs, MCP, A2A, and UCP services that accept a base URL or local socket |
+| TLS interception (MITM) | Yes (must configure per-language trust stores and block/downgrade UDP/443 QUIC) | Yes | Legacy unmodified HTTPS clients that ignore base URLs and do not pin certs |
+
+### Policy-Before-DNS and Unified PEP DoH
+
+On both `CONNECT` and DoH paths, Tier 2 must evaluate the Actor's hostname allowlist **before** issuing any upstream DNS lookup. Otherwise an Actor can exfiltrate stolen data encoded in subdomain labels (`<hex>.attacker.example`) even when the TCP connection is later blocked.
+
+When Tier 1 delegates DNS to Tier 2 over Unified PEP DoH (RFC 8484), policy denials return **`NXDOMAIN` with a zero-TTL SOA record and RFC 8914 Extended DNS Error 15 (`Blocked`)** instead of `REFUSED`. That wire detail prevents real Linux resolver failures under Kubernetes `ClusterFirst` (`ndots:5`): `musl` ignores UDP `REFUSED` until timeout (`EAI_AGAIN`) and aborts search-domain expansion before reaching allowed bare hostnames, while `glibc` and Go retry across nameservers on `REFUSED`. Returning `NXDOMAIN` advances search expansion cleanly and fails fast on blocked bare names, the zero-TTL SOA prevents stale negative caching across policy changes, and `EDE 15` separates policy blocks from genuinely missing domains.
+
+When Tier 1 answers locally with synthetic IPs (such as RFC 2544 `198.18.0.0/15` for IPv4 and an operator-chosen non-routable IPv6 prefix only when IPv6 is enabled), raw literal IP dials outside the pool fail closed on the node. Note for headless browsers: Chromium's Local Network Access (LNA) treats RFC 1918 and `100.64.0.0/10` as non-public, so operators choose synthetic address ranges accordingly.
 
 ```text
-pod: DNS A api.openai.com         -> kube-netstack returns 198.18.0.42
-pod: TCP 198.18.0.42:443          -> kube-net-driver opens mTLS CONNECT api.openai.com:443 -> PEP allows + injects key
-pod: DNS A ab.chatgpt.com         -> kube-netstack returns 198.18.0.43 -> PEP returns 403 DENIED (not in allowlist)
+pod: DNS A api.openai.com         -> kube-netstack returns synthetic 198.18.0.42
+pod: TCP 198.18.0.42:443          -> kube-net-driver opens mTLS CONNECT api.openai.com:443 -> Tier 2 PEP allows + injects key
+pod: DoH A ab.chatgpt.com         -> Tier 2 PEP authorizes BEFORE DNS -> NXDOMAIN + 0-TTL SOA + RFC 8914 EDE 15 (Blocked)
 pod: TCP 169.254.169.254:80       -> kube-netstack drops immediately (raw literal IP, no synthetic DNS mapping)
 ```
 
+### Pod vs. Actor: Warm-Pool Pods, Envelope Pods, and Two-Layer Identity
+
+Creating a fresh Pod, DRA claim, and `EndpointSlice` in etcd for every short-lived Actor does not scale. Two patterns are emerging alongside SIG Node's Process Layer work:
+
+| Dimension | Model A: Warm-Pool Pod (e.g., `agent-sandbox`) | Model B: Envelope Pod (e.g., Agent Substrate, KEP-5972) |
+| --- | --- | --- |
+| Mapping | 1 Pod = 1 Actor | 1 Pod = N Actors |
+| Isolation boundary | Pod sandbox (`gVisor`, Kata, microVM) | Per-Actor microVM or Isolated Container (no shared `netns` or `localhost`) |
+| Virtual networking | 1 isolated interface + 1 Virtual DNS table per Pod | 1 isolated interface + 1 Virtual DNS table per Actor |
+| Startup and etcd cost | Claim binds a pre-warmed Pod; Tier 1 swaps Actor identity and flushes state | Node spawns or resumes Actor locally inside the envelope Pod; zero etcd writes |
+
+Because `KEP-4317` (`PodCertificate`) mounts certificates inside the Pod where untrusted Actor code could read them, Tier 1 keeps two identity layers strictly outside the sandbox: immutable **Pod Identity** (host-held node-attested certificate proving `node`, `namespace`, `pod`, `podUID`, `serviceAccount`) and dynamic **Actor Identity** (per-Actor signed token/cert minted off-etcd for the hosting node, or a host confinement stamp when Tier 2 verifies placement, preserving `NodeRestriction` so a compromised node cannot spoof Actors running elsewhere).
+
+### IP-less Inbound (Wake-on-Traffic) and Checkpoint/Restore (KEP-5823)
+
+Parked Actors hold no Pod IP and no `EndpointSlice`. When a user or peer agent calls Actor `A`:
+
+1. A Tier 2 inbound gateway queries a fast off-etcd directory. If Actor `A` is parked, the gateway holds the request while the workload controller wakes or restores it onto a node and returns `(node, pod, actor)`.
+2. Tier 2 opens an authenticated stream to that node (via a node broker or reverse tunnel).
+3. Tier 1 demultiplexes the stream onto Actor `A`'s private interface and connects to `:8080` inside the sandbox, so unmodified listeners work with zero code changes and zero IPAM churn.
+
+Supporting suspend/freeze and Pod checkpoint/restore (KEP-5823) adds three sharp networking edge cases:
+
+- Cgroup freeze does not invoke NRI `StopPodSandbox` hooks today, so explicit CRI/NRI suspend and resume hooks are needed to tear down active tunnels and send TCP `RST` on resume so workloads re-authorize cleanly without reusing stale grants or TLS session tickets.
+- Cloned pre-claim snapshots must re-seed guest and userspace CSPRNG entropy on restore to prevent inner TLS nonce reuse, and either persist Virtual DNS state or serve DNS with `TTL=0`.
+- Post-claim checkpoints may contain response-borne tokens or cookies in RAM and belong strictly to single-owner migration, never cross-tenant cloning.
+
+`aojea/agents.net` validates this two-tier model in working Go code across four end-to-end test suites: `runc` containers (`test/smoke.sh`), unmodified stock Envoy (`test/envoy/run.sh`), `gVisor` sandboxes (`test/gvisor/run.sh`), and KVM microVMs covering both zero-agent QEMU L2 `virtio-net` and zero-NIC Firecracker over `AF_VSOCK` (`test/microvm/run.sh`).
+
 ## Part B. Cross-network identity and offline delegation (`google/agentmesh`)
 
-Kernel isolation stops unauthorized packets from leaving a single pod, yet it does not solve what happens when an agent on a developer laptop calls an MCP server in one VPC, which delegates a narrow sub-task to another agent in a different cluster.
+Tier 1 confinement and Tier 2 PEPs stop unauthorized packets from leaving a cluster, yet they do not by themselves govern what happens when an agent on a developer laptop calls an MCP server in one VPC, which delegates a narrow sub-task over A2A to a worker in another cluster.
 
 That is the layer [`google/agentmesh`](https://github.com/google/agentmesh) targets:
 
 - Authenticated mesh transport: nodes, laptops, and server gateways establish mutually authenticated connections where unauthenticated peers cannot send mesh data, query directories, or reach local tools.
 - Two-token border model: inbound OIDC, Kubernetes ServiceAccount, or SPIFFE JWT-SVID tokens exchange into mesh credentials (`POST /token/exchange`), and verified egress requests mint short-lived cloud tokens at the border (`POST /sts/token`) without handing static secrets to the agent.
-- Offline task-scoped attenuation with Biscuit tokens: inside the mesh, credentials are Biscuits. Before Agent A hands a task to Agent B, Agent A appends a signed attenuation block in memory with zero round trips to the issuer. Even a hijacked worker cryptographically cannot strip that restriction.
+- Offline task-scoped attenuation with Eclipse Biscuit: inside the mesh, credentials are Biscuits. Before Agent A hands a task to Agent B, Agent A appends a signed Ed25519 attenuation block in memory with zero round trips to the issuer. Even a hijacked worker cryptographically cannot strip that restriction.
 - Name-addressed egress and gateway integration: `agentmesh-node` works alongside Envoy `ext_authz`/`ext_proc`, Istio, and `agentgateway`, enforcing deny-by-default policy on destination names.
 
-Here is a concrete Biscuit attenuation rule appended offline before delegating a review sub-task:
+You can run the real offline Biscuit attenuation and JWS-signed A2A v1.0 verification locally in [`probes/a2a-biscuit`](https://github.com/aojea/agents.net/tree/site/probes/a2a-biscuit) (built on official `a2a-go/v2` and `biscuit-go/v2` over TLS 1.3):
 
-```text
-# Authority block (issuer):  agent_id("orchestrator"), max_exp(2026-12-31T17:00:00Z)
-# Appended offline block:    allow_http(method="GET", host="api.github.com", path="/repos/org/app/pulls/*")
-#                            expire_at(2026-12-31T16:25:00Z)
+```bash
+bash probes/a2a-biscuit/run_probe.sh
 ```
 
 ## Putting both layers together
 
 | Failure observed in our audits | Layer that stops it | Concrete mechanism |
 | --- | --- | --- |
-| Child tool dials `127.0.0.1` or `169.254.169.254` | Kernel isolation (`agents.net` / `srt` / OpenShell) | Empty `netns` + no host `veth` + post-DNS IP pinning |
-| Tool bypasses `HTTP_PROXY` or leaks via UDP 53 | Kernel isolation (`agents.net`) | Synthetic DNS (`198.18.0.0/15`, `100::/64`) + `kube-netstack` |
-| Unrequested Flow 6 telemetry (`ab.chatgpt.com`, `play.googleapis.com`) | Boundary PEP | Default-deny name allowlist outside the harness |
-| Prompt injection steals `OPENAI_API_KEY` from `env` or `/proc` | Boundary PEP / Gateway | Placeholder token in sandbox; real credential injected out-of-process |
-| Delegated sub-agent or MCP hop abuses broad human OAuth token | Cross-network identity (`agentmesh`) | RFC 8693 token exchange + offline Biscuit task attenuation |
-| Remote provider-side `web_fetch` bypasses local firewall | LLM Gateway | Strip or policy-gate Flow 3 provider tools before upstream forwarding |
+| Child tool dials `127.0.0.1` or `169.254.169.254` | Tier 1 confinement (`agents.net` / `srt` / OpenShell) | `spec.podNetwork: Isolated` (KEP-6313), no host `veth`, post-DNS anti-SSRF |
+| Tool bypasses `HTTP_PROXY` or leaks via UDP 53 | Tier 1 + Tier 2 PEP (`agents.net`) | Drop direct UDP/TCP 53, policy-before-DNS, Unified PEP DoH (`NXDOMAIN` + `EDE 15`) |
+| Unrequested Flow 6 telemetry (`ab.chatgpt.com`, `play.googleapis.com`, auto-updater) | Tier 2 boundary PEP | Default-deny hostname allowlist outside the harness |
+| Prompt injection steals API keys from `env` or `/proc` | Tier 2 virtual-origin gateway / capability socket | Zero secrets in sandbox; credential injected or SigV4-signed out of process without MITM |
+| Delegated sub-agent or A2A/MCP hop abuses broad user OAuth token | Cross-network identity (`agentmesh`) | RFC 8693 token exchange + offline Eclipse Biscuit task attenuation |
+| Remote provider-side `web_fetch` or `url_context` bypasses local firewall | Tier 2 LLM Gateway (`agentgateway` / GAIA) | Strip or policy-gate Flow 3 provider tools before upstream forwarding |
 
-If you want to verify these boundaries on your own Linux machine before adopting a full platform, start with [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) and run the checked-in scripts in [`probes/`](https://github.com/aojea/agents.net/tree/site/probes).
+If you want to verify these boundaries on your own Linux machine before adopting a full platform, start with [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) and run the checked-in verification scripts under [`probes/`](https://github.com/aojea/agents.net/tree/site/probes).

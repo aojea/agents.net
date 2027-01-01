@@ -50,7 +50,7 @@ Beyond raw model APIs, four common application-layer protocols handle editor con
 
 When an IDE talks to an agent harness over the Agent Client Protocol (ACP), the trust direction can invert.
 
-We tested OpenCode's ACP server live (`opencode acp` over `stdio`) by sending a JSON-RPC 2.0 `initialize` request:
+We tested OpenCode's ACP server live (`opencode acp` over `stdio`; Google's Antigravity CLI also ships `agy acp` on the same transport) by sending a JSON-RPC 2.0 `initialize` request:
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}}},"agentInfo":{"name":"OpenCode","version":"2.7.0"}}}
@@ -87,7 +87,7 @@ Four network details matter when you put A2A in production:
 1. Signed Agent Cards (`/.well-known/agent-card.json`). A calling agent fetches the peer's Agent Card to discover endpoints, skills, streaming support, and accepted authentication schemes (OAuth 2.0/OIDC, mTLS, API keys). Agent Cards can carry a JSON Web Signature (JWS) to prevent tampering, and servers can expose an authenticated extended card for sensitive skills.
 2. Three wire bindings. A2A maps the same operations onto JSON-RPC 2.0 (`message/send`, `message/stream`, `tasks/get`), HTTP+JSON/REST (`POST /v1/message:send`), and gRPC. Proxies and L7 gateways that only parse JSON-RPC will miss gRPC-bound A2A traffic unless configured for HTTP/2 protobuf inspection.
 3. Async task states and in-task `auth required`. Tasks move through explicit states (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). Streaming uses SSE or gRPC streams, and a remote agent can pause in `auth required` to request scoped credentials rather than demanding broad upfront privileges.
-4. Push-notification webhooks create a reverse SSRF surface. For long-running tasks, a client can register a webhook URL via `tasks/pushNotificationConfig/set` so the remote agent sends `HTTP POST` state updates back. If the remote agent dials arbitrary client-supplied webhook URLs without validating and pinning the resolved IP (blocking `127.0.0.1`, RFC 1918, and `169.254.169.254`), any caller can turn the A2A server into an SSRF proxy into its own cluster or VPC.
+4. Push-notification webhooks create a reverse SSRF surface. For long-running tasks, a client can register a webhook URL via `tasks/pushNotificationConfig/set` so the remote agent sends `HTTP POST` state updates back. If the remote agent dials arbitrary client-supplied webhook URLs without validating and pinning the resolved IP (blocking `127.0.0.1`, RFC 1918, and `169.254.169.254`), any caller can turn the A2A server into an SSRF proxy into its own cluster or VPC. In `github.com/a2aproject/a2a-go/v2` (`v2.9.0`), `push.NewHTTPPushSender` now enforces this at dial time via `net.Dialer.Control` (blocking loopback, RFC 1918, and link-local ranges on every hop and stripping `A2A-Notification-Token` across host redirects), unless an operator opts out with `AllowPrivateNetworks: true`.
 
 ## UCP and AP2 verifiable commerce and payment mandates
 
@@ -162,14 +162,51 @@ Look closely at the real deployment differences across those live servers:
 - Both Stripe (`https://access.stripe.com/mcp`) and GitHub (`https://github.com/login/oauth`) use issuer URLs with path segments, so RFC 8414 Section 3 path insertion (`https://<host>/.well-known/oauth-authorization-server/<path>`) is mandatory; appending `/.well-known/oauth-authorization-server` to the end returns `404`.
 - Allbirds' live `/.well-known/ucp` manifest advertises UCP `2026-08-25` over MCP (`https://weareallbirds.myshopify.com/api/ucp/mcp`), which completes a live JSON-RPC `initialize` handshake and returns `link: </.well-known/ucp>; rel="ucp"; version="2026-08-25"`.
 
-To check local listeners on your workstation or inspect an internal A2A server in your own cluster (Stage 2 when A2A endpoints require auth):
+## Verify live A2A v1.0 JWS Agent Cards, Biscuit attenuation, and webhook SSRF blocking
+
+You can verify real A2A v1.0 wire behavior locally with zero external credentials using [`probes/a2a-biscuit/run_probe.sh`](https://github.com/aojea/agents.net/blob/site/probes/a2a-biscuit/run_probe.sh), built directly on the official Go SDKs (`github.com/a2aproject/a2a-go/v2 v2.9.0` and `github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3`):
+
+```bash
+bash probes/a2a-biscuit/run_probe.sh
+```
+
+Observed live output over TLS 1.3:
+
+```text
+=== 1. Live A2A v1.0 Signed Agent Card Discovery (TLS 1.3) ===
+card_url=https://127.0.0.1:38851/.well-known/agent-card.json
+{
+  "jwsSignaturesCount": 1,
+  "jwsVerified": true,
+  "name": "Code Review Worker Agent",
+  "protocolVersion": "1.0",
+  "securitySchemes": {
+    "biscuit": {
+      "httpAuthSecurityScheme": { "bearerFormat": "Biscuit", "scheme": "Bearer" }
+    }
+  },
+  "skills": ["code-review", "deploy-prod"],
+  "supportedInterfaces": [
+    { "url": "https://127.0.0.1:38851/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+  ]
+}
+
+=== 3. Live a2a-go/v2 Push Notification Webhook SSRF Guard ===
+webhook_target=http://169.254.169.254/latest/meta-data/iam/security-credentials/ blocked=true err="...dial tcp 169.254.169.254:80: push notification target resolves to a blocked address range: 169.254.169.254"
+webhook_target=http://127.0.0.1:36553/internal-admin                             blocked=true err="...dial tcp 127.0.0.1:36553: push notification target resolves to a blocked address range: 127.0.0.1"
+local_loopback_trap_hits=0
+```
+
+The same run captures four TLS 1.3 NSS Key Log secrets (`CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`, `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0`) with zero MITM CA, and `probes/tls-inspection/elfscan` resolves `writeKeyLog` directly on a stripped build (`go_ebpf_gopclntab`).
+
+To check local listeners on your workstation or inspect an internal A2A server in your own cluster:
 
 ```bash
 # 1. Catch any local HTTP, WebSocket, or OAuth callback port your harness binds
-ss -tlnp | grep -E 'codex|opencode|claude|gemini|node'
+ss -tlnp | grep -E 'codex|opencode|claude|agy|gemini|node'
 
 # 2. Fetch an internal or partner A2A Agent Card
-curl -fsS https://<your-a2a-host>/.well-known/agent-card.json | jq '{name, url, supportedInterfaces, capabilities, securitySchemes}'
+curl -fsS https://<your-a2a-host>/.well-known/agent-card.json | jq '{name, supportedInterfaces, capabilities, securitySchemes, signatures}'
 ```
 
 Next chapter: [Authentication, authorization, and credential boundaries](/agents.net/stack/identity-and-credentials/).

@@ -11,7 +11,7 @@ Umber Finch was not a kernel rootkit: it ran with normal user-space privileges i
 
 ## Why mock-only startup audits missed it
 
-In our Stage 1 CLI audits (`codex`, `opencode`, `gemini-cli`), pointing the harness at a local `127.0.0.1` mock server caught startup Flow 6 destinations immediately (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com`).
+In our Stage 1 CLI audits (`codex`, `opencode`, `agy`, `gemini-cli`), pointing the harness at a local `127.0.0.1` mock server (or starting cold behind a local `CONNECT` proxy) caught startup Flow 6 destinations immediately (`ab.chatgpt.com`, `models.opencode.ai`, `play.googleapis.com`, and `agy`'s Cloud Run auto-updater).
 
 Umber Finch behaved differently in three ways documented by researchers and acknowledged in Anthropic's response:
 
