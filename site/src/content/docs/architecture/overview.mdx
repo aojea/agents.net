@@ -22,7 +22,7 @@ If you are moving agents from developer laptops into shared Kubernetes clusters 
 
 ## Part A. Two-Tier server and Kubernetes networking (`aojea/agents.net`)
 
-Standard Pod networking assumes long-lived trusted microservices with always-on Pod IPs tracked across etcd, CNI plugins, `EndpointSlice`, and IP-based `NetworkPolicy`. Agentic workloads ("Actors") flip those assumptions: they run untrusted code, suspend and resume in sub-second cycles, pack at 10x+ density, and call rotating CDN endpoints by hostname rather than fixed CIDRs.
+Standard Pod networking assumes long-lived trusted microservices with always-on Pod IPs tracked across etcd, CNI plugins, `EndpointSlice`, and IP-based `NetworkPolicy`. Agentic workloads ("Actors") flip those assumptions: they run untrusted code, suspend and resume in sub-second cycles, pack at 10x+ density, and call rotating CDN endpoints by hostname instead of fixed CIDRs.
 
 Five invariants hold across containers, sandboxes, and microVMs:
 

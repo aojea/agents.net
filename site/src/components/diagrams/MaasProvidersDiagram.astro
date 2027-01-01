@@ -6,7 +6,7 @@ const { lang = 'en' } = Astro.props;
 const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
-  <svg viewBox="0 0 880 410" role="img" aria-labelledby="maas-providers-title">
+  <svg viewBox="0 0 880 426" role="img" aria-labelledby="maas-providers-title">
     <title id="maas-providers-title">
       {isEs ? 'Autenticación, autorización, transporte y salida privada en proveedores MaaS' : 'Authentication, Authorization, Wire Framing, and Private Connectivity across MaaS Providers'}
     </title>
@@ -93,7 +93,7 @@ const isEs = lang === 'es';
       <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-width="1.25" />
       <rect width="178" height="58" rx="6" fill="var(--diag-amber-bg)" />
       <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">AWS Bedrock</text>
-      <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">ConverseStream · EventStream</text>
+      <text x="12" y="42" fill="var(--diag-muted)" font-size="9.2" class="mono">ConverseStream · EventStream</text>
 
       <text x="194" y="24" fill="var(--diag-amber)" font-size="10.8" font-weight="600" class="mono">AWS SigV4 (HMAC sobre cuerpo)</text>
       <text x="194" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'STS / IRSA (firma Host + SHA256)' : 'STS / IRSA (signs Host + SHA256)'}</text>
@@ -122,11 +122,16 @@ const isEs = lang === 'es';
       <text x="662" y="42" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'Aislamiento VNet / regiones' : 'VNet isolation / regional pin'}</text>
     </g>
 
-    <!-- Bottom takeaway strip -->
-    <text x="20" y="398" fill="var(--diag-muted)" font-size="10.8">
+    <!-- Bottom takeaway strip (2 lines to prevent overflow in EN and ES) -->
+    <text x="20" y="394" fill="var(--diag-muted)" font-size="10.2">
       {isEs
-        ? 'Un proxy que solo intercambia Authorization: Bearer rompe x-api-key, x-goog-api-key y AWS SigV4; los enlaces privados no frenan el Flujo 3 si activas herramientas en la nube.'
-        : 'A proxy that only swaps Authorization: Bearer misses x-api-key, x-goog-api-key, and AWS SigV4; private links do not contain Flow 3 if vendor web tools stay enabled.'}
+        ? 'Un proxy que solo cambia Authorization: Bearer deja pasar x-api-key, x-goog-api-key y rompe AWS SigV4.'
+        : 'A proxy that only swaps Authorization: Bearer misses x-api-key and x-goog-api-key, and breaks AWS SigV4.'}
+    </text>
+    <text x="20" y="411" fill="var(--diag-muted)" font-size="10.2">
+      {isEs
+        ? 'Los enlaces privados (PrivateLink / PSC) protegen el transporte, pero no frenan el Flujo 3 si activas herramientas web del proveedor.'
+        : 'Private links (PrivateLink / PSC) protect transit, yet do not contain Flow 3 if vendor web tools stay enabled.'}
     </text>
   </svg>
   <figcaption>

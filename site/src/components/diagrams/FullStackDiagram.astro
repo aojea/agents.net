@@ -27,8 +27,8 @@ const isEs = lang === 'es';
       <rect width="615" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.25" />
       <rect x="0" y="0" width="122" height="74" rx="6" fill="var(--diag-emerald)" fill-opacity="0.16" />
       <text x="14" y="30" fill="var(--diag-emerald)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 5' : 'LAYER 5'}</text>
-      <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'Identidad y AuthZ' : 'Identity & AuthZ'}</text>
-      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Quién y con qué alcance' : 'Who & what scope'}</text>
+      <text x="14" y="49" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Identidad / AuthZ' : 'Identity & AuthZ'}</text>
+      <text x="14" y="64" fill="var(--diag-muted)" font-size="10">{isEs ? 'Quién y alcance' : 'Who & what scope'}</text>
 
       <text x="138" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">API Keys · OAuth 2.1 / DPoP · SigV4 · SPIFFE · Biscuit · AP2</text>
       <text x="138" y="46" fill="var(--diag-muted)" font-size="10.8" class="mono">Bearer / x-api-key / SigV4 · RFC 8693 / 8707 / 9421 / 9728</text>
@@ -37,7 +37,7 @@ const isEs = lang === 'es';
       </text>
 
       <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
-      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">{isEs ? 'Fuga de secretos y exceso de alcance' : 'Ambient key leak & broad scope'}</text>
+      <text x="642" y="24" fill="var(--diag-rose)" font-size="10.5" font-weight="600">{isEs ? 'Fuga de claves y alcance amplio' : 'Ambient key leak & broad scope'}</text>
       <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Claves en env o disco robadas' : 'Static keys in env or disk'}</text>
       <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'por inyección; delegado confuso' : 'stolen via prompt injection;'}</text>
       <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'entre saltos de agentes.' : 'confused deputy across hops.'}</text>
@@ -49,10 +49,10 @@ const isEs = lang === 'es';
       <rect x="0" y="0" width="122" height="74" rx="6" fill="var(--diag-indigo)" fill-opacity="0.16" />
       <text x="14" y="30" fill="var(--diag-indigo)" font-size="11" font-weight="700" class="mono">{isEs ? 'CAPA 4' : 'LAYER 4'}</text>
       <text x="14" y="49" fill="var(--diag-text)" font-size="13" font-weight="600">{isEs ? 'Protocolos L7' : 'Agent Protocols'}</text>
-      <text x="14" y="64" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'MaaS, MCP, A2A, UCP' : 'MaaS, MCP, A2A, UCP'}</text>
+      <text x="14" y="64" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'MaaS, MCP, A2A, PAP' : 'MaaS, MCP, A2A, PAP'}</text>
 
-      <text x="138" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">MaaS APIs · ACP · MCP (stdio / HTTP) · A2A · UCP</text>
-      <text x="138" y="46" fill="var(--diag-muted)" font-size="10.8" class="mono">/v1/responses · EventStream · /.well-known/agent-card · /ucp</text>
+      <text x="138" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">MaaS APIs · ACP · MCP · A2A · PAP (Poppy) · UCP</text>
+      <text x="138" y="46" fill="var(--diag-muted)" font-size="10.2" class="mono">/v1/responses · agent-card.json · poppy.json · /.well-known/ucp</text>
       <text x="138" y="63" fill="var(--diag-muted)" font-size="10.8">
         {isEs ? 'web_fetch en nube · webhooks A2A · checkout UCP · gateways IA' : 'Provider web_fetch · A2A webhooks · UCP checkout · AI gateways'}
       </text>

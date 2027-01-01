@@ -1,9 +1,10 @@
 ---
-title: ACP, MCP, A2A, UCP, and Provider-Side Traffic
-description: "How high-level agent protocols behave on the wire: Flow 3 cloud fetchers, ACP editor callbacks, live MCP OAuth 2.1 discovery, A2A agent cards and webhooks, and live UCP merchant manifests."
+title: ACP, MCP, A2A, PAP, UCP, and Provider-Side Traffic
+description: "How high-level agent protocols behave on the wire: Flow 3 cloud fetchers, ACP editor callbacks, live MCP OAuth 2.1 discovery, A2A agent cards and webhooks, PAP (Poppy) sessions, and live UCP merchant manifests."
 ---
 
 import ThreeOriginsDiagram from '../../../components/diagrams/ThreeOriginsDiagram.astro';
+import ProtocolAuthDiagram from '../../../components/diagrams/ProtocolAuthDiagram.astro';
 
 Ask a security team whether a remote LLM provider can send HTTP requests to arbitrary websites when you call its API. Many engineers assume the answer is no, because they think of an LLM endpoint as a stateless text generator.
 
@@ -30,20 +31,23 @@ Every HTTP request triggered during an agent session starts from one of three ne
 | Origin | Source IP seen by target | Visible in local `strace`? | Controls that work |
 | --- | --- | --- | --- |
 | Local host or sandbox | Developer laptop, VPN, or server IP | Yes | Empty `netns`, host proxy, egress firewall |
-| Remote MCP, A2A, or UCP server | Tool, peer agent, or merchant cloud or internal IP | Only the initial call to that server | Endpoint allowlist, OAuth `aud` binding, signed mandates, server-side SSRF guard |
+| Remote MCP, A2A, PAP, or UCP server | Tool, peer agent, company, or merchant cloud or internal IP | Only the initial call to that server | Endpoint allowlist, OAuth `aud` binding, signed sessions and mandates, server-side SSRF guard |
 | Model provider cloud | OpenAI, Anthropic, Google, or AWS egress IP | No (hidden inside Flow 1 API call) | Block or strip provider-side tools at the LLM gateway before forwarding |
 
 If compliance requires every outbound web fetch to pass through your corporate perimeter, sandboxing the local CLI is not enough. Your [LLM gateway](/agents.net/stack/llm-gateways/) must block or strip unapproved `web_search`, `web_fetch`, `url_context`, and remote `mcp` tool blocks before forwarding requests upstream. (To confirm Flow 3 egress in Stage 2 with a real API key, send a `web_fetch` or `url_context` prompt pointing at a public canary URL you control and log the remote source IP and `User-Agent` that hits your listener.)
 
 ## Comparing high-level agent protocols on the wire
 
-Beyond raw model APIs, four common application-layer protocols handle editor control, tools, agent-to-agent delegation, and commerce:
+Beyond raw model APIs, several application-layer protocols cover editor control, tool invocation, agent-to-agent delegation, personal-agent-to-company sessions, and commerce. Five widely discussed options show how discovery, authentication, and authorization differ on the wire:
+
+<ProtocolAuthDiagram />
 
 | Protocol | Discovery endpoint | Wire transport | AuthN / AuthZ mechanism | Main network risk |
 | --- | --- | --- | --- | --- |
 | ACP (Agent Client Protocol) | None (editor spawns or connects directly) | JSON-RPC 2.0 over `stdio` (or tunnel) | Inherits local process or editor trust | Remote agent triggers `terminal/create` or `fs/*` callbacks on the user's laptop |
 | MCP (Model Context Protocol) | `/.well-known/oauth-protected-resource` (RFC 9728) | Local `stdio` or Streamable HTTP (`/mcp`, SSE) | OAuth 2.1 + PKCE (`S256`) + RFC 8707 `resource`/`aud` + CIMD | Unsandboxed `stdio` (`npx`) egress, token passthrough, prompt injection via tool schemas |
-| A2A (Agent2Agent) | `/.well-known/agent-card.json` (optional JWS signature) | JSON-RPC 2.0, HTTP+JSON/REST, or gRPC (+ SSE / webhooks) | OAuth 2.0/OIDC, mTLS, API keys declared in Agent Card; in-task `auth required` | Outbound SSRF from push-notification webhooks; confused-deputy token forwarding across hops |
+| A2A (Agent2Agent) | `/.well-known/agent-card.json` (optional JWS signature) | JSON-RPC 2.0, HTTP+JSON/REST, or gRPC (+ SSE / webhooks) | OAuth 2.0/OIDC, mTLS, API keys, or Biscuit declared in Agent Card; in-task `auth required` | Outbound SSRF from push-notification webhooks; confused-deputy token forwarding across hops |
+| PAP (Personal Agent Protocol / Poppy) | `/.well-known/poppy.json` + RFC 9728 / 8414 | HTTPS REST, MCP, OpenAPI, SSE conversations, browser join | CIMD + `private_key_jwt` + DPoP + `Poppy-Session` JWT (`poppy_dlg` delegated key) | Cross-company tracking if user IDs collide; token replay on redirects or lookalike domains |
 | UCP + AP2 (Universal Commerce Protocol) | `/.well-known/ucp` + `UCP-Agent` profile header | REST, MCP, A2A, or embedded checkout | RFC 9421 HTTP Message Signatures + detached JWS `merchant_authorization` + AP2 mandates | Tampered cart totals, unauthorized purchases, or replayed payment credentials across merchants |
 
 ## How ACP flips the execution boundary
@@ -74,7 +78,7 @@ Remote MCP endpoints (commonly under `/mcp`) act strictly as OAuth 2.1 Resource 
 
 1. An unauthenticated call receives `401 Unauthorized` with a `WWW-Authenticate` challenge pointing to Protected Resource Metadata at `/.well-known/oauth-protected-resource` (RFC 9728).
 2. The client fetches the listed Authorization Server metadata (RFC 8414, inserting `/.well-known/oauth-authorization-server` between origin and path when the issuer contains a path component), identifies itself via pre-registration, a Client ID Metadata Document (CIMD) HTTPS URL, or Dynamic Client Registration (RFC 7591), and runs OAuth 2.1 with mandatory PKCE (`S256`).
-3. Both authorization and token requests must pass a Resource Indicator (RFC 8707) naming the exact MCP server URI. The MCP server must verify that the token's `aud` claim matches its own identifier and refuse token passthrough (reusing a token minted for another API).
+3. Both authorization and token requests must pass a Resource Indicator (RFC 8707) naming the target MCP server URI. The MCP server must verify that the token's `aud` claim matches its own identifier and refuse token passthrough (reusing a token minted for another API).
 
 From a networking angle, a remote MCP server is still a second upstream hop: it calls internal APIs using the OAuth token you granted, and its tool descriptions enter the prompt context where malicious schemas can steer Flow 2 shell commands.
 
@@ -86,8 +90,20 @@ Four network details matter when you put A2A in production:
 
 1. Signed Agent Cards (`/.well-known/agent-card.json`). A calling agent fetches the peer's Agent Card to discover endpoints, skills, streaming support, and accepted authentication schemes (OAuth 2.0/OIDC, mTLS, API keys). Agent Cards can carry a JSON Web Signature (JWS) to prevent tampering, and servers can expose an authenticated extended card for sensitive skills.
 2. Three wire bindings. A2A maps the same operations onto JSON-RPC 2.0 (`message/send`, `message/stream`, `tasks/get`), HTTP+JSON/REST (`POST /v1/message:send`), and gRPC. Proxies and L7 gateways that only parse JSON-RPC will miss gRPC-bound A2A traffic unless configured for HTTP/2 protobuf inspection.
-3. Async task states and in-task `auth required`. Tasks move through explicit states (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). Streaming uses SSE or gRPC streams, and a remote agent can pause in `auth required` to request scoped credentials rather than demanding broad upfront privileges.
+3. Async task states and in-task `auth required`. Tasks move through explicit states (`submitted`, `working`, `input required`, `auth required`, `completed`, `failed`). Streaming uses SSE or gRPC streams, and a remote agent can pause in `auth required` to request scoped credentials on demand instead of demanding broad upfront privileges.
 4. Push-notification webhooks create a reverse SSRF surface. For long-running tasks, a client can register a webhook URL via `tasks/pushNotificationConfig/set` so the remote agent sends `HTTP POST` state updates back. If the remote agent dials arbitrary client-supplied webhook URLs without validating and pinning the resolved IP (blocking `127.0.0.1`, RFC 1918, and `169.254.169.254`), any caller can turn the A2A server into an SSRF proxy into its own cluster or VPC. In `github.com/a2aproject/a2a-go/v2` (`v2.9.0`), `push.NewHTTPPushSender` now enforces this at dial time via `net.Dialer.Control` (blocking loopback, RFC 1918, and link-local ranges on every hop and stripping `A2A-Notification-Token` across host redirects), unless an operator opts out with `AllowPrivateNetworks: true`.
+
+## PAP (Personal Agent Protocol / Poppy) sessions and company discovery
+
+The [Personal Agent Protocol](https://personalagentprotocol.org/) (PAP v1.0, nicknamed Poppy) addresses the boundary between a user's personal agent and any company on the open web (across APIs, MCP servers, website browsing, and company support agents).
+
+Five wire-level security choices in PAP v1.0 stand out for network engineers:
+
+1. Bidirectional domain-to-issuer discovery (`/.well-known/poppy.json`). A company publishes `https://{domain}/.well-known/poppy.json` listing its channels (`apis`, `agent`, `web`), OAuth scopes, `scope_hints` (`changes: none|reversible|irreversible`, `personal_data`), and extensions. The agent verifies that `organization.domain` matches the final serving host (path `/.well-known/poppy.json` with no query string, HTTPS only) and cross-checks RFC 9728 `/.well-known/oauth-protected-resource` against RFC 8414 `protected_resources` so one domain cannot claim another company's OAuth issuer.
+2. Independent sessions and account access (`Poppy-Session` JWT). Every API or conversation request carries `Poppy-Version: 1.0` and a fresh per-request `Poppy-Session` (`typ: poppy-session+jwt`, `alg: ES256`) naming a random session ID (`sid`), an opaque pairwise user ID (`sub`, unique per company to prevent cross-site correlation), the HTTP method and URL (`htm`, `htu`), and `ath` (SHA-256 hash of the OAuth access token when signed in). Signed-out interactions carry `Poppy-Session` alone without requiring an OAuth server.
+3. Short-lived delegated keys and blind signing (`poppy_dlg`). The personal agent identifies itself with an HTTPS Client ID Metadata Document (`client_id`) and `private_key_jwt` (RFC 7523 / `rfc7523bis`), while signing `Poppy-Session` JWTs with short-lived delegated keys (at most 24 hours) vouched for by `poppy_dlg` (`poppy-delegation+jwt`, `cnf.jwk`). PAP supports `PS384` RSA blind signatures (RFC 9474) so a user's device can obtain valid delegations and client assertions without revealing to the agent operator's key server which companies the user visits.
+4. Protocol-level SSRF, redirect, and secret boundaries. Outside discovery, personal agents must never forward tokens, Session JWTs, or assertions across HTTP redirects, and both parties must block peer-supplied URLs that resolve to loopback, private, or link-local addresses. Following `draft-ietf-wimse-aims` section 8, access tokens, refresh tokens, Session JWTs, private keys, and PKCE verifiers must stay out of model context.
+5. Composition with MCP and UCP. A company's `poppy.json` can advertise MCP endpoints under `apis` (using per-service RFC 8707 `resource` tokens) and declare the `ucp` extension (`"ucp": [{"version": "1"}]`) so PAP handles company discovery, sessions, and OAuth sign-in while UCP (`/.well-known/ucp`) handles catalog, checkout, and payment mandates.
 
 ## UCP and AP2 verifiable commerce and payment mandates
 
@@ -98,7 +114,7 @@ Commerce raises the authorization bar sharply because an agent cannot safely car
 1. Merchant discovery (`/.well-known/ucp`). Merchants publish a machine-readable JSON profile declaring supported commerce capabilities, transport bindings (REST, MCP, A2A, or embedded), JWK signing keys, accepted payment handlers, and extensions such as `dev.ucp.common.payment.ap2_mandate`.
 2. Mutual profile negotiation (`UCP-Agent`). The calling agent platform sends an HTTP Structured Field header (`UCP-Agent: profile="https://..."`) pointing to its own profile URI and public keys so both sides negotiate capabilities and verify signatures.
 3. Request integrity and merchant price lock. Requests can be bound with HTTP Message Signatures (RFC 9421) (`request-signature`), and under AP2 the merchant signs the checkout quote (`ap2.merchant_authorization`, a detached JWS over JCS-canonicalized JSON). That signature locks line items, taxes, and totals before the user approves payment.
-4. Cryptographic user mandates (`checkout_mandate` and `payment_mandate`). Rather than trusting the agent's text claim that "the user approved $42", the user's trusted surface signs a Checkout Mandate hashed to the exact merchant-signed checkout state and a Payment Mandate scoped to that checkout and payment handler. Even if prompt injection compromises the shopping agent mid-flow, it cannot swap items, alter shipping details, inflate totals, or replay the payment mandate at a different merchant.
+4. Cryptographic user mandates (`checkout_mandate` and `payment_mandate`). The user's trusted surface signs a Checkout Mandate hashed to the merchant-signed checkout state and a Payment Mandate scoped to that checkout and payment handler, instead of trusting the agent's text claim that "the user approved $42". Even if prompt injection compromises the shopping agent mid-flow, it cannot swap items, alter shipping details, inflate totals, or replay the payment mandate at a different merchant.
 
 ## Probe live public MCP and UCP endpoints yourself
 

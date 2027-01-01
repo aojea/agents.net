@@ -102,6 +102,14 @@
   border-collapse: collapse;
 }
 
+@media (max-width: 50rem) {
+  .sl-markdown-content table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
 .sl-markdown-content th {
   text-align: left;
   font-weight: 600;

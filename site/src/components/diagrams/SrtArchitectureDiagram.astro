@@ -21,7 +21,7 @@ const es = lang === 'es';
 
     <!-- Left box: Empty netns -->
     <rect x="16" y="18" width="330" height="284" rx="8" fill="var(--diag-surface)" stroke="var(--diag-teal)" stroke-width="1.5" stroke-dasharray="6 4" />
-    <text x="32" y="42" fill="var(--diag-teal)" font-size="12" font-weight="600" class="mono">bwrap --unshare-net (netns vacío)</text>
+    <text x="32" y="42" fill="var(--diag-teal)" font-size="12" font-weight="600" class="mono">{es ? 'bwrap --unshare-net (netns vacío)' : 'bwrap --unshare-net (empty netns)'}</text>
 
     <!-- Child process -->
     <rect x="34" y="60" width="294" height="86" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" />
@@ -33,11 +33,11 @@ const es = lang === 'es';
     <!-- Direct egress blocked -->
     <rect x="34" y="160" width="136" height="44" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" />
     <text x="44" y="179" fill="var(--diag-rose)" font-size="11" font-weight="600">{es ? 'Red directa' : 'Direct egress'}</text>
-    <text x="44" y="195" fill="var(--diag-text)" font-size="10.5" class="mono">1.1.1.1 -> ENETUNREACH</text>
+    <text x="42" y="195" fill="var(--diag-text)" font-size="9.2" class="mono">1.1.1.1 -&gt; ENETUNREACH</text>
 
     <!-- socat bridges -->
     <rect x="184" y="160" width="144" height="122" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" />
-    <text x="196" y="182" fill="var(--diag-teal)" font-size="12" font-weight="600">socat (en lo)</text>
+    <text x="196" y="182" fill="var(--diag-teal)" font-size="12" font-weight="600">{es ? 'socat (en lo)' : 'socat (on lo)'}</text>
     <text x="196" y="202" fill="var(--diag-text)" font-size="11" class="mono">127.0.0.1:3128 HTTP</text>
     <text x="196" y="220" fill="var(--diag-text)" font-size="11" class="mono">127.0.0.1:1080 SOCKS</text>
     <text x="196" y="244" fill="var(--diag-muted)" font-size="10.5">{es ? 'Abre AF_UNIX antes' : 'Opens AF_UNIX before'}</text>

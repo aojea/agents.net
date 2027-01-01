@@ -24,13 +24,11 @@ Ese cambio de diseño resuelve cuatro problemas duros de red a la vez:
 
 ## Qué diferencia a una pasarela de IA de un API gateway tradicional
 
-Un proxy inverso clásico reparte peticiones HTTP sin estado en round-robin por ruta y limita peticiones por segundo (RPS). El tráfico de agentes rompe ambas suposiciones.
+Un proxy inverso clásico reparte peticiones HTTP sin estado en round-robin por ruta y limita peticiones por segundo (RPS). El tráfico de agentes rompe ambas suposiciones:
 
-Primero, los límites deben medir tokens y concurrencia, no solo RPS. Un único `POST /v1/responses` puede llevar `50 KB` de contexto (como medimos en Codex CLI) y permanecer abierto 90 segundos en streaming, por lo que un contador de RPS no refleja ni el coste ni la presión de conexiones activas.
-
-Segundo, los servidores de inferencia propios (vLLM, SGLang, TensorRT-LLM) necesitan enrutado con estado hacia GPUs. El reparto round-robin arruina la reutilización de prefijos en la caché KV y acumula peticiones en réplicas saturadas. En Kubernetes, Gateway API Inference Extension (GAIE) y GAIA (*Gateway for AI and Agents*) incorporan `InferencePool` y un selector de endpoints (`EPP` sobre `ext_proc` de Envoy) que dirige cada petición a la réplica con el prefijo KV-cache cargado, el adaptador LoRA adecuado y menor cola, junto a políticas de autorización como `XAccessPolicy`.
-
-Tercero, las pasarelas modernas de agentes median también el Flujo 4: analizan llamadas JSON-RPC `tools/call` en servidores MCP, aplican listas blancas por herramienta, validan la audiencia OAuth (`aud`) y controlan llamadas A2A o UCP junto al Flujo 1.
+- Los límites deben medir tokens y conexiones concurrentes, porque un único `POST /v1/responses` puede llevar `50 KB` de contexto (como medimos en Codex CLI) y permanecer abierto 90 segundos en streaming. Un contador de RPS no refleja ni el coste ni la presión de conexiones activas.
+- Los servidores de inferencia propios (vLLM, SGLang, TensorRT-LLM) necesitan enrutado con estado hacia GPUs porque el reparto round-robin arruina la reutilización de prefijos en la caché KV y acumula peticiones en réplicas saturadas. En Kubernetes, Gateway API Inference Extension (GAIE) y GAIA (*Gateway for AI and Agents*) incorporan `InferencePool` y un selector de endpoints (`EPP` sobre `ext_proc` de Envoy) que dirige cada petición a la réplica con el prefijo KV-cache cargado, el adaptador LoRA adecuado y menor cola, junto a políticas de autorización como `XAccessPolicy`.
+- Las pasarelas modernas de agentes median también el Flujo 4: analizan llamadas JSON-RPC `tools/call` en servidores MCP, aplican listas blancas por herramienta, validan la audiencia OAuth (`aud`) y controlan llamadas A2A, PAP o UCP junto al Flujo 1.
 
 ## Planos de datos autoalojados frente a pasarelas SaaS gestionadas
 
@@ -142,4 +140,4 @@ request ... route=default/gemini-stage2-virtual-origin endpoint=generativelangua
 
 El cliente nunca tuvo la clave real `x-goog-api-key` ni instaló ninguna CA raíz privada, y aun así `agentgateway` cortó el Flujo 3 `url_context` en `0ms` sin abrir ningún socket saliente y devolvió en `250ms` un streaming SSE `HTTP/1.1 200 OK` real desde Google. El mismo patrón se extiende a `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` o Bedrock cargando credenciales desechables en una copia local de `agentgateway.yaml` fuera del repositorio (`backendAuth.key.value.file` o credenciales STS de AWS).
 
-Siguiente capítulo: [ACP, MCP, A2A, UCP y tráfico en la nube](/agents.net/es/stack/agent-protocols/).
+Siguiente capítulo: [ACP, MCP, A2A, PAP, UCP y nube](/agents.net/es/stack/agent-protocols/).

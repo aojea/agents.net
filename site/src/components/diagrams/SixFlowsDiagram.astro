@@ -99,7 +99,7 @@ const isEs = lang === 'es';
     <rect x="572" y="138" width="288" height="66" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.25" stroke-dasharray="4 3" />
     <text x="586" y="157" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 3 · HERRAMIENTAS DEL PROVEEDOR' : 'FLOW 3 · PROVIDER-SIDE TOOLS'}</text>
     <text x="586" y="175" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Web pública y MCP remoto desde su nube' : 'Public Web & Remote MCP from Vendor Cloud'}</text>
-    <text x="586" y="191" fill="var(--diag-muted)" font-size="10">{isEs ? 'web_search · web_fetch · url_context (sin strace)' : 'web_search · web_fetch · url_context (no local strace)'}</text>
+    <text x="586" y="191" fill="var(--diag-muted)" font-size="9.4">{isEs ? 'web_search · web_fetch · url_context (sin strace)' : 'web_search · web_fetch · url_context (no local strace)'}</text>
 
     <!-- Arrow Flow 1 -> Flow 3 (originates in provider cloud!) -->
     <line x1="716" y1="122" x2="716" y2="134" stroke="var(--diag-rose)" stroke-width="1.7" marker-end="url(#arr-rose)" />
@@ -112,9 +112,9 @@ const isEs = lang === 'es';
 
     <!-- Flow 4: MCP, A2A, and UCP -->
     <rect x="572" y="292" width="288" height="66" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.25" />
-    <text x="586" y="311" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 4 · MCP, A2A Y UCP' : 'FLOW 4 · MCP, A2A & UCP'}</text>
+    <text x="586" y="311" fill="var(--diag-teal)" font-size="10" font-weight="700" class="mono">{isEs ? 'FLUJO 4 · MCP, A2A, PAP Y UCP' : 'FLOW 4 · MCP, A2A, PAP & UCP'}</text>
     <text x="586" y="329" fill="var(--diag-text)" font-size="12" font-weight="600">{isEs ? 'Herramientas, pares y comercios remotos' : 'Remote Tools, Peer Agents & Merchants'}</text>
-    <text x="586" y="345" fill="var(--diag-muted)" font-size="10">Streamable HTTP · gRPC · /.well-known/ucp</text>
+    <text x="586" y="345" fill="var(--diag-muted)" font-size="9.8">Streamable HTTP · gRPC · poppy.json · /ucp</text>
 
     <!-- Flow 2 external: Arbitrary Egress -->
     <rect x="572" y="372" width="288" height="70" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.25" />

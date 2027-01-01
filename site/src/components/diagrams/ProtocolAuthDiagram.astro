@@ -1,0 +1,148 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
+
+type Row = {
+  proto: string;
+  scope: string;
+  color: string;
+  bg: string;
+  discovery1: string;
+  discovery2: string;
+  authn1: string;
+  authn2: string;
+  authz1: string;
+  authz2: string;
+};
+
+const rows: Row[] = [
+  {
+    proto: 'ACP',
+    scope: isEs ? 'Editor ↔ Ejecutor' : 'Editor ↔ Harness',
+    color: 'var(--diag-amber)',
+    bg: 'var(--diag-amber-bg)',
+    discovery1: isEs ? 'Sin URL well-known' : 'No well-known URL',
+    discovery2: isEs ? 'El editor lanza stdio' : 'Editor spawns stdio',
+    authn1: isEs ? 'Hereda UID del proceso' : 'Inherits local OS UID',
+    authn2: isEs ? 'Confianza local del IDE' : 'Local editor trust',
+    authz1: isEs ? 'Aprobación de callbacks' : 'Callback approval gate',
+    authz2: 'fs/* · terminal/create',
+  },
+  {
+    proto: 'MCP',
+    scope: isEs ? 'Ejecutor ↔ Herramienta' : 'Harness ↔ Tool Server',
+    color: 'var(--diag-blue)',
+    bg: 'var(--diag-blue-bg)',
+    discovery1: '/.well-known/oauth-',
+    discovery2: 'protected-resource (9728)',
+    authn1: 'OAuth 2.1 + PKCE (S256)',
+    authn2: 'CIMD / DCR (RFC 7591)',
+    authz1: isEs ? 'Pin aud RFC 8707' : 'RFC 8707 resource/aud',
+    authz2: isEs ? 'Sin reenvío de tokens' : 'No token passthrough',
+  },
+  {
+    proto: 'A2A',
+    scope: isEs ? 'Agente ↔ Agente' : 'Agent ↔ Peer Agent',
+    color: 'var(--diag-teal)',
+    bg: 'var(--diag-teal-bg)',
+    discovery1: '/.well-known/',
+    discovery2: 'agent-card.json (JWS)',
+    authn1: 'OAuth/OIDC · mTLS ·',
+    authn2: 'Bearer Biscuit / API key',
+    authz1: isEs ? 'Biscuit offline · auth req.' : 'Offline Biscuit · auth req.',
+    authz2: isEs ? 'SSRF en webhooks push' : 'Push webhook SSRF pin',
+  },
+  {
+    proto: 'PAP (Poppy)',
+    scope: isEs ? 'Agente personal ↔ Empresa' : 'Personal Agent ↔ Company',
+    color: 'var(--diag-indigo)',
+    bg: 'var(--diag-indigo-bg)',
+    discovery1: '/.well-known/poppy.json',
+    discovery2: '+ RFC 9728 / 8414',
+    authn1: 'CIMD + private_key_jwt',
+    authn2: 'Poppy-Session (poppy_dlg)',
+    authz1: isEs ? 'sub por empresa · DPoP' : 'Pairwise sub · DPoP ath',
+    authz2: isEs ? 'scope_hints · firma ciega' : 'scope_hints · blind sigs',
+  },
+  {
+    proto: 'UCP + AP2',
+    scope: isEs ? 'Agente ↔ Comercio' : 'Agent ↔ Merchant',
+    color: 'var(--diag-emerald)',
+    bg: 'var(--diag-emerald-bg)',
+    discovery1: '/.well-known/ucp',
+    discovery2: '+ UCP-Agent header',
+    authn1: isEs ? 'Perfil JWK + RFC 9421' : 'Profile JWK + RFC 9421',
+    authn2: isEs ? 'Firmas HTTP por petición' : 'HTTP Message Signatures',
+    authz1: 'JWS merchant_authorization',
+    authz2: 'checkout + payment_mandate',
+  },
+];
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 880 412" role="img" aria-labelledby="proto-auth-title">
+    <title id="proto-auth-title">
+      {isEs
+        ? 'Comparativa en red de descubrimiento, autenticación y autorización entre ACP, MCP, A2A, PAP y UCP'
+        : 'Wire-level comparison of discovery, authentication, and authorization across ACP, MCP, A2A, PAP, and UCP'}
+    </title>
+    <rect x="0" y="0" width="880" height="412" rx="8" fill="var(--diag-bg)" />
+
+    <!-- Column headers -->
+    <text x="20" y="30" fill="var(--diag-muted)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'PROTOCOLO' : 'PROTOCOL'}
+    </text>
+    <text x="194" y="30" fill="var(--diag-muted)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'DESCUBRIMIENTO' : 'DISCOVERY'}
+    </text>
+    <text x="412" y="30" fill="var(--diag-muted)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'AUTENTICACIÓN (QUIÉN)' : 'AUTHN (WHO)'}
+    </text>
+    <text x="646" y="30" fill="var(--diag-muted)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'AUTORIZACIÓN Y PRUEBA (QUÉ)' : 'AUTHZ &amp; PROOF (WHAT)'}
+    </text>
+    <line x1="16" y1="42" x2="864" y2="42" stroke="var(--diag-border)" />
+
+    {rows.map((r, i) => {
+      const y = 54 + i * 66;
+      return (
+        <g>
+          {/* Protocol badge */}
+          <rect x="16" y={y} width="164" height="54" rx="6" fill={r.bg} stroke={r.color} stroke-width="1.3" />
+          <text x="28" y={y + 22} fill={r.color} font-size="12.5" font-weight="700" class="mono">{r.proto}</text>
+          <text x="28" y={y + 40} fill="var(--diag-text)" font-size="10">{r.scope}</text>
+
+          {/* Discovery */}
+          <rect x="190" y={y} width="208" height="54" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" />
+          <text x="200" y={y + 22} fill="var(--diag-text)" font-size="10.2" class="mono">{r.discovery1}</text>
+          <text x="200" y={y + 40} fill="var(--diag-muted)" font-size="9.8" class="mono">{r.discovery2}</text>
+
+          {/* AuthN */}
+          <rect x="408" y={y} width="224" height="54" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" />
+          <text x="418" y={y + 22} fill="var(--diag-text)" font-size="10.2" class="mono">{r.authn1}</text>
+          <text x="418" y={y + 40} fill="var(--diag-muted)" font-size="9.8" class="mono">{r.authn2}</text>
+
+          {/* AuthZ */}
+          <rect x="642" y={y} width="222" height="54" rx="6" fill="var(--diag-surface-alt)" stroke={r.color} stroke-width="1" />
+          <text x="652" y={y + 22} fill="var(--diag-text)" font-size="10.2" class="mono">{r.authz1}</text>
+          <text x="652" y={y + 40} fill="var(--diag-muted)" font-size="9.8" class="mono">{r.authz2}</text>
+        </g>
+      );
+    })}
+
+    <text x="18" y="398" fill="var(--diag-muted)" font-size="10">
+      {isEs
+        ? 'Estos protocolos se componen entre sí: un documento poppy.json de PAP puede anunciar endpoints MCP y extenderse con perfiles UCP.'
+        : 'These protocols compose together: a PAP poppy.json manifest can advertise MCP endpoints and link into UCP checkout profiles.'}
+    </text>
+  </svg>
+  <figcaption>
+    {isEs ? (
+      <>Cinco protocolos habituales de capa de aplicación en el ecosistema agéntico y cómo separa cada uno el descubrimiento, la identidad del cliente y la prueba de autorización en red.</>
+    ) : (
+      <>Five common application-layer agent protocols and how each separates discovery, client identity, and authorization proof on the wire.</>
+    )}
+  </figcaption>
+</figure>

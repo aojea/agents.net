@@ -5,7 +5,7 @@ description: "How OpenAI, Anthropic, Google Gemini and Vertex AI, AWS Bedrock, a
 
 import MaasProvidersDiagram from '../../../components/diagrams/MaasProvidersDiagram.astro';
 
-When teams move from one coding CLI on a laptop to agents running across cloud environments, they run straight into the differences between Model-as-a-Service (MaaS) providers. Two providers can serve the exact same model weights (for example, Claude on Anthropic's direct API versus Claude on AWS Bedrock or Google Vertex AI) while behaving completely differently on the wire.
+When teams move from one coding CLI on a laptop to agents running across cloud environments, they run straight into the differences between Model-as-a-Service (MaaS) providers. Two providers can serve the same model weights (for example, Claude on Anthropic's direct API versus Claude on AWS Bedrock or Google Vertex AI) while behaving completely differently on the wire.
 
 Those differences show up in four places: wire framing, authentication, authorization scope, and private network boundaries. Ignoring them breaks proxies, leaks keys across unexpected headers, and opens hidden cloud egress paths.
 
@@ -15,18 +15,18 @@ Those differences show up in four places: wire framing, authentication, authoriz
 
 Most local agent setups collapse authentication and authorization into one static API key. That key proves who pays the bill, grants broad access across models and endpoints, and works from any IP address on earth if stolen.
 
-Cloud MaaS platforms split those two questions cleanly.
+Cloud MaaS platforms split those two questions cleanly: authentication answers who is calling, and authorization answers what that caller may do.
 
-Authentication answers who is calling. Production deployments replace static strings (`sk-...`, `AIza...`) with short-lived workload credentials minted by an identity provider or cloud STS, such as GCP Workload Identity Federation (WIF), AWS IAM Roles for Service Accounts (IRSA or EKS Pod Identity), or Azure Managed Identity (Entra ID).
+For authentication, production deployments replace static strings (`sk-...`, `AIza...`) with short-lived workload credentials minted by an identity provider or cloud STS, such as GCP Workload Identity Federation (WIF), AWS IAM Roles for Service Accounts (IRSA or EKS Pod Identity), or Azure Managed Identity (Entra ID).
 
-Authorization answers what this caller may do. Cloud IAM binds the authenticated identity to a specific project, region, model or inference profile ARN, token quota, guardrail profile, and VPC endpoint policy.
+For authorization, cloud IAM binds the authenticated identity to a specific project, region, model or inference profile ARN, token quota, guardrail profile, and VPC endpoint policy.
 
 | Provider (common endpoints) | Wire framing and transport | Authentication on the wire | Authorization boundary | Private connectivity |
 | --- | --- | --- | --- | --- |
 | OpenAI (`api.openai.com/v1/responses`) | HTTP/2 + SSE (`alt-svc: h3` advertised); optional WebSocket Realtime; stateful `previous_response_id` | `Authorization: Bearer <key>` (or OAuth PKCE token on CLI) | Organization and project keys (`OpenAI-Project`), model allowlists, spend budgets | Public HTTPS; Zero Data Retention (ZDR) endpoints by agreement |
 | Anthropic (`api.anthropic.com/v1/messages`) | HTTP/2 + SSE; beta flags in `anthropic-beta` header | `x-api-key` + `anthropic-version` for API keys (or OAuth `Authorization: Bearer` token) | Workspace-scoped keys, per-workspace rate and spend limits | Public HTTPS / ZDR; private VPC via Bedrock or Vertex AI |
 | Google Gemini API vs. Vertex AI (`generativelanguage.googleapis.com` vs. `*-aiplatform.googleapis.com`) | REST `:streamGenerateContent?alt=sse` or gRPC (Vertex) | Developer API uses `x-goog-api-key`; Vertex AI rejects API keys and requires `Authorization: Bearer <OAuth2/ADC>` | GCP IAM roles (`aiplatform.endpoints.predict`), VPC Service Controls perimeters, regional pinning | Private Service Connect (PSC) and Private Google Access |
-| AWS Bedrock (`bedrock-runtime.<region>.amazonaws.com`) | `ConverseStream` binary `application/vnd.amazon.eventstream` over HTTP/2 or chunked HTTP/1.1 | AWS SigV4 (`Authorization: AWS4-HMAC-SHA256 ...`, `X-Amz-Date`, `X-Amz-Content-Sha256`) backed by STS/IAM, or prefixed Bedrock API keys | IAM policies pinned to exact model or inference-profile ARNs, SCPs, VPC Endpoint policies, Bedrock Guardrails | AWS PrivateLink (`com.amazonaws.<region>.bedrock-runtime`) |
+| AWS Bedrock (`bedrock-runtime.<region>.amazonaws.com`) | `ConverseStream` binary `application/vnd.amazon.eventstream` over HTTP/2 or chunked HTTP/1.1 | AWS SigV4 (`Authorization: AWS4-HMAC-SHA256 ...`, `X-Amz-Date`, `X-Amz-Content-Sha256`) backed by STS/IAM, or prefixed Bedrock API keys | IAM policies pinned to specific model or inference-profile ARNs, SCPs, VPC Endpoint policies, Bedrock Guardrails | AWS PrivateLink (`com.amazonaws.<region>.bedrock-runtime`) |
 | Azure OpenAI / AI Foundry (`<res>.openai.azure.com/openai/deployments/<id>/...`) | HTTPS + SSE | Entra ID `Authorization: Bearer` (Managed Identity) or `api-key` header | Azure RBAC per resource or deployment; Azure Policy can disable local `api-key` auth completely | Azure Private Link + VNet integration |
 
 Other MaaS providers in the ecosystem (such as Fireworks, Together, Groq, DeepSeek, or self-hosted vLLM and SGLang clusters) commonly adopt OpenAI's `Authorization: Bearer` and SSE layout, while enterprise platforms often front them with cloud IAM or mTLS gateways.

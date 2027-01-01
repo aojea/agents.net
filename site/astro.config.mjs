@@ -82,8 +82,8 @@ export default defineConfig({
               slug: 'stack/llm-gateways',
             },
             {
-              label: 'ACP, MCP, A2A, UCP, and Cloud Calls',
-              translations: { es: 'ACP, MCP, A2A, UCP y nube' },
+              label: 'ACP, MCP, A2A, PAP, UCP, and Cloud Calls',
+              translations: { es: 'ACP, MCP, A2A, PAP, UCP y nube' },
               slug: 'stack/agent-protocols',
             },
             {

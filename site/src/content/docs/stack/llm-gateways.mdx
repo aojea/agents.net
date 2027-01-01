@@ -24,13 +24,11 @@ That design choice solves four hard networking problems at once:
 
 ## What makes an AI gateway different from a regular API gateway
 
-Traditional reverse proxies route stateless HTTP requests round-robin by path and rate-limit by requests per second (RPS). Agent traffic breaks both assumptions.
+Traditional reverse proxies route stateless HTTP requests round-robin by path and rate-limit by requests per second (RPS). Agent traffic breaks both assumptions:
 
-First, limits must track tokens and concurrency rather than RPS. One `POST /v1/responses` can carry `50 KB` of context (as we measured on Codex CLI) and stream for 90 seconds, so a simple RPS counter misses both cost and open-stream pressure.
-
-Second, self-hosted inference servers (vLLM, SGLang, TensorRT-LLM) need stateful GPU routing. Round-robin load balancing destroys KV-cache prefix reuse and queues prompts behind busy replicas. In Kubernetes, the Gateway API Inference Extension (GAIE) and GAIA (*Gateway for AI and Agents*) introduce `InferencePool` and an Endpoint Picker (`EPP` over Envoy `ext_proc`) that routes requests to the replica with matching KV-cache prefixes, loaded LoRA adapters, and low queue depth, paired with authorization policies such as `XAccessPolicy`.
-
-Third, modern agent gateways also mediate Flow 4 endpoints: parsing JSON-RPC `tools/call` on MCP servers, enforcing per-tool allowlists, validating OAuth audience claims (`aud`), and gating A2A or UCP calls alongside Flow 1.
+- Limits have to track tokens and concurrent streams, since one `POST /v1/responses` can carry `50 KB` of context (as we measured on Codex CLI) and stream for 90 seconds. An RPS counter misses both cost and open-stream pressure.
+- Self-hosted inference servers (vLLM, SGLang, TensorRT-LLM) need stateful GPU routing because round-robin load balancing destroys KV-cache prefix reuse and queues prompts behind busy replicas. In Kubernetes, the Gateway API Inference Extension (GAIE) and GAIA (*Gateway for AI and Agents*) introduce `InferencePool` and an Endpoint Picker (`EPP` over Envoy `ext_proc`) that routes requests to the replica with matching KV-cache prefixes, loaded LoRA adapters, and low queue depth, paired with authorization policies such as `XAccessPolicy`.
+- Modern agent gateways also mediate Flow 4 endpoints by parsing JSON-RPC `tools/call` on MCP servers, enforcing per-tool allowlists, validating OAuth audience claims (`aud`), and gating A2A, PAP, or UCP calls alongside Flow 1.
 
 ## Self-hosted data planes vs. managed routing SaaS
 
@@ -140,6 +138,6 @@ request ... route=default/gemini-stage2-virtual-origin http.path=/gemini/v1beta/
 request ... route=default/gemini-stage2-virtual-origin endpoint=generativelanguage.googleapis.com:443 http.path=/gemini/v1beta/models/gemini-2.5-flash-lite:streamGenerateContent?alt=sse http.status=200 duration=250ms
 ```
 
-The client never held the real `x-goog-api-key` and never installed a custom root CA, yet `agentgateway` blocked Flow 3 `url_context` in `0ms` before opening any outbound socket and streamed a real `HTTP/1.1 200 OK` SSE reply from Google in `250ms`. You can apply the exact same pattern to `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, or Bedrock by loading disposable credentials into an out-of-repo copy of `agentgateway.yaml` (`backendAuth.key.value.file` or AWS STS credentials).
+The client never held the real `x-goog-api-key` and never installed a custom root CA, yet `agentgateway` blocked Flow 3 `url_context` in `0ms` before opening any outbound socket and streamed a real `HTTP/1.1 200 OK` SSE reply from Google in `250ms`. You can apply the same pattern to `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, or Bedrock by loading disposable credentials into an out-of-repo copy of `agentgateway.yaml` (`backendAuth.key.value.file` or AWS STS credentials).
 
-Next chapter: [ACP, MCP, A2A, UCP, and cloud calls](/agents.net/stack/agent-protocols/).
+Next chapter: [ACP, MCP, A2A, PAP, UCP, and cloud calls](/agents.net/stack/agent-protocols/).
