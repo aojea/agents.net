@@ -1,0 +1,58 @@
+#!/usr/bin/env bpftrace
+/*
+ * eBPF TLS Keylogger for stripped/bundled BoringSSL binaries on linux/amd64
+ * (e.g. Bun-packaged agents such as opencode, or Electron apps).
+ *
+ * Hooks BoringSSL's internal ssl_log_secret(const SSL *ssl, const char *label,
+ * Span<const uint8_t> secret) at function entry, BEFORE BoringSSL checks
+ * `if (ssl->ctx->keylog_callback == NULL) return true;`.
+ *
+ * System V amd64 ABI at ssl_log_secret entry:
+ *   arg0 (rdi) = const SSL *ssl
+ *   arg1 (rsi) = const char *label
+ *   arg2 (rdx) = const uint8_t *secret_ptr
+ *   arg3 (rcx) = size_t secret_len (32 bytes SHA-256 or 48 bytes SHA-384)
+ *
+ * Struct offsets depend on the bundled BoringSSL revision:
+ *   $3 = offsetof(SSL, s3)              (0x30 in opencode v2.7.0 / Bun BoringSSL)
+ *   $4 = offsetof(SSL3_STATE, client_random) (0x30 in opencode v2.7.0)
+ *
+ * 1. Find ssl_log_secret file_offset via the ELF scanner:
+ *      go run ./probes/tls-inspection/elfscan /path/to/opencode
+ * 2. Verify $3 and $4 from `objdump -d` of ssl_log_secret if your version differs.
+ * 3. Run this keylogger and redirect to an NSS Key Log file:
+ *      sudo bpftrace -q probes/tls-inspection/boringssl_keylog.bt \
+ *        /path/to/opencode 0x266c4d0 0x30 0x30 > /tmp/opencode.keys
+ *
+ * Requires CAP_BPF + CAP_PERFMON (or root).
+ */
+
+uprobe:$1:$2
+{
+  $ssl      = (uint64)arg0;
+  $label    = (uint64)arg1;
+  $sec_ptr  = (uint64)arg2;
+  $sec_len  = (uint64)arg3;
+  $s3_off   = (uint64)$3;
+  $cr_off   = (uint64)$4;
+
+  if ($ssl != 0 && $label != 0 && $sec_ptr != 0 && ($sec_len == 32 || $sec_len == 48)) {
+    $s3 = *(uint64 *)uptr($ssl + $s3_off);
+    if ($s3 != 0) {
+      $cr_ptr = $s3 + $cr_off;
+      printf("%s ", str(uptr($label), 64));
+      $i = (uint64)0;
+      while ($i < 32) {
+        printf("%02x", *(uint8 *)uptr($cr_ptr + $i));
+        $i++;
+      }
+      printf(" ");
+      $j = (uint64)0;
+      while ($j < $sec_len && $j < 48) {
+        printf("%02x", *(uint8 *)uptr($sec_ptr + $j));
+        $j++;
+      }
+      printf("\n");
+    }
+  }
+}
