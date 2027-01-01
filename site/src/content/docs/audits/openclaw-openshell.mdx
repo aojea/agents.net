@@ -22,7 +22,7 @@ OpenShell (`v0.1.15`) was executed live on Linux. Standalone OpenClaw (`v2026.12
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-openshell.cast" title="Live audit of OpenShell v0.1.15 offline lint and mTLS fail-closed" posterSec={3.3} />
+<TerminalCast src="/casts/audit-openshell.cast" title="Live audit of OpenShell v0.1.15 (lint and mTLS)" posterSec={3.94} />
 
 ## Experiment 1. Live `openshell policy lint` under `strace`
 
@@ -64,14 +64,22 @@ Gateway checks for providers, external middleware, images and drivers are not ru
 <zero AF_INET connects>
 ```
 
-Next, we ran two negative tests:
+Next, we ran two negative policies (changing only `endpoints:` to include `tls: terminate` in `broken-tls.yaml`, and `host: "https://api.github.com/extra"` in `url-in-host.yaml`):
+
+```yaml
+# broken-tls.yaml endpoint excerpt          # url-in-host.yaml endpoint excerpt
+endpoints:                                  # endpoints:
+  - host: api.github.com                    #   - host: "https://api.github.com/extra"
+    port: 443                               #     port: 443
+    tls: terminate
+```
 
 ```text
-# 1. Explicit tls: terminate
+# 1. openshell policy lint broken-tls.yaml
 Error: network policy 'broken_tls': endpoint 0: unknown tls value 'terminate';
   omit the field to keep automatic TLS termination
 
-# 2. Full URL inside host field (host: "https://api.github.com/extra")
+# 2. openshell policy lint url-in-host.yaml
 Policy is valid (offline): url-in-host.yaml
 ```
 

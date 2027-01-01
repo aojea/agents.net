@@ -63,7 +63,7 @@ EXPORTER_SECRET                 <64-hex-client-random> <64-or-96-hex-secret>
 
 ## Terminal replay
 
-<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5. Multi-ELF TLS 1.3 keylogging (Node, LD_PRELOAD, elfscan) and MITM CA proxy" posterSec={5.0} />
+<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5. TLS 1.3 keyloggers (Node, LD_PRELOAD, elfscan) and MITM" posterSec={4.99} />
 
 ## Step 1. Run the full non-root verification suite
 
@@ -145,7 +145,7 @@ You can also run the unit test suite for `elfscan` directly:
 ```
 
 <details class="self-check">
-  <summary>Deep dive: Why one eBPF probe cannot keylog every ELF binary (assembly comparison)</summary>
+  <summary>Why one eBPF probe cannot keylog every ELF binary (assembly comparison)</summary>
 
   TLS key derivation runs inside user-space RAM. Unless an app explicitly offloads keys to the kernel with `kTLS`, secrets never cross a syscall boundary, so an eBPF keylogger must attach a `uprobe` inside the target ELF using that library's ABI and struct layout:
 

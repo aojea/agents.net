@@ -62,7 +62,11 @@ The diagram below compares discovery, authentication, and authorization across a
 
 When an IDE talks to an agent harness over the Agent Client Protocol (ACP), the trust direction can invert.
 
-We tested OpenCode's ACP server live (`opencode acp` over `stdio`; Google's Antigravity CLI also ships `agy acp` on the same transport) by sending a JSON-RPC 2.0 `initialize` request:
+We tested OpenCode's ACP server live (`opencode acp` over `stdio`; Google's Antigravity CLI also ships `agy acp` on the same transport) by piping a JSON-RPC 2.0 `initialize` request:
+
+```bash
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}\n' | opencode acp
+```
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}}},"agentInfo":{"name":"OpenCode","version":"2.7.0"}}}
@@ -119,11 +123,11 @@ The [Personal Agent Protocol](https://personalagentprotocol.org/) (PAP v1.0, nic
 
 Five wire-level security choices in PAP v1.0 stand out for network engineers:
 
-1. Bidirectional domain-to-issuer discovery (`/.well-known/poppy.json`). A company publishes `https://{domain}/.well-known/poppy.json` listing its channels (`apis`, `agent`, `web`), OAuth scopes, `scope_hints` (`changes: none|reversible|irreversible`, `personal_data`), and extensions. The agent verifies that `organization.domain` matches the final serving host (path `/.well-known/poppy.json` with no query string, HTTPS only) and cross-checks RFC 9728 `/.well-known/oauth-protected-resource` against RFC 8414 `protected_resources` so one domain cannot claim another company's OAuth issuer.
+1. Bidirectional domain-to-issuer discovery (`/.well-known/poppy.json`). A company publishes `https://{domain}/.well-known/poppy.json` listing its channels (`apis`, `agent`, `web`), OAuth scopes, `scope_hints` (`changes: none|reversible|irreversible`, `personal_data`), and extensions. The agent verifies that `organization.domain` matches the final serving host (path `/.well-known/poppy.json` with no query string, HTTPS only) and cross-checks RFC 9728 `/.well-known/oauth-protected-resource` against PAP's `protected_resources` extension field in RFC 8414 Authorization Server metadata so one domain cannot claim another company's OAuth issuer.
 2. Independent sessions and account access (`Poppy-Session` JWT). Every request carries `Poppy-Version: 1.0` and a fresh per-request `Poppy-Session` JWT (`typ: poppy-session+jwt`, `alg: ES256`). That JWT binds a random session ID (`sid`), an opaque pairwise user ID (`sub`, unique per company to block cross-site tracking), and the HTTP method and URL (`htm`, `htu`), plus `ath` (the SHA-256 hash of the OAuth access token when signed in). Signed-out interactions send `Poppy-Session` alone without needing an OAuth server.
-3. Short-lived delegated keys and blind signing (`poppy_dlg`). The personal agent identifies itself with an HTTPS Client ID Metadata Document (`client_id`) and `private_key_jwt` (RFC 7523 / `rfc7523bis`), while signing `Poppy-Session` JWTs with short-lived delegated keys (at most 24 hours) vouched for by `poppy_dlg` (`poppy-delegation+jwt`, `cnf.jwk`). PAP supports `PS384` RSA blind signatures (RFC 9474) so a user's device can obtain valid delegations and client assertions without revealing to the agent operator's key server which companies the user visits.
+3. Short-lived delegated keys and blind signing (`poppy_dlg`). The personal agent identifies itself with an HTTPS Client ID Metadata Document (`client_id`) and `private_key_jwt` (RFC 7523 / RFC 10070), while signing `Poppy-Session` JWTs with short-lived delegated keys (at most 24 hours) vouched for by `poppy_dlg` (`poppy-delegation+jwt`, `cnf.jwk`). PAP supports `PS384` RSA blind signatures (RFC 9474) so a user's device can obtain valid delegations and client assertions without revealing to the agent operator's key server which companies the user visits.
 4. Protocol-level SSRF, redirect, and secret boundaries. Outside discovery, personal agents must never forward tokens, Session JWTs, or assertions across HTTP redirects, and both parties must block peer-supplied URLs that resolve to loopback, private, or link-local addresses. Following `draft-ietf-wimse-aims` section 8, access tokens, refresh tokens, Session JWTs, private keys, and PKCE verifiers must stay out of model context.
-5. Composition with MCP and UCP. A company's `poppy.json` can advertise MCP endpoints under `apis` (using per-service RFC 8707 `resource` tokens) and declare the `ucp` extension (`"ucp": [{"version": "1"}]`) so PAP handles company discovery, sessions, and OAuth sign-in while UCP (`/.well-known/ucp`) handles catalog, checkout, and payment mandates.
+5. Composition with MCP, UCP, and open-web content policies. A company's `poppy.json` can advertise MCP endpoints under `apis` (using per-service RFC 8707 `resource` tokens) and declare the `ucp` extension (`"ucp": [{"version": "1"}]`) so PAP handles company discovery, sessions, and OAuth sign-in while UCP (`/.well-known/ucp`) handles catalog, checkout, and payment mandates. For broader web crawling and content-usage signaling outside interactive APIs, the IETF `aipref` WG is standardizing machine-readable AI content-usage preferences alongside `robots.txt`.
 
 ## UCP and AP2 verifiable commerce and payment mandates
 

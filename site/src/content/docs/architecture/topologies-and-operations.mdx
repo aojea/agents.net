@@ -3,8 +3,6 @@ title: Reference Topologies, Ecosystem, and Operations
 description: "Vendor-neutral deployment blueprints across developer laptops, ephemeral CI/CD, multi-tenant Kubernetes, and regulated air-gapped environments, plus ecosystem comparisons, FinOps, and SIEM schemas."
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-
 <div class="layer-meta"><span>4 deployment contexts</span><span>Vendor-neutral</span><span>Ops &amp; FinOps</span></div>
 
 No single sandbox or gateway fits every team. A developer running Claude Code or Antigravity CLI on a macOS laptop behind Zscaler faces completely different constraints from a multi-tenant SaaS cluster running ten thousand untrusted background agents or a regulated bank running on-prem vLLM behind PrivateLink.
@@ -21,7 +19,7 @@ Start from your deployment context before picking tools:
 | Credential boundary | Phantom tokens in shell; external proxy injects MaaS keys; ephemeral browser `--user-data-dir` | Zero deploy tokens inside agent step; split "agent writes patch" from "signed runner publishes" | Zero static keys in Pod; SPIFFE/WIF/STS + offline attenuated capabilities (Biscuit / Txn Tokens) | Hardware KMS / HSM-backed gateway signing, regional IAM conditions, short TTLs |
 | Failure posture | Fail closed on missing sandbox (`failIfUnavailable: true`); ticketed break-glass TTL | Always fail closed; abort job on PEP/gateway error | Multi-AZ HA Tier 2 PEPs; fail closed on policy check, never fall back to host route | Strictly fail closed; never fail over across sovereign borders |
 
-## Vendor-neutral ecosystem landscape
+## Common tools across the ecosystem
 
 Every architectural principle in this guide (separating node confinement from L7 policy, avoiding MITM on Flow 1 via virtual origins, and scoping delegated identities) can be built with several mature production tools. Pick the combination that fits your existing platform:
 
@@ -54,7 +52,7 @@ A prompt-injected agent stuck in a loop can exhaust shared infrastructure even w
 
 | Egress / gateway pattern | TTFT and streaming latency | Cloud egress and FinOps profile | Operational gotcha |
 | --- | --- | --- | --- |
-| Blind HTTP `CONNECT` tunnel | +1 local RTT; preserves end-to-end TLS 1.3 and HTTP/2 | Low CPU; standard NAT Gateway fee (`$0.045/GB` on AWS) | No L7 Flow 3 filtering or secret injection; TCP-over-TCP congestion collapse if tunneling UDP/QUIC over H2 `CONNECT` |
+| Blind HTTP `CONNECT` tunnel | +1 local RTT; preserves end-to-end TLS 1.3 and HTTP/2 | Low CPU; standard NAT Gateway fee (`$0.045/GB` on AWS) | No L7 Flow 3 filtering or secret injection; nested congestion control when tunneling QUIC/UDP over HTTP/2 `CONNECT` |
 | Virtual-origin LLM gateway (pooled TLS) | Often *faster* TTFT (reuses warm upstream HTTP/2 pools to MaaS) | Low overhead if kept topology-local in the same AZ; avoid cross-AZ hairpinning (`$0.02/GB` per hop) | Requires setting `*_BASE_URL` in harnesses; covers Flow 1/4, not raw Flow 2 tools |
 | Full TLS MITM + inline DLP proxy | Highest latency (dynamic cert minting + double TLS + synchronous DLP body inspection) | High CPU scaling cost; buffers break streaming unless configured for incremental chunk scanning | Breaks TLS pinning, mTLS, and static Rust/Go binaries with bundled root CAs |
 | PrivateLink / PSC / ExpressRoute + local mirrors | Predictable private backbone latency | Avoids public NAT per-GB fees (`$0.01/GB` + endpoint hours on AWS); local `npm`/`PyPI`/OCI mirrors save huge CI egress | Must pin regional MaaS hostnames so traffic does not hairpin back to global endpoints |
@@ -99,7 +97,7 @@ Single-host `strace` proves how an agent behaves during evaluation; fleet securi
     "policy_version": "egress-2026-12-31.4",
     "rule_id": "deny-flow3-cloud-fetch",
     "decision": "DENY",
-    "proxy_status": "egress-pep; error=destination_ip_prohibited",
+    "proxy_status": "llm-gateway; error=flow3_tool_blocked; details=\"url_context disallowed\"",
     "termination_reason": "policy_denied"
   },
   "metrics": {
@@ -109,6 +107,8 @@ Single-host `strace` proves how an agent behaves during evaluation; fleet securi
   }
 }
 ```
+
+Record structured `Proxy-Status` headers (RFC 9209) alongside L7 policy rule IDs: use standard RFC 9209 error types such as `error=destination_ip_prohibited` for L4/anti-SSRF blocks (`HTTP 502`) and explicit policy details for L7 Flow 3 denials (`HTTP 403`).
 
 Mandatory redaction rules for general SIEM indexes: never log raw `Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`, `Cookie`, `Poppy-Session`, or unredacted prompt/response bodies in the network access log. Store DLP payload captures separately in an encrypted, access-controlled vault with short retention.
 

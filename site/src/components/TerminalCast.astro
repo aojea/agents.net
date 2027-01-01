@@ -7,9 +7,10 @@ interface Props {
   title?: string;
   posterSec?: number;
   lang?: 'en' | 'es';
+  defaultWrap?: boolean;
 }
 
-const { src, title = 'Terminal session', posterSec = 2.0, lang = 'en' } = Astro.props;
+const { src, title = 'Terminal session', posterSec = 2.0, lang = 'en', defaultWrap = true } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const castUrl = src.startsWith('http') ? src : `${base}${src.startsWith('/') ? src : `/${src}`}`;
 const labels = lang === 'es'
@@ -120,6 +121,7 @@ if (!src.startsWith('http')) {
   class="tcast not-content"
   data-cast-url={castUrl}
   data-poster-sec={String(posterSec)}
+  data-lang={lang}
   data-play-label={labels.play}
   data-pause-label={labels.pause}
   data-replay-label={labels.replay}
@@ -137,12 +139,17 @@ if (!src.startsWith('http')) {
     </div>
     <span class="tcast-title" title={title}>{title}</span>
     <div class="tcast-actions">
-      <button type="button" class="tcast-btn tcast-wrap" aria-pressed="false" aria-label={labels.wrap}>{labels.wrap}</button>
+      <button
+        type="button"
+        class="tcast-btn tcast-wrap"
+        aria-pressed={defaultWrap ? 'true' : 'false'}
+        aria-label={defaultWrap ? labels.unwrap : labels.wrap}
+      >{defaultWrap ? labels.unwrap : labels.wrap}</button>
       <button type="button" class="tcast-btn tcast-copy" aria-label={labels.copy}>{labels.copy}</button>
       <a class="tcast-download" href={castUrl} download>{labels.download}</a>
     </div>
   </div>
-  <pre class="tcast-screen" tabindex="0" aria-label={title}><code set:html={ssrHtml} /></pre>
+  <pre class={`tcast-screen${defaultWrap ? ' is-wrapped' : ''}`} tabindex="0" aria-label={title}><code set:html={ssrHtml} /></pre>
   <div class="tcast-controls" data-pagefind-ignore>
     <button type="button" class="tcast-btn tcast-play" aria-label={labels.play}>{labels.play}</button>
     <input type="range" class="tcast-scrub" min="0" max="1000" value={ssrScrub} aria-label={labels.timeline} />
@@ -159,6 +166,7 @@ if (!src.startsWith('http')) {
     border-radius: 0.5rem;
     background: #0d1117;
     color: #e6edf3;
+    color-scheme: dark;
     overflow: hidden;
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
@@ -288,6 +296,14 @@ if (!src.startsWith('http')) {
     background: #161b22;
     border-top: 1px solid #21262d;
   }
+  @media (max-width: 45rem) {
+    .tcast-markers {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+    }
+  }
   .tcast :global(.tcast-marker) {
     margin: 0;
     background: #0d1117;
@@ -364,11 +380,66 @@ if (!src.startsWith('http')) {
     return `${m}:${r < 10 ? '0' : ''}${r}`;
   }
 
+  const ES_MARKER_MAP: Record<string, string> = {
+    'Empty netns': 'netns vacío',
+    'Direct egress blocked': 'Salida directa bloqueada',
+    'Unix-socket bridge': 'Puente por socket Unix',
+    'HTTP_PROXY vs http_proxy': 'HTTP_PROXY frente a http_proxy',
+    'Proxy bypass (--noproxy)': 'Evasión (--noproxy)',
+    'UDP 53 blocked in netns': 'UDP 53 bloqueado en netns',
+    'Parent /proc/environ leak': 'Fuga en /proc/environ',
+    'Proxy injection': 'Inyección en proxy',
+    'Pinned route denies /v1/models': 'Ruta fijada deniega /v1/models',
+    'PR_SET_DUMPABLE=0': 'PR_SET_DUMPABLE=0',
+    'TracerPid evasion': 'Evasión por TracerPid',
+    '30-sslsniff coverage': 'Cobertura de 30-sslsniff',
+    '1. Node --tls-keylog': '1. Node --tls-keylog',
+    '2. OpenSSL LD_PRELOAD': '2. OpenSSL LD_PRELOAD',
+    '3. Multi-ELF TLS scan': '3. Escaneo ELF TLS',
+    '4. Local MITM CA contrast': '4. Contraste con CA MITM',
+    'Default sandbox': 'Sandbox por defecto',
+    'network_access=true': 'network_access=true',
+    'Proxy boundary & OAuth :1455': 'Proxy de frontera y OAuth :1455',
+    'Flow 6 telemetry': 'Telemetría Flujo 6',
+    'Deny-all netns': 'netns con denegación total',
+    'Proxy allowlist & SSRF': 'Lista blanca y SSRF en proxy',
+    'Local serve + CORS': 'Servidor local y CORS',
+    'Flow 6 & loopback scan': 'Flujo 6 y escaneo loopback',
+    'ACP initialize': 'Inicialización ACP',
+    'Audit public agy v1.6.7': 'Auditoría de agy v1.6.7',
+    '1. ELF/TLS scan (Go PIE xref)': '1. Escaneo ELF/TLS (Go PIE)',
+    '2. Cold startup CONNECT proxy + strace': '2. Arranque en frío con proxy CONNECT',
+    '3. unshare -Urn and --hub bind': '3. unshare -Urn y puerto --hub',
+    '4. Stage 2 CONNECT targets': '4. Destinos CONNECT de Fase 2',
+    '5. Stage 2 --sandbox socket_probe.py': '5. Fase 2 --sandbox (socket_probe.py)',
+    'Untrusted dir gate': 'Bloqueo de carpeta sin confianza',
+    'Mock API + Flow 6': 'API local y Flujo 6',
+    'Stage 2 live 95ms + keylog': 'Fase 2 real (95 ms y keylog)',
+    'Offline policy lint': 'Validación de política sin red',
+    'Negative lint checks': 'Pruebas negativas de lint',
+    'mTLS fail-closed': 'Fallo cerrado mTLS',
+    'Run local multi-container lab': 'Ejecución del laboratorio multicontenedor',
+    'Unconfined S3 IP leak': 'Fuga de IP S3 sin confinamiento',
+    'Confined L3 ENETUNREACH': 'Bloqueo L3 ENETUNREACH',
+    'fake-target S3_UNMASKED verdict': 'Veredicto S3_UNMASKED en fake-target',
+    'ARTEX Flow 1/2 split': 'Reparto Flujo 1/2 en ARTEX',
+    'Delayed Flow 6 teaching demo': 'Demo didáctica de Flujo 6 diferido',
+    '1. Baseline (Chrome 159 + netns)': '1. Base (Chrome 159 + netns)',
+    '2. --remote-debugging-port=9222': '2. --remote-debugging-port=9222',
+    '3. --remote-debugging-pipe + flags': '3. --remote-debugging-pipe y flags',
+  };
+
+  function translateMarker(label: string, lang: string): string {
+    if (lang !== 'es') return label;
+    return ES_MARKER_MAP[label] || label;
+  }
+
   function initPlayer(root: HTMLElement) {
     if (root.dataset.initialized === '1') return;
     root.dataset.initialized = '1';
 
     const url = root.dataset.castUrl || '';
+    const lang = root.dataset.lang || 'en';
     const posterSec = Number(root.dataset.posterSec || '2');
     const playLabel = root.dataset.playLabel || 'Play';
     const pauseLabel = root.dataset.pauseLabel || 'Pause';
@@ -550,7 +621,7 @@ if (!src.startsWith('http')) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'tcast-marker';
-            btn.textContent = `${fmtTime(mk.t)} ${mk.label}`;
+            btn.textContent = `${fmtTime(mk.t)} ${translateMarker(mk.label, lang)}`;
             btn.addEventListener('click', () => {
               playing = false;
               cancelAnimationFrame(rafId);

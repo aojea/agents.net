@@ -6,7 +6,7 @@ const { lang = 'en' } = Astro.props;
 const isEs = lang === 'es';
 ---
 <figure class="diagram-figure">
-  <svg viewBox="0 0 880 390" role="img" aria-labelledby="proxy-leaks-title">
+  <svg viewBox="0 0 880 398" role="img" aria-labelledby="proxy-leaks-title">
     <title id="proxy-leaks-title">
       {isEs ? 'Fugas en proxies opcionales frente a interceptación obligatoria en frontera' : 'Advisory Proxy Leak Channels vs. Mandatory Boundary Interception'}
     </title>
@@ -23,7 +23,7 @@ const isEs = lang === 'es';
     </defs>
 
     <!-- LEFT PANEL: Advisory Proxy -->
-    <rect x="16" y="16" width="414" height="358" rx="8" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.25" />
+    <rect x="16" y="16" width="414" height="366" rx="8" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.25" />
     <rect x="16" y="16" width="414" height="38" rx="8" fill="var(--diag-rose-bg)" />
     <text x="30" y="39" fill="var(--diag-rose)" font-size="11.5" font-weight="700" class="mono">
       {isEs ? 'A. PROXY OPCIONAL (SOLO HTTP_PROXY)' : 'A. ADVISORY PROXY (HTTP_PROXY ONLY)'}
@@ -36,10 +36,10 @@ const isEs = lang === 'es';
     <text x="44" y="128" fill="var(--diag-muted)" font-size="10">{isEs ? 'Hay ruta directa' : 'Default route exists'}</text>
 
     <!-- Corporate Proxy Box Left -->
-    <rect x="260" y="72" width="154" height="58" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" stroke-width="1" />
-    <text x="272" y="94" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Proxy HTTP' : 'HTTP Proxy'}</text>
+    <rect x="260" y="72" width="154" height="64" rx="6" fill="var(--diag-surface-alt)" stroke="var(--diag-border)" stroke-width="1" />
+    <text x="272" y="93" fill="var(--diag-text)" font-size="11.5" font-weight="600">{isEs ? 'Proxy HTTP' : 'HTTP Proxy'}</text>
     <text x="272" y="111" fill="var(--diag-muted)" font-size="10">{isEs ? 'Solo ve clientes HTTP' : 'Only sees cooperative'}</text>
-    <text x="272" y="123" fill="var(--diag-muted)" font-size="10">{isEs ? 'que colaboran' : 'HTTP/HTTPS clients'}</text>
+    <text x="272" y="126" fill="var(--diag-muted)" font-size="10">{isEs ? 'que colaboran' : 'HTTP/HTTPS clients'}</text>
 
     <line x1="182" y1="98" x2="254" y2="98" stroke="var(--diag-line)" stroke-width="1.5" marker-end="url(#pl-arr-muted)" />
     <text x="218" y="91" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5">{isEs ? 'voluntario' : 'opt-in'}</text>
@@ -70,7 +70,7 @@ const isEs = lang === 'es';
     </g>
 
     <!-- RIGHT PANEL: Mandatory Boundary -->
-    <rect x="450" y="16" width="414" height="358" rx="8" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.25" />
+    <rect x="450" y="16" width="414" height="366" rx="8" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.25" />
     <rect x="450" y="16" width="414" height="38" rx="8" fill="var(--diag-emerald-bg)" />
     <text x="464" y="39" fill="var(--diag-emerald)" font-size="11.5" font-weight="700" class="mono">
       {isEs ? 'B. FRONTERA OBLIGATORIA (SIN RUTA DIRECTA)' : 'B. MANDATORY BOUNDARY (NO DIRECT ROUTE)'}
@@ -111,17 +111,17 @@ const isEs = lang === 'es';
     <text x="664" y="266" fill="var(--diag-emerald)" font-size="9.3" class="mono">mTLS CONNECT / connect-udp / DoH</text>
 
     <!-- External PEP -->
-    <rect x="468" y="284" width="378" height="74" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.25" />
+    <rect x="468" y="284" width="378" height="82" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.25" />
     <text x="482" y="305" fill="var(--diag-emerald)" font-size="10.5" font-weight="700" class="mono">
       {isEs ? 'PUNTO EXTERNO DE POLÍTICAS (PEP)' : 'EXTERNAL POLICY ENFORCEMENT POINT (PEP)'}
     </text>
     <text x="482" y="323" fill="var(--diag-text)" font-size="12" font-weight="600">
       {isEs ? 'Política por nombre · Anti-SSRF · Registro de auditoría' : 'Name Policy · Anti-SSRF Resolve · Audit Log'}
     </text>
-    <text x="482" y="340" fill="var(--diag-muted)" font-size="10.5">
+    <text x="482" y="341" fill="var(--diag-muted)" font-size="10.2">
       {isEs ? 'Comprueba política antes de resolver DNS, fija la IP pública' : 'Checks policy before DNS, dials checked IP only, and writes'}
     </text>
-    <text x="482" y="352" fill="var(--diag-muted)" font-size="10">
+    <text x="482" y="356" fill="var(--diag-muted)" font-size="10">
       {isEs ? 'y registra cada conexión con Proxy-Status / EDE 15.' : 'one structured audit record per flow (Proxy-Status / EDE 15).'}
     </text>
   </svg>

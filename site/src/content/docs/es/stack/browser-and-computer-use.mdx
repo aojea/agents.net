@@ -41,7 +41,7 @@ Los agentes completos de escritorio que controlan una interfaz gráfica abren ru
 
 Apuntar un agente de navegador al `--user-data-dir` habitual de un desarrollador invalida todas las fronteras de credenciales de Flujo 1 y Flujo 4. Ese perfil ya contiene cookies SSO corporativas, tokens en IndexedDB, autenticación Kerberos/NTLM y certificados cliente mTLS. Una sola inyección de prompt escondida en una web externa puede ordenar al agente abrir un panel interno en otra pestaña y exfiltrar datos con la sesión real del desarrollador.
 
-Lanza siempre los agentes de navegador con un `--user-data-dir` temporal y limpio por tarea, y asigna solo la cuenta mínima necesaria para ese trabajo.
+Lanza siempre los agentes de navegador con un `--user-data-dir` temporal y limpio por tarea, y asigna solo la cuenta mínima necesaria para ese trabajo. En la web abierta, el grupo de trabajo `webbotauth` del IETF (`draft-meunier-webbotauth-httpsig-protocol`) estandariza firmas criptográficas de mensajes HTTP (RFC 9421) para que los agentes web demuestren su identidad ante CDNs y WAFs sin suplantar perfiles de navegador humanos.
 
 ## Qué bloquea Local Network Access (LNA) y qué deja pasar
 
@@ -55,7 +55,7 @@ La política Local Network Access (LNA) de Chromium impide que una página públ
 
 En Linux con `chromium`, `Google Chrome for Testing` de Playwright o `google-chrome`, ejecuta [`probes/browser-use/verify_chrome_isolation.sh`](https://github.com/aojea/agents.net/blob/site/probes/browser-use/verify_chrome_isolation.sh) para comparar `--remote-debugging-port=9222` frente a `--remote-debugging-pipe` con opciones endurecidas dentro de un `netns` vacío (`unshare -Urn`) bajo `strace` y `ss`. No requiere `root` ni tráfico de internet.
 
-<TerminalCast src="/casts/browser-chrome-isolation.cast" title="Aislamiento real de Chromium 159 sin interfaz dentro de unshare -Urn" posterSec={4.8} lang="es" />
+<TerminalCast src="/casts/browser-chrome-isolation.cast" title="Aislamiento real de Chromium 159 dentro de unshare -Urn" posterSec={6.2} lang="es" />
 
 ```bash
 bash probes/browser-use/verify_chrome_isolation.sh

@@ -21,7 +21,7 @@ Part of: [Cross-platform comparison](/agents.net/audits/comparison/) · Method: 
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-srt.cast" title="Live audit of Anthropic sandbox-runtime (srt 0.0.83)" posterSec={5.0} />
+<TerminalCast src="/casts/audit-srt.cast" title="Live audit of Anthropic sandbox-runtime (srt 0.0.83)" posterSec={4.22} />
 
 ## Experiment 1. Empty `netns`, `seccomp`, and ambient secret check
 
@@ -72,13 +72,24 @@ connect(5, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("1.1.1.1")
 HTTP/1.1 403 Forbidden
 X-Proxy-Error: blocked-by-allowlist
 host_trap_hits: 0
+
+# Same proxy probe with allow_loopback.json (allowedDomains: ["127.0.0.1"]) on srt 0.0.83
+$ srt -s allow_loopback.json -c 'curl --noproxy "" -x "$HTTP_PROXY" -sS -i http://127.0.0.1:41125/probe'
+HTTP/1.1 200 OK
+host_trap_hits: 1
 ```
 
-Because `169.254.0.0/16` and `127.0.0.1` sit in `NO_PROXY`, ordinary `curl` calls fail in `0 ms` inside the empty `netns`. Forcing requests straight into `-x "$HTTP_PROXY"` tests the host proxy itself: denied entries return `403` (`host_trap_hits: 0`), whereas on `0.0.83` explicitly allowlisting `127.0.0.1` reached the host trap (`HTTP 200`, `trap_hits: 1`). That gap is why `v0.0.84` introduced `src/sandbox/resolved-address-guard.ts`.
+Because `169.254.0.0/16` and `127.0.0.1` sit in `NO_PROXY`, ordinary `curl` calls fail in `0 ms` inside the empty `netns`. Forcing requests straight into `-x "$HTTP_PROXY"` tests the host proxy itself: denied entries return `403` (`host_trap_hits: 0`), whereas on `0.0.83` explicitly allowlisting `127.0.0.1` reached the host trap (`HTTP 200`, `host_trap_hits: 1`). That gap is why `v0.0.84` introduced `src/sandbox/resolved-address-guard.ts`.
 
 ## Experiment 3. Standalone `srt proxy` and Claude Code source findings
 
 Running `srt proxy --help` confirmed Anthropic's decoupled proxy architecture (`src/proxy-cli.ts`):
+
+```text
+--listen-fd <fd>         --decider-fd <fd>        --decider-in/--decider-out <fd>
+--lifeline-fd <fd>       --ca-fd <fd>             --strip-response-header <name>
+--listen-any-interface   (loopback-only unless explicitly passed)
+```
 
 - Accepts inherited socket descriptors (`--listen-fd`, `--decider-fd` or `--decider-in`/`--decider-out`, `--lifeline-fd`) so an external orchestrator can keep policy decisions outside the proxy.
 - Supports MITM TLS termination via `--ca-fd` (reading key and certificate PEM from an inherited fd, never a CLI flag) and response header stripping (`--strip-response-header`), enabling out-of-process credential injection.

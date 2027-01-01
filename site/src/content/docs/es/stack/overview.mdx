@@ -69,7 +69,7 @@ Cuando ocurre un incidente, la primera pregunta siempre es por qué flujo salió
 
 Los agentes integrados dentro de editores de escritorio (como VS Code, Cursor, Windsurf o plugins de JetBrains) añaden dos costuras de red que una auditoría solo de CLI pasa por alto:
 
-- Almacenes de certificados divididos: la interfaz Electron usa el almacén TLS del sistema operativo mientras el Extension Host corre en Node.js (`NODE_EXTRA_CA_CERTS`). Los certificados de un proxy corporativo suelen funcionar en uno de los procesos y fallar en el otro.
+- Almacenes de certificados divididos: la interfaz Electron usa el almacén TLS del sistema operativo mientras el Extension Host se ejecuta en Node.js (`NODE_EXTRA_CA_CERTS`). Los certificados de un proxy corporativo suelen funcionar en uno de los procesos y fallar en el otro.
 - Indexación de código y reenvío remoto: los indexadores semánticos en segundo plano calculan hashes y suben fragmentos del repositorio (sincronización tipo árbol de Merkle) a servidores del proveedor como parte del Flujo 6. En sesiones Remote-SSH o devcontainers, los comandos del Flujo 2 se ejecutan en el servidor remoto, pero el reenvío de `SSH_AUTH_SOCK`, los puertos locales del IDE y los servidores MCP por `stdio` del cliente siguen teniendo alcance sobre el portátil.
 
 <details class="self-check">

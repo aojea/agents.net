@@ -11,7 +11,7 @@ Network rules only work when you state clearly who you are defending against, wh
 
 ## Five common adversary classes
 
-Production agent deployments face five distinct threat actors. Each actor reaches a different layer of the stack and requires different controls:
+Production agent deployments commonly face five threat actors (among other ecosystem risks). Each actor reaches a different layer of the stack and requires different controls:
 
 | Adversary class | How the attack enters | Primary flows abused | What stops it |
 | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ Security and compliance teams can map the Six Flows and controls in this guide d
 | Framework control | Agentic networking surface | Where verified in this guide |
 | --- | --- | --- |
 | NIST SP 800-207 (Zero Trust Architecture) | Replace implicit host-network trust (`HTTP_PROXY`, shared Pod CIDR) with per-workload mTLS/SPIFFE and external PEPs | [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/), [Topologies and operations](/agents.net/architecture/topologies-and-operations/) |
-| OWASP Top 10 for LLM / Agentic Apps (Prompt Injection, Excessive Agency, Supply Chain) | Flow 2/3 egress confinement, Flow 3 allowlist gating, MCP schema pinning, offline Biscuit attenuation | [LLM gateways](/agents.net/stack/llm-gateways/), [Agent protocols](/agents.net/stack/agent-protocols/), [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
-| MITRE ATLAS (Exfiltration via AI Services, Prompt Injection, Tool Poisoning) | Stopping provider-side `web_fetch` exfil, DNS label tunneling, IMDS SSRF, and MCP rug-pull callbacks | [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/), [DGT and ARTEX](/agents.net/case-studies/dgt-artex/), [Security checklist](/agents.net/reference/security-checklist/) |
+| OWASP Top 10 for LLM (`LLM01` Prompt Injection, `LLM03` Supply Chain, `LLM06` Excessive Agency) & Agentic Apps (`ASI01` to `ASI04`) | Flow 2/3 egress confinement, Flow 3 allowlist gating, MCP schema pinning, offline Biscuit attenuation | [LLM gateways](/agents.net/stack/llm-gateways/), [Agent protocols](/agents.net/stack/agent-protocols/), [Identity and credentials](/agents.net/stack/identity-and-credentials/) |
+| MITRE ATLAS (`AML.T0051` Prompt Injection, `AML.T0086` Exfiltration via AI Agent Tool Invocation, `AML.T0110` Tool Poisoning) | Stopping provider-side `web_fetch` exfil, DNS label tunneling, IMDS SSRF, and MCP rug-pull callbacks | [DNS, TLS, and proxies](/agents.net/stack/dns-tls-and-proxies/), [DGT and ARTEX](/agents.net/case-studies/dgt-artex/), [Security checklist](/agents.net/reference/security-checklist/) |
 
 Next: inspect the kernel primitives that build Tier 1 confinement in [Sockets and OS isolation](/agents.net/stack/sockets-and-isolation/).

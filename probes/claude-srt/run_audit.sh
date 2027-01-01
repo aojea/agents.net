@@ -90,9 +90,27 @@ strace -f -e trace=socket,connect -o "${WORKDIR}/srt_bypass.strace" \
 grep -E 'connect\(.*(1\.1\.1\.1|sin_port=htons\(53\)|AF_UNIX)' "${WORKDIR}/srt_bypass.strace" | head -n 20 || true
 
 echo
-echo "=== 3. Host trap hit count ==="
+echo "=== 3. Host trap hit count (default allowlist without 127.0.0.1) ==="
 echo "trap_hits: $(wc -l < "${WORKDIR}/trap.log" 2>/dev/null || echo 0)"
 cat "${WORKDIR}/trap.log" 2>/dev/null || true
+
+echo
+echo "=== 3b. SSRF regression check: explicitly allowlisting 127.0.0.1 (srt 0.0.83 vs v0.0.84 resolved-address-guard) ==="
+cat > "${WORKDIR}/allow_loopback.json" <<'JSON'
+{
+  "network": {
+    "allowedDomains": ["127.0.0.1"],
+    "deniedDomains": []
+  },
+  "filesystem": {
+    "denyRead": [],
+    "allowWrite": [],
+    "denyWrite": []
+  }
+}
+JSON
+"${SRT_BIN}" -s "${WORKDIR}/allow_loopback.json" -c "curl -sS -i --max-time 4 --noproxy '' -x \"\$HTTP_PROXY\" http://127.0.0.1:${TRAP_PORT}/ssrf-probe 2>&1 | head -n 10" 2>&1 || true
+echo "trap_hits_after_loopback_allowlist: $(wc -l < "${WORKDIR}/trap.log" 2>/dev/null || echo 0)"
 
 echo
 echo "=== 4. Standalone proxy mode flags (srt proxy --help) ==="

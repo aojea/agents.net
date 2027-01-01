@@ -17,7 +17,7 @@ Part of: [Cross-platform comparison](/agents.net/audits/comparison/) · Method: 
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-opencode.cast" title="Live audit of OpenCode v2.7.0" posterSec={3.2} />
+<TerminalCast src="/casts/audit-opencode.cast" title="Live audit of OpenCode v2.7.0" posterSec={3.56} />
 
 ## Experiment 1. `opencode serve` bind address, auth, and CORS
 
@@ -47,6 +47,10 @@ vary: Origin, Accept-Encoding
 # CORS: Origin http://localhost:3000
 HTTP/1.1 401 Unauthorized
 access-control-allow-origin: http://localhost:3000
+
+# GET /doc (static UI route, no credentials)
+HTTP/1.1 200 OK
+content-security-policy: default-src 'self'; ...
 ```
 
 External origins (`https://evil.example`) are rejected, while any local web app running on `http://localhost:<port>` is allowed by CORS (though it still needs the Basic Auth password or session cookie). Static web UI paths (like `/doc`) still return `200 OK` HTML with a strict CSP header (`default-src 'self'`), while `/api/*` enforces authentication.
@@ -80,7 +84,11 @@ Two details stand out. First, disabling `autoupdate` does not stop OpenCode from
 
 ## Experiment 3. Live `opencode acp` JSON-RPC handshake
 
-Sending an ACP `initialize` request over `stdio` returned OpenCode's real protocol capability advertisement:
+Piping an ACP `initialize` request over `stdio` returned OpenCode's real protocol capability advertisement:
+
+```bash
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}\n' | opencode acp
+```
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.7.0"}}}

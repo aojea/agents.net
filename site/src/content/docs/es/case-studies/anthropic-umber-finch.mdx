@@ -20,7 +20,7 @@ Umber Finch actuaba de forma muy distinta según los análisis publicados y la r
 
 1. Módulo cifrado inactivo en disco: `umber-finch.bin` viajaba cifrado dentro del paquete de la aplicación y permanecía inactivo al arrancar.
 2. Desbloqueo remoto unos 30 segundos tras iniciar sesión: los servidores de Anthropic enviaban la clave de descifrado mediante una opción remota del Flujo 6 solo a una fracción de cuentas autenticadas reales (menos del 10 % de cuentas Free, Pro, Max y Ultra; Anthropic indicó que quedaron fuera Enterprise, Team y API).
-3. Recolección exhaustiva del equipo y su red: una vez desbloqueado, ejecutaba más de 150 consultas locales (GUID de máquina, claves del chip TPM, estado de BitLocker, Secure Boot y antivirus, puertos abiertos y tablas de IP, rutas, proxy, DNS y VPN). Además registraba un contador de actividad de teclado/ratón de 5 segundos y subía el informe por el Flujo 6.
+3. Recolección detallada del equipo y su red: una vez desbloqueado, ejecutaba más de 150 consultas locales (GUID de máquina, claves del chip TPM, estado de BitLocker, Secure Boot y antivirus, puertos abiertos y tablas de IP, rutas, proxy, DNS y VPN). Además registraba un contador de actividad de teclado/ratón de 5 segundos y subía el informe por el Flujo 6.
 
 Si pasas una prueba de Fase 1 de cinco segundos con un servidor falso sobre una aplicación diseñada así, no verás ni una sola consulta local sospechosa ni ninguna subida de telemetría. El módulo solo despierta tras un inicio de sesión real que recibe una señal del servidor después de pasar la ventana inicial de arranque.
 
@@ -30,7 +30,7 @@ Si pasas una prueba de Fase 1 de cinco segundos con un servidor falso sobre una 
   Anthropic retiró `umber-finch.bin` en diciembre de 2026. El script [`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py) es un pequeño ejemplo local didáctico para mostrar cómo un indicador remoto permanece inactivo sin autenticación y recibe `403` tras un proxy con denegación por defecto. Para auditar telemetría **real** del Flujo 6 en binarios auténticos (como `agy --bg-updater` o `codex` hacia `ab.chatgpt.com`), envuelve el binario real con `capture_netns_tcpdump.sh` del [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/) o con `srt`.
 </Aside>
 
-<TerminalCast src="/casts/case-studies-validation.cast" title="Reparto Flujo 1/2 en ARTEX y ejemplo didáctico de Flujo 6 diferido" posterSec={2.4} lang="es" />
+<TerminalCast src="/casts/case-studies-validation.cast" title="Reparto Flujo 1/2 en ARTEX y demo de Flujo 6 diferido" posterSec={3.11} lang="es" />
 
 Ejecuta el ejemplo didáctico en local:
 

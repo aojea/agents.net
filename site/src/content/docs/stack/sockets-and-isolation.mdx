@@ -57,11 +57,11 @@ On Linux, Landlock ABI v4 to v9 (Linux `6.7+`) restricts TCP `bind` and `connect
 2. The supervisor inspects `sockaddr`, approves it, and replies `CONTINUE`.
 3. Before the kernel copies `sockaddr`, Thread 2 overwrites that same memory buffer with `169.254.169.254` or `127.0.0.1`.
 
-Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD`. Also note `io_uring`: on Linux `>= 5.19`, `IORING_OP_SOCKET` and `IORING_OP_CONNECT` execute in kernel async workers without calling `socket()` or `connect()`. Any `seccomp` filter blocking `AF_UNIX`, `AF_VSOCK`, or `connect()` in Model 2 or Model 3 must also block `io_uring_setup` (`425`), `io_uring_enter` (`426`), and `io_uring_register` (`427`) (or set `kernel.io_uring_disabled=2`).
+Safe supervisors avoid `CONTINUE` altogether: they open the approved connection in the supervisor process and inject the ready socket file descriptor into the child with `SECCOMP_IOCTL_NOTIF_ADDFD`. Also note `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) and `IORING_OP_SOCKET` (Linux `>= 5.19`) execute in kernel async workers without calling `socket()` or `connect()`. Any `seccomp` filter blocking `AF_UNIX`, `AF_VSOCK`, or `connect()` in Model 2 or Model 3 must also block `io_uring_setup` (`425`), `io_uring_enter` (`426`), and `io_uring_register` (`427`) (or set `kernel.io_uring_disabled=2`).
 
 Security breaks when: a profile leaves UDP open, allows wildcard local binds, or exposes debug ports like `localhost:9229`.
 
-### Model 4. Container network with an `--internal` proxy bridge
+### Model 4. Container network with an internal proxy bridge
 
 Docker and Podman setups (such as Gemini CLI's `--sandbox` with `GEMINI_SANDBOX_PROXY_COMMAND`) place the container on an `--internal` bridge network with no default route to the internet. Only a proxy container attached to both the internal bridge and the external network can forward traffic.
 
@@ -88,7 +88,7 @@ Linux network namespaces are not available natively on macOS or Windows laptops.
 
 ## Seven bypass paths to check first
 
-When testing any sandbox on Linux (or WSL2), check these seven paths before trusting the perimeter (`python3 probes/codex/socket_probe.py` automates checks 1, 2, 3, and 6):
+When testing any sandbox on Linux (or WSL2), check these seven paths before trusting the perimeter (`python3 probes/codex/socket_probe.py` automates checks 1, 3 except `AF_NETLINK`, 6, and `AF_UNIX` socket creation):
 
 1. Host loopback leakage: compare `readlink /proc/self/ns/net` inside and outside the sandbox. If both inode numbers match, host `127.0.0.1` is reachable.
 2. Mounted Unix sockets and abstract sockets: abstract sockets (`\0name`) stay inside the `netns`, while path-based Unix sockets cross `netns` boundaries whenever the mount namespace exposes the path.

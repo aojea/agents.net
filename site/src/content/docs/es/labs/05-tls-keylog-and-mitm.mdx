@@ -63,7 +63,7 @@ EXPORTER_SECRET                 <64-hex-client-random> <64-o-96-hex-secreto>
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5. Keylogging TLS 1.3 multi-ELF (Node, LD_PRELOAD, elfscan) y proxy MITM" posterSec={5.0} lang="es" />
+<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5. Keylogging TLS 1.3 (Node, elfscan) y MITM" posterSec={4.99} lang="es" />
 
 ## Paso 1. Ejecuta la batería completa sin privilegios
 
@@ -145,7 +145,7 @@ También puedes ejecutar las pruebas unitarias de `elfscan` directamente:
 ```
 
 <details class="self-check">
-  <summary>Análisis técnico: por qué una sola sonda eBPF no sirve para cualquier binario ELF</summary>
+  <summary>Por qué una sola sonda eBPF no sirve para cualquier binario ELF (ensamblador)</summary>
 
   La derivación de claves TLS sucede entera en memoria de espacio de usuario. A menos que el programa descargue claves al núcleo mediante `kTLS`, esos secretos nunca cruzan una llamada al sistema, por lo que un keylogger eBPF debe enganchar un `uprobe` dentro del ELF según la ABI y estructuras internas de esa biblioteca TLS:
 

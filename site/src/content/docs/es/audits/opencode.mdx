@@ -17,7 +17,7 @@ Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Mé
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-opencode.cast" title="Auditoría real de OpenCode v2.7.0" posterSec={3.2} lang="es" />
+<TerminalCast src="/casts/audit-opencode.cast" title="Auditoría real de OpenCode v2.7.0" posterSec={3.56} lang="es" />
 
 ## Prueba 1. Puerto de escucha, autenticación y CORS en `opencode serve`
 
@@ -47,6 +47,10 @@ vary: Origin, Accept-Encoding
 # CORS: Origin http://localhost:3000
 HTTP/1.1 401 Unauthorized
 access-control-allow-origin: http://localhost:3000
+
+# GET /doc (ruta estática de interfaz web, sin credenciales)
+HTTP/1.1 200 OK
+content-security-policy: default-src 'self'; ...
 ```
 
 Los orígenes externos (`https://evil.example`) quedan bloqueados, mientras cualquier aplicación web abierta en `http://localhost:<puerto>` pasa CORS (aunque sigue necesitando la contraseña Basic Auth o la cookie de sesión). Las rutas estáticas de la interfaz web (como `/doc`) siguen devolviendo `200 OK` en HTML con una CSP estricta (`default-src 'self'`), mientras `/api/*` exige autenticación.
@@ -80,7 +84,11 @@ Llaman la atención dos cosas: desactivar `autoupdate` no detiene la descarga de
 
 ## Prueba 3. Inicialización JSON-RPC real con `opencode acp`
 
-Enviar una petición ACP `initialize` por `stdio` devolvió la declaración real de capacidades de OpenCode:
+Canalizar una petición ACP `initialize` por `stdio` devolvió la declaración real de capacidades de OpenCode:
+
+```bash
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}\n' | opencode acp
+```
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.7.0"}}}

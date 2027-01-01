@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /agents.net/404.html
 Disallow: /agents.net/404/
 Disallow: /agents.net/es/404/
 

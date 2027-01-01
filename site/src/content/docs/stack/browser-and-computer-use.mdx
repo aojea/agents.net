@@ -41,7 +41,7 @@ Full computer-use agents that drive a GUI desktop introduce non-IP escape paths 
 
 Pointing a browser agent at a developer's existing `--user-data-dir` bypasses every Flow 1 and Flow 4 credential boundary you built. That profile already holds live corporate SSO session cookies, IndexedDB tokens, Kerberos/NTLM auto-login state, and client mTLS certificates. A single prompt injection hidden on an external webpage can instruct the agent to open an internal admin dashboard in a second tab and exfiltrate data using the developer's browser session.
 
-Always launch browser agents with a fresh temporary `--user-data-dir` per task, and grant only the minimum session or scoped account needed for that job.
+Always launch browser agents with a fresh temporary `--user-data-dir` per task, and grant only the minimum session or scoped account needed for that job. On the open web, the IETF `webbotauth` WG (`draft-meunier-webbotauth-httpsig-protocol`) is standardizing cryptographic HTTP Message Signatures (RFC 9421) so web agents can prove identity to CDNs and WAFs without spoofing human browser profiles.
 
 ## What Local Network Access (LNA) blocks and what it misses
 
@@ -55,7 +55,7 @@ Chromium's Local Network Access (LNA) policy stops a public website (`https://at
 
 On Linux with unbranded `chromium`, Playwright's `Google Chrome for Testing`, or `google-chrome`, run [`probes/browser-use/verify_chrome_isolation.sh`](https://github.com/aojea/agents.net/blob/site/probes/browser-use/verify_chrome_isolation.sh) to compare `--remote-debugging-port=9222` against `--remote-debugging-pipe` plus hardened flags inside an empty network namespace (`unshare -Urn`) under `strace` and `ss`. No root and no internet traffic are needed.
 
-<TerminalCast src="/casts/browser-chrome-isolation.cast" title="Live headless Chromium 159 isolation inside unshare -Urn" posterSec={4.8} />
+<TerminalCast src="/casts/browser-chrome-isolation.cast" title="Live headless Chromium 159 isolation inside unshare -Urn" posterSec={6.2} />
 
 ```bash
 bash probes/browser-use/verify_chrome_isolation.sh

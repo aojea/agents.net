@@ -54,9 +54,9 @@ const isEs = lang === 'es';
     <text x="42" y="379" fill="var(--diag-muted)" font-size="10">{isEs ? 'SOCKS5 Address::Domain(host)' : 'back to SOCKS5 Address::Domain(host)'}</text>
     <text x="42" y="399" fill="var(--diag-teal)" font-size="9.5" class="mono">{isEs ? 'seccomp permite NETLINK_ROUTE' : 'seccomp allows NETLINK_ROUTE'}</text>
 
-    <!-- Vertical arrows inside sandbox -->
-    <line x1="115" y1="136" x2="115" y2="154" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#cx-blue)" />
-    <path d="M 240 136 L 240 148 L 302 148 L 302 264 L 240 264 L 240 268" fill="none" stroke="var(--diag-teal)" stroke-width="1.5" marker-end="url(#cx-teal)" />
+    <!-- Vertical arrows inside sandbox (Path B routed on left gutter to avoid crossing Path A exit) -->
+    <line x1="162" y1="136" x2="162" y2="154" stroke="var(--diag-blue)" stroke-width="1.6" marker-end="url(#cx-blue)" />
+    <path d="M 30 116 L 23 116 L 23 306 L 26 306" fill="none" stroke="var(--diag-teal)" stroke-width="1.5" marker-end="url(#cx-teal)" />
 
     <!-- MIDDLE: Outer Host Supervisor & Proxies -->
     <rect x="342" y="18" width="276" height="414" rx="8" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-width="1.25" />

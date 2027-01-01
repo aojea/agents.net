@@ -56,14 +56,14 @@ A complete server posture pairs both layers: an LLM and agent gateway for L7 aut
 
 ## Why Flow 3 blocking requires allowlists, not denylists
 
-Blocking provider-side tools by matching a few names (`web_fetch`, `google_search`) breaks quickly on real APIs. Five real-world bypasses show why gateways must enforce positive allowlists instead:
+Blocking provider-side tools by matching a few names (`web_fetch`, `google_search`) breaks quickly on real APIs. Four real-world bypasses show why gateways must enforce positive allowlists instead:
 
 - Dated server-side tool types and top-level fields: Anthropic accepts versioned tool types such as `web_fetch_20250910` and `web_search_20250305`, top-level `mcp_servers` arrays, and beta feature gates in the `anthropic-beta` header.
 - Protobuf JSON camelCase aliases: Google's Gemini REST API accepts both `url_context` and `urlContext`, and both `google_search` and `googleSearch`.
 - Alternate endpoints on the same origin: prefix-only routes let callers reach `/v1/messages/batches`, `/v1beta/files`, or `:batchGenerateContent` with the gateway's injected credential unless exact methods and paths are pinned.
 - Duplicate JSON keys: if a gateway's JSON parser keeps the first key while the upstream API keeps the last key (or vice versa), an attacker can smuggle a Flow 3 tool inside duplicate fields. Gateways should parse and re-serialize canonical JSON (or reject duplicate keys) before forwarding.
 
-The checked-in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demonstrates the allowlist pattern live on `agentgateway v1.9.0`: it pins exact paths via `request.path.matches(...)`, strips `anthropic-beta`, allows only `type == "custom"` client tools on Anthropic, and permits only `functionDeclarations` / `function_declarations` on Gemini.
+The checked-in [`probes/maas-gateway/agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/agentgateway.yaml) demonstrates the allowlist pattern live on `agentgateway v1.9.0`: it pins exact paths via `path.exact` on Anthropic and Gemini (and an exact model regex on Bedrock), strips `anthropic-beta`, allows only client tools where `!has(t.type) || t.type == "custom"` on Anthropic (plus blocking top-level `mcp_servers`), and permits only `functionDeclarations` / `function_declarations` on Gemini.
 
 ## Self-hosted GPU serving and inference clusters
 
@@ -100,19 +100,23 @@ authentication failed
 HTTP/1.1 403 Forbidden
 authorization failed
 
-=== 3. Flow 3 tool (web_fetch) -> gateway CEL rule blocks locally ===
+=== 3. Flow 3 tools (web_fetch, web_fetch_20250910, mcp_servers) & /batches -> blocked locally ===
 HTTP/1.1 403 Forbidden
 authorization failed
+dated web_fetch_20250910 -> HTTP 403
+top-level mcp_servers -> HTTP 403
+alternate /v1/messages/batches -> HTTP 404
 
 === 4. Anthropic virtual origin -> real api.anthropic.com:443 sees injected x-api-key ===
 HTTP/1.1 401 Unauthorized
-request-id: req_011CibaGknvrYXjW5Wcdh9U9
+request-id: req_011Cic41Q6L1uB6uTfFHs6Ny
 server: cloudflare
-{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011CibaGknvrYXjW5Wcdh9U9"}
+{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011Cic41Q6L1uB6uTfFHs6Ny"}
 
-=== 5a. Gemini Flow 3 (google_search) -> gateway CEL rule blocks locally ===
+=== 5a. Gemini Flow 3 (google_search & camelCase urlContext) -> blocked locally ===
 HTTP/1.1 403 Forbidden
 authorization failed
+camelCase urlContext -> HTTP 403
 
 === 5b. Gemini virtual origin -> real generativelanguage.googleapis.com:443 echoes injected x-goog-api-key ===
 HTTP/1.1 400 Bad Request
@@ -129,10 +133,11 @@ x-amzn-errortype: UnrecognizedClientException:http://internal.amazon.com/coral/c
 request ... route=default/anthropic-virtual-origin ... http.status=401 ... error="api key authentication failure: no API Key found" reason=APIKeyAuth duration=0ms
 request ... route=default/anthropic-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
 request ... route=default/anthropic-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
-request ... route=default/anthropic-virtual-origin endpoint=api.anthropic.com:443 ... http.status=401 ... duration=155ms
+request ... http.path=/anthropic/v1/messages/batches http.status=404 ... error="route not found" reason=NotFound duration=0ms
+request ... route=default/anthropic-virtual-origin endpoint=api.anthropic.com:443 ... http.status=401 ... duration=165ms
 request ... route=default/gemini-virtual-origin ... http.status=403 ... error="authorization failed" reason=Authorization duration=0ms
-request ... route=default/gemini-virtual-origin endpoint=generativelanguage.googleapis.com:443 ... http.status=400 ... duration=77ms
-request ... route=default/bedrock-virtual-origin endpoint=bedrock-runtime.us-east-1.amazonaws.com:443 ... http.status=403 ... duration=290ms
+request ... route=default/gemini-virtual-origin endpoint=generativelanguage.googleapis.com:443 ... http.status=400 ... duration=79ms
+request ... route=default/bedrock-virtual-origin endpoint=bedrock-runtime.us-east-1.amazonaws.com:443 ... http.status=403 ... duration=276ms
 ```
 
 Read the evidence straight off the live upstream replies and gateway access logs:

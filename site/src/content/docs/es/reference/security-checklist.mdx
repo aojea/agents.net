@@ -1,5 +1,5 @@
 ---
-title: Checklist de seguridad y matriz de variables
+title: Lista de seguridad y variables de entorno
 description: "Lista de verificación pasa/falla para revisiones de diseño con comandos reales de Linux, junto a la matriz maestra de variables de proxy, almacenes de CA y keylogging TLS."
 ---
 
@@ -7,7 +7,7 @@ description: "Lista de verificación pasa/falla para revisiones de diseño con c
 
 Usa la primera mitad de esta página en revisiones de arquitectura y seguridad para comprobar empíricamente un despliegue de agentes. Usa la segunda mitad cuando un proxy ZTNA corporativo, una CA privada o variables de entorno rompan un subproceso del agente.
 
-## Checklist de revisión de diseño de seguridad
+## Lista de revisión de diseño de seguridad
 
 ### 1. CLIs de escritorio y sandboxes locales de desarrollo
 
@@ -44,7 +44,7 @@ Usa la primera mitad de esta página en revisiones de arquitectura y seguridad p
 | --- | --- | --- | --- |
 | Lista blanca de Flujo 3 (no lista negra) + rutas exactas + borrar `anthropic-beta` | Evasión por `web_fetch_*` con fecha, `mcp_servers`, `urlContext` camelCase y `/batches` | Envía `web_fetch_20250910` y `urlContext` a la pasarela; debe dar `403` en `0 ms` | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/) |
 | Fijar hashes SHA-256 de esquemas MCP; restringir `sampling` y `elicitation` | Alteración de herramientas en caliente (rug pull) y callbacks al host | Dispara `notifications/tools/list_changed`; exige nueva aprobación | [Protocolos de agentes](/agents.net/es/stack/agent-protocols/) |
-| Atar tokens delegados a `aud`, TTL corto, límite de saltos y revocación | Reproducción entre servicios, bucles infinitos y árboles comprometidos | `(cd probes/a2a-biscuit && go test -race ./...)` | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| Vincular tokens delegados a `aud`, TTL corto, límite de saltos y revocación | Reutilización (replay) entre servicios, bucles infinitos y árboles comprometidos | `(cd probes/a2a-biscuit && go test -race ./...)` | [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
 | Captura de Fase 2 en reposo (al menos 60 s) con eBPF + PCAP externo | Módulos diferidos de Flujo 6 y binarios que evaden `TracerPid` | `sudo bpftrace probes/observability/trace_agent.bt` + `capture_netns_tcpdump.sh` | [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/), [Metodología](/agents.net/es/audits/methodology/) |
 
 ## Matriz de variables de proxy, CA y keylogging TLS
@@ -53,26 +53,26 @@ Ten esta tabla a mano al desplegar agentes tras inspección corporativa ZTNA/SWG
 
 | Runtime o herramienta | Variables de proxy y detalles | Ajuste de almacén de CA | Gancho de keylog / inspección TLS | Escollo frecuente |
 | --- | --- | --- | --- | --- |
-| Go (`agy`, herramientas K8s) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (admite CIDR; minúscula vence a mayúscula) | `SSL_CERT_FILE`, `SSL_CERT_DIR` (Linux; macOS/Windows las ignoraban en Go `<= 1.26`, respetadas en Go `1.27+`) | `elfscan` + `go_tls_keylog.bt` (no existe variable `SSLKEYLOGFILE`) | El enlazado PIE sin símbolos borra `.gopclntab`; usa referencias ABI de `elfscan` |
-| Node.js (`claude`, `gemini`, MCP JS) | `undici` ignora variables de proxy salvo con `EnvHttpProxyAgent` o `--use-env-proxy` | `NODE_EXTRA_CA_CERTS`, `--use-system-ca` (`NODE_USE_SYSTEM_CA=1`) | `NODE_OPTIONS="--tls-keylog=/tmp/node.keys"` | Ignora el almacén del SO y `SSL_CERT_FILE` por defecto |
-| Python (`requests`, `urllib3`, `pip`, `uv`) | `http_proxy`, `https_proxy`, `no_proxy` (`requests` sigue redirecciones `3xx` por defecto) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `SSL_CERT_FILE`; `uv` usa `UV_SYSTEM_CERTS=true` (heredada `UV_NATIVE_TLS=1`) | `SSLKEYLOGFILE` (Python `>= 3.8` con OpenSSL) | `requests` usa `certifi` e ignora `SSL_CERT_FILE` si falta `REQUESTS_CA_BUNDLE`; `uv` usa `webpki-roots` por defecto |
-| Rust (`codex`, `openshell`, `reqwest`, `cargo`) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`; `cargo` lee `CARGO_HTTP_PROXY` | `CARGO_HTTP_CAINFO`; binarios estáticos con `webpki-roots` ignoran `SSL_CERT_FILE` (necesitan `rustls-platform-verifier` o `native-tls`) | Requiere símbolos de depuración o compilación sin strip en Rustls | `webpki-roots` empotrado falla bajo ZTNA MITM corporativo |
-| Java / JVM (`keytool`, Gradle, Maven) | `-Dhttp.proxyHost`, `-Dhttps.proxyHost`, `JAVA_TOOL_OPTIONS` | `-Djavax.net.ssl.trustStore=...` o importar CA en `cacerts` con `keytool` | Agente Java `jSSLKeyLog` | Ignora por completo `HTTP_PROXY` salvo que inyectes un `-javaagent` (como `srt-proxy-agent.jar`) |
-| Bun (`opencode`) y Deno | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Bun: `NODE_EXTRA_CA_CERTS`; Deno: `DENO_CERT` | Bun empaqueta BoringSSL (`boringssl_keylog.bt` vía `elfscan`) | Bun ignora el almacén del SO; Deno ignora `SSL_CERT_FILE` |
+| Go (`agy`, herramientas K8s) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (admite CIDR; minúscula vence a mayúscula) | `SSL_CERT_FILE`, `SSL_CERT_DIR` (Linux; macOS/Windows las ignoraban en Go `<= 1.26`; en Go `1.27+` reemplazan el almacén del SO salvo `GODEBUG=x509sslcertoverrideplatform=0`) | `elfscan` + `go_tls_keylog.bt` (no existe variable `SSLKEYLOGFILE`) | El enlazado PIE sin símbolos borra `.gopclntab` (usa referencias ABI de `elfscan`); fijar `SSL_CERT_FILE` en macOS/Windows con Go `1.27+` omite las raíces del sistema |
+| Node.js (`claude`, `gemini`, MCP JS) | `undici` ignora variables de proxy salvo con `EnvHttpProxyAgent`, `--use-env-proxy` o `NODE_USE_ENV_PROXY=1` | `NODE_EXTRA_CA_CERTS`, `--use-system-ca` (`NODE_USE_SYSTEM_CA=1`) | `NODE_OPTIONS="--tls-keylog=/tmp/node.keys"` | Ignora el almacén del SO y `SSL_CERT_FILE` por defecto |
+| Python (`requests`, `httpx`, `pip`, `uv`) | `http_proxy`, `https_proxy`, `no_proxy` (`requests` sigue redirecciones `3xx`; `urllib3` `PoolManager` y `aiohttp` con `trust_env=False` por defecto ignoran variables de proxy) | `REQUESTS_CA_BUNDLE` (luego `CURL_CA_BUNDLE` y `certifi`), `PIP_CERT`, `SSL_CERT_FILE`; `uv` usa `UV_SYSTEM_CERTS=true` (heredada `UV_NATIVE_TLS=1`) | `SSLKEYLOGFILE` (Python `>= 3.8` con OpenSSL) | `requests` usa `certifi` e ignora `SSL_CERT_FILE` si faltan `REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE`; `uv` usa `webpki-roots` por defecto |
+| Rust (`codex`, `openshell`, `reqwest`, `cargo`) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`; `cargo` lee `CARGO_HTTP_PROXY` | `CARGO_HTTP_CAINFO`; binarios estáticos con `webpki-roots` ignoran `SSL_CERT_FILE` (necesitan `rustls-platform-verifier` o `native-tls`) | Requiere símbolos de depuración o compilación sin strip en Rustls (`SSLKEYLOGFILE` opcional) | `webpki-roots` empotrado falla bajo ZTNA MITM corporativo |
+| Java / JVM (`keytool`, Gradle, Maven) | `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort`, `-Dhttp.nonProxyHosts` (separado por `\|`), `JAVA_TOOL_OPTIONS` | `-Djavax.net.ssl.trustStore=...` (sustituye el `cacerts` por defecto) o importar CA en `cacerts` con `keytool` | Agente Java `jSSLKeyLog` | Ignora `HTTP_PROXY` y la autenticación de proxy salvo que un `-javaagent` (como `srt-proxy-agent.jar`) los traduzca |
+| Bun (`opencode`) y Deno | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Bun: `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA=1`; Deno: `DENO_CERT`, `DENO_TLS_CA_STORE=system` | Bun empaqueta BoringSSL (`boringssl_keylog.bt` vía `elfscan`) | Bun ignora el almacén del SO salvo `NODE_USE_SYSTEM_CA=1`; Deno ignora `SSL_CERT_FILE` |
 | `curl` (OpenSSL / GnuTLS) | `http_proxy` en minúsculas, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | `CURL_CA_BUNDLE`, `--cacert`, `SSL_CERT_FILE` | `SSLKEYLOGFILE` (o `openssl_keylog_preload.so` si vino desactivado) | Ignora `HTTP_PROXY` en mayúsculas (protección HTTPoxy) y salta el proxy con `--noproxy '*'` |
-| Git (`git`, `git-lfs`) | `https_proxy`, `http.proxy`, `GIT_SSH_COMMAND` (para SSH tras proxy) | `GIT_SSL_CAINFO`, `http.sslCAInfo`, `http.sslBackend=schannel` | `SSLKEYLOGFILE` (para HTTPS `git-remote-https` con OpenSSL) | Los remotos SSH (`git@github.com:...`) ignoran `HTTPS_PROXY` sin `GIT_SSH_COMMAND` con `socat`/`CONNECT` |
+| Git (`git`, `git-lfs`) | Entorno: `https_proxy`, `GIT_SSH_COMMAND`; `git config`: `http.proxy` | Entorno: `GIT_SSL_CAINFO`; `git config`: `http.sslCAInfo`, `http.sslBackend=schannel` (solo Windows) | `SSLKEYLOGFILE` (para HTTPS `git-remote-https` con OpenSSL) | Los remotos SSH (`git@github.com:...`) ignoran `HTTPS_PROXY` sin `GIT_SSH_COMMAND` con `socat`/`CONNECT` |
 | AWS CLI y SDKs | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | `AWS_CA_BUNDLE` | `SSLKEYLOGFILE` (botocore/Python) | SigV4 firma el cuerpo y las cabeceras; un proxy MITM no puede mutar el cuerpo sin refirmar |
-| Google Cloud CLI (`gcloud`) | `CLOUDSDK_PROXY_TYPE`, `CLOUDSDK_PROXY_ADDRESS`, `CLOUDSDK_PROXY_PORT` | `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` | `SSLKEYLOGFILE` (Python empaquetado) | Ignora `HTTPS_PROXY` estándar en varios subcomandos sin `CLOUDSDK_PROXY_*` |
-| Azure CLI (`az`) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | `REQUESTS_CA_BUNDLE`, `AZURE_CA_BUNDLE` | `SSLKEYLOGFILE` (Python OpenSSL) | Requiere incluir las raíces de Mozilla junto a la CA corporativa |
-| Docker y Podman | Demonio: `HTTP_PROXY` en systemd; contenedores: `~/.docker/config.json` (`DOCKER_CONFIG`) | `/etc/docker/certs.d/<registro>/ca.crt` en host; montar CA en contenedor | Captura desde fuera en el puente o `veth` del host | `host.docker.internal` expone el loopback del host salvo en red `internal: true` |
-| gRPC (`grpc-go`, `grpc-core` C/Python/Node) | `GRPC_PROXY`, `http_proxy`, `https_proxy`, `no_grpc_proxy` | `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` (C-core); `SSL_CERT_FILE` (`grpc-go`) | `go_tls_keylog.bt` (`grpc-go`); uprobe BoringSSL (C-core) | `::1` sin corchetes en `NO_PROXY` rompe el análisis en varias bibliotecas |
+| Google Cloud CLI (`gcloud`) | `CLOUDSDK_PROXY_TYPE=http` (nunca `https`), `CLOUDSDK_PROXY_ADDRESS`, `CLOUDSDK_PROXY_PORT` | `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` | `SSLKEYLOGFILE` (Python empaquetado) | Ignora `HTTPS_PROXY` estándar en varios subcomandos sin `CLOUDSDK_PROXY_*` |
+| Azure CLI (`az`) | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | `REQUESTS_CA_BUNDLE` (más `SSL_CERT_FILE` para bibliotecas Python/MSAL ajenas a `requests`) | `SSLKEYLOGFILE` (Python OpenSSL) | Requiere incluir las raíces de Mozilla junto a la CA corporativa |
+| Docker y Podman | Demonio: `HTTP_PROXY` en systemd; contenedores: `~/.docker/config.json` (`DOCKER_CONFIG`) | `/etc/docker/certs.d/<registro>/ca.crt` en host; montar CA en contenedor | Captura desde fuera en el puente o `veth` del host | En Docker Desktop `host.docker.internal` expone el loopback del host; en Linux `--add-host ...:host-gateway` alcanza servicios en el puente salvo en red `internal: true` |
+| gRPC (`grpc-go` frente a C-core / `@grpc/grpc-js`) | `grpc-go`: solo `HTTPS_PROXY`, `NO_PROXY` (ignora `GRPC_PROXY`/`no_grpc_proxy`); C-core y `@grpc/grpc-js`: `grpc_proxy`, `http_proxy`, `no_grpc_proxy` | `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` (C-core); `SSL_CERT_FILE` (`grpc-go`) | `go_tls_keylog.bt` (`grpc-go`); uprobe BoringSSL (C-core) | `::1` sin corchetes en `NO_PROXY` rompe el análisis en varias bibliotecas |
 
 ### Variables habituales de URL base en ejecutores (para pasarelas de origen virtual)
 
 - OpenAI / Codex CLI: `OPENAI_BASE_URL`
 - Anthropic / Claude Code: `ANTHROPIC_BASE_URL`
 - Google Gemini CLI: `GOOGLE_GEMINI_BASE_URL`
-- Google Antigravity CLI (`agy`): `--settings '{"modelProvider":"gemini"}'` + `gemini-api://` o `HTTPS_PROXY`
+- Google Antigravity CLI (`agy`): sin variable de entorno documentada para URL base de origen virtual; enrútalo mediante `HTTPS_PROXY` (usa `--settings '{"modelProvider":"gemini"}'` + `gemini-api://` para modo clave API directo)
 - SDKs de AWS Bedrock: `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`
 - Azure AI Foundry: `AZURE_OPENAI_ENDPOINT`
 

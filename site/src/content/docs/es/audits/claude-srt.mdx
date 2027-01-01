@@ -21,7 +21,7 @@ Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Mé
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-srt.cast" title="Auditoría real de Anthropic sandbox-runtime (srt 0.0.83)" posterSec={5.0} lang="es" />
+<TerminalCast src="/casts/audit-srt.cast" title="Auditoría real de Anthropic sandbox-runtime (srt 0.0.83)" posterSec={4.22} lang="es" />
 
 ## Prueba 1. `netns` vacío, `seccomp` y fuga de variables de entorno
 
@@ -72,13 +72,24 @@ connect(5, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("1.1.1.1")
 HTTP/1.1 403 Forbidden
 X-Proxy-Error: blocked-by-allowlist
 host_trap_hits: 0
+
+# Misma sonda con allow_loopback.json (allowedDomains: ["127.0.0.1"]) en srt 0.0.83
+$ srt -s allow_loopback.json -c 'curl --noproxy "" -x "$HTTP_PROXY" -sS -i http://127.0.0.1:41125/probe'
+HTTP/1.1 200 OK
+host_trap_hits: 1
 ```
 
-Como `169.254.0.0/16` y `127.0.0.1` están en `NO_PROXY`, un `curl` corriente falla en `0 ms` dentro del `netns` vacío. Forzar el paso por el proxy con `-x "$HTTP_PROXY"` pone a prueba al proxy del host: todo destino fuera de la lista recibe `403` (`host_trap_hits: 0`), mientras que en `0.0.83` añadir `127.0.0.1` a `allowedDomains` alcanzó la trampa del host (`HTTP 200`, `trap_hits: 1`). Esa brecha es el motivo por el que `v0.0.84` incorporó `src/sandbox/resolved-address-guard.ts`.
+Como `169.254.0.0/16` y `127.0.0.1` están en `NO_PROXY`, un `curl` corriente falla en `0 ms` dentro del `netns` vacío. Forzar el paso por el proxy con `-x "$HTTP_PROXY"` pone a prueba al proxy del host: todo destino fuera de la lista recibe `403` (`host_trap_hits: 0`), mientras que en `0.0.83` añadir `127.0.0.1` a `allowedDomains` alcanzó la trampa del host (`HTTP 200`, `host_trap_hits: 1`). Esa brecha es el motivo por el que `v0.0.84` incorporó `src/sandbox/resolved-address-guard.ts`.
 
 ## Prueba 3. `srt proxy` independiente y revisión del código de Claude Code
 
 Ejecutar `srt proxy --help` mostró el diseño desacoplado del proxy (`src/proxy-cli.ts`):
+
+```text
+--listen-fd <fd>         --decider-fd <fd>        --decider-in/--decider-out <fd>
+--lifeline-fd <fd>       --ca-fd <fd>             --strip-response-header <name>
+--listen-any-interface   (solo loopback salvo que se pase explícitamente)
+```
 
 - Recibe descriptores de socket heredados (`--listen-fd`, `--decider-fd` o `--decider-in`/`--decider-out`, `--lifeline-fd`) para que un orquestador externo decida las políticas fuera del proxy.
 - Soporta terminación TLS mediante `--ca-fd` (leyendo clave y certificado PEM desde un descriptor, nunca en argumentos CLI) y limpieza de cabeceras de respuesta (`--strip-response-header`), lo que permite inyectar credenciales fuera del proceso.

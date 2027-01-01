@@ -75,22 +75,40 @@ list_needed_libs() {
   fi
 }
 
+resolve_soname_path() {
+  local soname="$1"
+  if command -v ldconfig >/dev/null 2>&1; then
+    ldconfig -p 2>/dev/null | awk -v s="${soname}" '$1 == s && !found {print $NF; found=1}'
+  fi
+}
+
 TARGETS=("$(command -v curl || true)" "$(command -v node || true)" "$@")
 for bin in "${TARGETS[@]}"; do
   [[ -n "${bin}" && -x "${bin}" ]] || continue
   echo "--- $(basename "${bin}") ---"
   NEEDED="$(list_needed_libs "${bin}")"
-  if printf '%s\n' "${NEEDED}" | grep -qiE 'libssl|libgnutls|libnspr|libcurl'; then
-    if printf '%s\n' "${NEEDED}" | grep -qiE 'libssl|libgnutls|libnspr'; then
-      printf '%s\n' "${NEEDED}" | grep -iE 'libssl|libgnutls|libnspr' | sed 's/^/  DT_NEEDED: /'
-      echo "  30-sslsniff_libssl_uprobe: COVERED (direct dynamic TLS library)"
-    else
-      printf '%s\n' "${NEEDED}" | grep -iE 'libcurl' | sed 's/^/  DT_NEEDED: /'
-      echo "  30-sslsniff_libssl_uprobe: COVERED transitively via libcurl -> libssl (verify with elfscan)"
-    fi
+  if printf '%s\n' "${NEEDED}" | grep -qiE 'libssl|libgnutls|libnspr'; then
+    printf '%s\n' "${NEEDED}" | grep -iE 'libssl|libgnutls|libnspr' | sed 's/^/  DT_NEEDED: /'
+    echo "  30-sslsniff_libssl_uprobe: COVERED (direct dynamic TLS library)"
   elif [[ -z "${NEEDED}" ]]; then
     echo "  30-sslsniff_libssl_uprobe: BLIND (statically linked binary)"
   else
-    echo "  30-sslsniff_libssl_uprobe: BLIND (no dynamic libssl/gnutls/nss; likely bundled BoringSSL/Rustls/Go TLS)"
+    TRANSITIVE_HIT=""
+    while IFS= read -r lib; do
+      [[ -n "${lib}" ]] || continue
+      lib_path="$(resolve_soname_path "${lib}")"
+      [[ -n "${lib_path}" && -r "${lib_path}" ]] || continue
+      sub_tls="$(list_needed_libs "${lib_path}" | awk 'tolower($0) ~ /libssl|libgnutls|libnspr/ && !f {print; f=1}')"
+      if [[ -n "${sub_tls}" ]]; then
+        TRANSITIVE_HIT="${lib} -> ${sub_tls}"
+        break
+      fi
+    done <<< "${NEEDED}"
+    if [[ -n "${TRANSITIVE_HIT}" ]]; then
+      echo "  DT_NEEDED (1-hop): ${TRANSITIVE_HIT}"
+      echo "  30-sslsniff_libssl_uprobe: COVERED (transitive dynamic TLS library)"
+    else
+      echo "  30-sslsniff_libssl_uprobe: BLIND (no dynamic libssl/gnutls/nss; likely bundled BoringSSL/Rustls/Go TLS)"
+    fi
   fi
 done

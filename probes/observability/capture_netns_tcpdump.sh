@@ -55,6 +55,8 @@ cleanup() {
   [[ -n "${TCPDUMP_PID}" ]] && kill "${TCPDUMP_PID}" 2>/dev/null || true
   if [[ "${NAT_ADDED}" -eq 1 && -n "${NAT_IF}" ]]; then
     iptables -D INPUT -i "${VETH_HOST}" -j DROP 2>/dev/null || true
+    iptables -D FORWARD -i "${VETH_HOST}" -o "${NAT_IF}" -d "${DNS_SERVER}" -p udp --dport 53 -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i "${VETH_HOST}" -o "${NAT_IF}" -d "${DNS_SERVER}" -p tcp --dport 53 -j ACCEPT 2>/dev/null || true
     for cidr in 169.254.0.0/16 100.64.0.0/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
       iptables -D FORWARD -i "${VETH_HOST}" -d "${cidr}" -j DROP 2>/dev/null || true
     done
@@ -90,6 +92,9 @@ if [[ -n "${NAT_IF}" ]]; then
   for cidr in 169.254.0.0/16 100.64.0.0/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
     iptables -I FORWARD 1 -i "${VETH_HOST}" -d "${cidr}" -j DROP
   done
+  # Permit explicitly configured NETNS_DNS (even if internal RFC 1918) on port 53 only.
+  iptables -I FORWARD 1 -i "${VETH_HOST}" -o "${NAT_IF}" -d "${DNS_SERVER}" -p tcp --dport 53 -j ACCEPT
+  iptables -I FORWARD 1 -i "${VETH_HOST}" -o "${NAT_IF}" -d "${DNS_SERVER}" -p udp --dport 53 -j ACCEPT
   iptables -I FORWARD 1 -i "${NAT_IF}" -o "${VETH_HOST}" -m state --state RELATED,ESTABLISHED -j ACCEPT
   NAT_ADDED=1
   mkdir -p "/etc/netns/${NS}"

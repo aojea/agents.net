@@ -52,7 +52,7 @@ El código fuente fijado arriba (`RuoJi6/ARTEX` commit `8f7e6fa9` y `norma` `too
   Requiere `go >= 1.22`, Docker con el plugin Compose v2 (o Podman con `CONTAINER_ENGINE=podman` y `podman compose`) y un clon de la rama `site`. `docker-compose.yml` usa las subredes `10.89.10.0/24` y `10.89.20.0/24` (ajústalas si chocan con el rango `10.89.0.0/16` de Podman o una ruta VPN).
 </Aside>
 
-<TerminalCast src="/casts/artex-container-lab.cast" title="Laboratorio local de ARTEX con reparto Flujo 1/2, fuga S3 y confinamiento L3" posterSec={4.5} lang="es" />
+<TerminalCast src="/casts/artex-container-lab.cast" title="Laboratorio ARTEX (Flujo 1/2, fuga S3 y confinamiento L3)" posterSec={4.29} lang="es" />
 
 Ejecuta el laboratorio de confinamiento en local (o lanza `go test -v -race ./...` dentro de `probes/case-studies/artex-lab` para pasar las pruebas unitarias):
 

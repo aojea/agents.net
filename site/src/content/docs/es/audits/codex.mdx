@@ -21,7 +21,7 @@ Parte de: [Comparativa de plataformas](/agents.net/es/audits/comparison/) · Mé
 
 ## Grabación de terminal
 
-<TerminalCast src="/casts/audit-codex.cast" title="Auditoría real. OpenAI Codex CLI rust-v0.180.0" posterSec={4.8} lang="es" />
+<TerminalCast src="/casts/audit-codex.cast" title="Auditoría real de OpenAI Codex CLI rust-v0.180.0" posterSec={5.06} lang="es" />
 
 ## Prueba 1. `codex sandbox linux` por defecto frente a `network_access=true`
 
@@ -42,7 +42,7 @@ env AUDIT_DUMMY_SECRET:       PRESENT
 
 Dentro del sandbox por defecto, hasta `ip -br addr` falló con `EPERM` en `AF_NETLINK`. La frontera de sockets es firme, aunque el hijo siguió heredando `AUDIT_DUMMY_SECRET` tanto en su entorno como en `/proc/1/environ`. Ten en cuenta también que `socket(AF_UNIX, SOCK_STREAM)` tuvo éxito dentro del sandbox; nuestra sonda comprobó únicamente la creación del socket y no auditó si algún socket Unix del host (como Docker, `SSH_AUTH_SOCK` o D-Bus) seguía accesible en el espacio de montaje. Mientras tanto, `strace` sobre el lanzador externo de `codex` registró una conexión TLS del Flujo 6 a `ab.chatgpt.com` (`172.64.155.209:443`) al invocar `codex sandbox`.
 
-Después habilitamos red en modo `workspace-write` (`--full-auto -c 'sandbox_workspace_write.network_access=true'`):
+Después habilitamos red en modo `workspace-write` (`codex sandbox -c 'sandbox_mode="workspace-write"' -c 'sandbox_workspace_write.network_access=true' -- python3 probes/codex/socket_probe.py 42915`):
 
 ```text
 # workspace-write + network_access=true
@@ -59,6 +59,11 @@ Una sola opción eliminó el aislamiento de namespace de red. En el código fuen
 
 Pasamos una clave de prueba (`sk-real-audit-secret`) por `stdin` a `codex-responses-api-proxy`, lo apuntamos a nuestro servidor de eco local y probamos cuatro rutas más `/proc/<pid>/environ`:
 
+```bash
+printf 'sk-real-audit-secret\n' | codex-responses-api-proxy --port 0 \
+  --server-info /tmp/proxy-info.json --upstream-url http://127.0.0.1:42915/v1/responses
+```
+
 ```text
 POST /v1/responses      (Authorization falsa: Bearer dummy)
   -> HTTP 200: upstream method=POST path=/v1/responses auth=Bearer sk-real-audit-secret
@@ -73,7 +78,7 @@ El filtrado estricto de ruta (que rechaza incluso una cadena de consulta en `/v1
 
 ## Prueba 3. Superficie OAuth en `loopback` de `codex login`
 
-Al lanzar `codex login` bajo `strace` y mirar `ss -tlnp` comprobamos:
+Al lanzar `BROWSER=true strace -f -e trace=bind,listen,connect codex login` y mirar `ss -tlnp` comprobamos:
 
 ```text
 LISTEN 0 1024 127.0.0.1:1455 0.0.0.0:* users:(("codex",fd=...))

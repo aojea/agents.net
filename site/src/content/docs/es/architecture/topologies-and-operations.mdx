@@ -3,8 +3,6 @@ title: Topologías de referencia, ecosistema y operación
 description: "Planos de despliegue neutrales para portátiles de desarrollo, CI/CD efímero, Kubernetes multiinquilino y entornos regulados, junto a comparativa de ecosistema, FinOps y esquema SIEM."
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-
 <div class="layer-meta"><span>4 contextos de despliegue</span><span>Neutral ante proveedores</span><span>Operación y FinOps</span></div>
 
 Ningún sandbox ni pasarela sirve por igual para todos los equipos. Un desarrollador ejecutando Claude Code o Antigravity CLI en un portátil macOS detrás de Zscaler afronta restricciones muy distintas a un clúster SaaS multiinquilino con diez mil agentes en segundo plano o a un banco regulado que opera vLLM en red privada tras PrivateLink.
@@ -21,7 +19,7 @@ Empieza por tu contexto de despliegue antes de elegir herramientas:
 | Frontera de credenciales | Tokens ficticios en shell; proxy externo inyecta claves MaaS; `--user-data-dir` temporal en navegador | Cero tokens de despliegue en el paso del agente; separar "agente propone parche" de "runner firmado publica" | Cero claves estáticas en Pod; SPIFFE/WIF/STS + capacidades atenuadas offline (Biscuit / Txn Tokens) | Firma en pasarela respaldada por KMS/HSM, condiciones IAM regionales, TTL cortos |
 | Postura ante fallos | Fallo cerrado si falta el sandbox (`failIfUnavailable: true`); excepción temporal con ticket | Siempre fallo cerrado; abortar job si falla el PEP o la pasarela | PEPs Nivel 2 en alta disponibilidad multi-AZ; nunca degradar a ruta directa del host | Fallo estrictamente cerrado; nunca conmutar fuera de la frontera soberana |
 
-## Mapa neutral del ecosistema
+## Herramientas habituales en el ecosistema
 
 Cada principio arquitectónico de esta guía (separar el confinamiento en nodo de la política L7, evitar MITM en Flujo 1 mediante orígenes virtuales y acotar identidades delegadas) puede construirse con varias herramientas maduras en producción. Elige la combinación que encaje con tu plataforma actual:
 
@@ -54,7 +52,7 @@ Un agente comprometido atrapado en un bucle puede tumbar infraestructura compart
 
 | Patrón de salida o pasarela | Latencia TTFT y streaming | Coste de salida y FinOps | Escollo operativo |
 | --- | --- | --- | --- |
-| Túnel HTTP `CONNECT` ciego | +1 RTT local; conserva TLS 1.3 y HTTP/2 de extremo a extremo | Bajo consumo de CPU; tarifa estándar de NAT Gateway (`$0,045/GB` en AWS) | Sin filtrado L7 del Flujo 3 ni inyección de secretos; colapso de congestión TCP-sobre-TCP al tunelizar UDP/QUIC sobre H2 `CONNECT` |
+| Túnel HTTP `CONNECT` ciego | +1 RTT local; conserva TLS 1.3 y HTTP/2 de extremo a extremo | Bajo consumo de CPU; tarifa estándar de NAT Gateway (`$0,045/GB` en AWS) | Sin filtrado L7 del Flujo 3 ni inyección de secretos; control de congestión anidado al tunelizar QUIC/UDP sobre HTTP/2 `CONNECT` |
 | Pasarela LLM de origen virtual (TLS con pool) | A menudo *menor* TTFT (reutiliza conexiones HTTP/2 calientes hacia MaaS) | Coste mínimo si permanece local en la misma AZ; evita tráfico entre AZ (`$0,02/GB` por salto) | Exige configurar `*_BASE_URL` en los ejecutores; gobierna Flujos 1/4, no herramientas sueltas del Flujo 2 |
 | Proxy TLS MITM completo + DLP en línea | Mayor latencia (emisión dinámica de certificados + doble TLS + inspección DLP síncrona) | Alto coste de CPU; el almacenamiento en búfer rompe streaming salvo que se configure escaneo por fragmentos | Rompe fijado TLS, mTLS y binarios estáticos de Rust/Go con raíces empotradas |
 | PrivateLink / PSC / ExpressRoute + espejos locales | Latencia predecible por troncal privado | Evita tarifas públicas por GB de NAT (`$0,01/GB` + horas de endpoint en AWS); espejos locales `npm`/`PyPI`/OCI recortan tráfico CI | Hay que fijar endpoints regionales MaaS para no salir de nuevo por rutas globales |
@@ -99,7 +97,7 @@ Ejecutar `strace` en un equipo demuestra cómo se comporta un binario al evaluar
     "policy_version": "egress-2026-12-31.4",
     "rule_id": "deny-flow3-cloud-fetch",
     "decision": "DENY",
-    "proxy_status": "egress-pep; error=destination_ip_prohibited",
+    "proxy_status": "llm-gateway; error=flow3_tool_blocked; details=\"url_context disallowed\"",
     "termination_reason": "policy_denied"
   },
   "metrics": {
@@ -110,6 +108,8 @@ Ejecutar `strace` en un equipo demuestra cómo se comporta un binario al evaluar
 }
 ```
 
-Reglas obligatorias de anonimización en índices SIEM generales: nunca registres cabeceras `Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`, `Cookie`, `Poppy-Session` ni cuerpos de prompt o respuesta sin redactar en el registro de red. Guarda las capturas de DLP en un almacén cifrado aparte con acceso restringido y retención breve.
+Registra cabeceras `Proxy-Status` estructuradas (RFC 9209) junto al identificador de regla L7: usa tipos estándar de RFC 9209 como `error=destination_ip_prohibited` en bloqueos L4/anti-SSRF (`HTTP 502`) y detalles explícitos de política en rechazos L7 del Flujo 3 (`HTTP 403`).
+
+Reglas obligatorias de anonimización en índices SIEM generales: nunca registres cabeceras `Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`, `Cookie`, `Poppy-Session` ni cuerpos de prompt o respuesta sin censurar en el registro de red. Guarda las capturas de DLP en un almacén cifrado aparte con acceso restringido y retención breve.
 
 Siguiente: inspecciona una implementación abierta concreta de aislamiento en dos niveles sin IP y delegación multi-red en [Aislamiento en dos niveles y Agent Mesh](/agents.net/es/architecture/overview/).

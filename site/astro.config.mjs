@@ -4,6 +4,7 @@ import starlight from '@astrojs/starlight';
 export default defineConfig({
   site: process.env.SITE_URL || 'https://aojea.github.io',
   base: process.env.SITE_BASE ?? '/agents.net',
+  trailingSlash: 'always',
   integrations: [
     starlight({
       title: 'agents.net',
@@ -47,196 +48,196 @@ export default defineConfig({
       sidebar: [
         {
           label: 'Start Here',
-          translations: { es: 'Empieza aquí' },
+          translations: { 'es-ES': 'Empieza aquí' },
           items: [
             {
               label: 'Guide Overview',
-              translations: { es: 'Guía general' },
+              translations: { 'es-ES': 'Guía general' },
               slug: 'index',
             },
             {
               label: 'Glossary and Concept Map',
-              translations: { es: 'Glosario y mapa conceptual' },
+              translations: { 'es-ES': 'Glosario y mapa conceptual' },
               slug: 'glossary',
             },
           ],
         },
         {
           label: 'Part 1. How Agent Networking Works',
-          translations: { es: 'Parte 1. La pila de red' },
+          translations: { 'es-ES': 'Parte 1. La pila de red' },
           items: [
             {
               label: 'Six Traffic Flows',
-              translations: { es: 'Seis flujos de tráfico' },
+              translations: { 'es-ES': 'Seis flujos de tráfico' },
               slug: 'stack/overview',
             },
             {
               label: 'Threat Model and Trust Boundaries',
-              translations: { es: 'Modelo de amenazas y fronteras' },
+              translations: { 'es-ES': 'Modelo de amenazas y fronteras' },
               slug: 'stack/threat-model',
             },
             {
               label: 'Sockets and OS Isolation',
-              translations: { es: 'Sockets y aislamiento del SO' },
+              translations: { 'es-ES': 'Sockets y aislamiento del SO' },
               slug: 'stack/sockets-and-isolation',
             },
             {
               label: 'DNS, TLS, and Proxies',
-              translations: { es: 'DNS, TLS y proxies' },
+              translations: { 'es-ES': 'DNS, TLS y proxies' },
               slug: 'stack/dns-tls-and-proxies',
             },
             {
               label: 'MaaS Providers and Cloud Auth',
-              translations: { es: 'Proveedores MaaS y auth cloud' },
+              translations: { 'es-ES': 'Proveedores MaaS y auth cloud' },
               slug: 'stack/maas-providers',
             },
             {
               label: 'LLM and Agent Gateways',
-              translations: { es: 'Pasarelas LLM y de agentes' },
+              translations: { 'es-ES': 'Pasarelas LLM y de agentes' },
               slug: 'stack/llm-gateways',
             },
             {
               label: 'ACP, MCP, A2A, PAP, and UCP',
-              translations: { es: 'ACP, MCP, A2A, PAP y UCP' },
+              translations: { 'es-ES': 'ACP, MCP, A2A, PAP y UCP' },
               slug: 'stack/agent-protocols',
             },
             {
               label: 'Browser and Computer-Use Agents',
-              translations: { es: 'Agentes de navegador y escritorio' },
+              translations: { 'es-ES': 'Agentes de navegador y escritorio' },
               slug: 'stack/browser-and-computer-use',
             },
             {
               label: 'AuthN, AuthZ, and Credentials',
-              translations: { es: 'AuthN, AuthZ y credenciales' },
+              translations: { 'es-ES': 'AuthN, AuthZ y credenciales' },
               slug: 'stack/identity-and-credentials',
             },
           ],
         },
         {
           label: 'Part 2. Hands-On Labs',
-          translations: { es: 'Parte 2. Laboratorios prácticos' },
+          translations: { 'es-ES': 'Parte 2. Laboratorios prácticos' },
           items: [
             {
               label: 'Lab 1. Empty Namespaces and Bridges',
-              translations: { es: 'Lab 1. Namespaces vacíos y puentes' },
+              translations: { 'es-ES': 'Lab 1. Namespaces vacíos y puentes' },
               slug: 'labs/01-namespaces-and-sockets',
-              badge: { text: { en: 'No root', es: 'Sin root' }, variant: 'tip' },
+              badge: { text: { en: 'No root', 'es-ES': 'Sin root' }, variant: 'tip' },
             },
             {
               label: 'Lab 2. Proxy Bypasses and DNS Leaks',
-              translations: { es: 'Lab 2. Evasión de proxies y DNS' },
+              translations: { 'es-ES': 'Lab 2. Evasión de proxies y DNS' },
               slug: 'labs/02-proxies-dns-and-leaks',
-              badge: { text: { en: 'No root', es: 'Sin root' }, variant: 'tip' },
+              badge: { text: { en: 'No root', 'es-ES': 'Sin root' }, variant: 'tip' },
             },
             {
               label: 'Lab 3. Secret-Injecting Boundaries',
-              translations: { es: 'Lab 3. Fronteras de credenciales' },
+              translations: { 'es-ES': 'Lab 3. Fronteras de credenciales' },
               slug: 'labs/03-credential-boundaries',
-              badge: { text: { en: 'No root', es: 'Sin root' }, variant: 'tip' },
+              badge: { text: { en: 'No root', 'es-ES': 'Sin root' }, variant: 'tip' },
             },
             {
               label: 'Lab 4. strace, eBPF, and tcpdump',
-              translations: { es: 'Lab 4. strace, eBPF y tcpdump' },
+              translations: { 'es-ES': 'Lab 4. strace, eBPF y tcpdump' },
               slug: 'labs/04-real-traffic-and-observability',
             },
             {
               label: 'Lab 5. TLS Keyloggers vs MITM',
-              translations: { es: 'Lab 5. Keyloggers TLS frente a MITM' },
+              translations: { 'es-ES': 'Lab 5. Keyloggers TLS frente a MITM' },
               slug: 'labs/05-tls-keylog-and-mitm',
             },
           ],
         },
         {
           label: 'Part 3. Live Platform Audits',
-          translations: { es: 'Parte 3. Auditorías reales' },
+          translations: { 'es-ES': 'Parte 3. Auditorías reales' },
           items: [
             {
               label: 'Cross-Platform Comparison',
-              translations: { es: 'Comparativa de plataformas' },
+              translations: { 'es-ES': 'Comparativa de plataformas' },
               slug: 'audits/comparison',
             },
             {
               label: 'How to Audit Any Agent',
-              translations: { es: 'Cómo auditar cualquier agente' },
+              translations: { 'es-ES': 'Cómo auditar cualquier agente' },
               slug: 'audits/methodology',
             },
             {
               label: 'OpenAI Codex CLI',
-              translations: { es: 'OpenAI Codex CLI' },
+              translations: { 'es-ES': 'OpenAI Codex CLI' },
               slug: 'audits/codex',
             },
             {
               label: 'Claude Code and srt',
-              translations: { es: 'Claude Code y srt' },
+              translations: { 'es-ES': 'Claude Code y srt' },
               slug: 'audits/claude-srt',
             },
             {
               label: 'OpenCode',
-              translations: { es: 'OpenCode' },
+              translations: { 'es-ES': 'OpenCode' },
               slug: 'audits/opencode',
             },
             {
               label: 'Google Antigravity CLI (agy)',
-              translations: { es: 'Google Antigravity CLI (agy)' },
+              translations: { 'es-ES': 'Google Antigravity CLI (agy)' },
               slug: 'audits/antigravity-cli',
             },
             {
               label: 'Google Gemini CLI',
-              translations: { es: 'Google Gemini CLI' },
+              translations: { 'es-ES': 'Google Gemini CLI' },
               slug: 'audits/gemini-cli',
             },
             {
               label: 'OpenClaw and OpenShell',
-              translations: { es: 'OpenClaw y OpenShell' },
+              translations: { 'es-ES': 'OpenClaw y OpenShell' },
               slug: 'audits/openclaw-openshell',
-              badge: { text: { en: 'Source + CLI', es: 'Código + CLI' }, variant: 'note' },
+              badge: { text: { en: 'Source + CLI', 'es-ES': 'Código + CLI' }, variant: 'note' },
             },
           ],
         },
         {
           label: 'Part 4. Case Studies',
-          translations: { es: 'Parte 4. Casos de estudio' },
+          translations: { 'es-ES': 'Parte 4. Casos de estudio' },
           items: [
             {
               label: 'DGT Spain and ARTEX',
-              translations: { es: 'La DGT y ARTEX' },
+              translations: { 'es-ES': 'La DGT y ARTEX' },
               slug: 'case-studies/dgt-artex',
             },
             {
               label: 'Claude Desktop Umber Finch',
-              translations: { es: 'Claude Desktop y Umber Finch' },
+              translations: { 'es-ES': 'Claude Desktop y Umber Finch' },
               slug: 'case-studies/anthropic-umber-finch',
             },
           ],
         },
         {
           label: 'Part 5. Reference Architectures and Operations',
-          translations: { es: 'Parte 5. Arquitecturas y operación' },
+          translations: { 'es-ES': 'Parte 5. Arquitecturas y operación' },
           items: [
             {
               label: 'Topologies, Ecosystem, and Ops',
-              translations: { es: 'Topologías, ecosistema y operación' },
+              translations: { 'es-ES': 'Topologías, ecosistema y operación' },
               slug: 'architecture/topologies-and-operations',
             },
             {
               label: 'Two-Tier Isolation and Agent Mesh',
-              translations: { es: 'Aislamiento en dos niveles y Agent Mesh' },
+              translations: { 'es-ES': 'Aislamiento en dos niveles y Agent Mesh' },
               slug: 'architecture/overview',
             },
           ],
         },
         {
           label: 'Quick Reference',
-          translations: { es: 'Referencia rápida' },
+          translations: { 'es-ES': 'Referencia rápida' },
           items: [
             {
               label: 'Security Checklist and Env Vars',
-              translations: { es: 'Checklist de seguridad y variables' },
+              translations: { 'es-ES': 'Lista de seguridad y variables' },
               slug: 'reference/security-checklist',
             },
             {
               label: 'Standards, RFCs, and Specs Index',
-              translations: { es: 'Índice de estándares, RFCs y specs' },
+              translations: { 'es-ES': 'Índice de estándares, RFCs y specs' },
               slug: 'reference/standards-index',
             },
           ],

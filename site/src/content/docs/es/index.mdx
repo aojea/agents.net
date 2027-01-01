@@ -31,18 +31,18 @@ Observa el árbol de procesos con `strace -f -e trace=network,execve`. En tres C
 
 ```text
 codex exec --ephemeral (v0.180.0)
-  -> POST 127.0.0.1:41955/v1/responses  (50,265 bytes)
+  -> POST 127.0.0.1:41955/v1/responses  (50.265 bytes)
   -> TLS  172.64.155.209:443            (ab.chatgpt.com)
   -> TLS  140.82.121.4:443              (github.com)
 
 opencode run --standalone (v2.7.0, autoupdate: false)
-  -> POST 127.0.0.1:43953/v1/chat/completions (21,750 bytes + 2,114-byte title call)
+  -> POST 127.0.0.1:43953/v1/chat/completions (21.750 bytes + 2.114 bytes de título)
   -> TLS  104.18.10.66:443              (models.opencode.ai)
-  -> TCP  127.0.0.1:11434, :1234, :8000 (loopback scan for Ollama, LM Studio, vLLM)
+  -> TCP  127.0.0.1:11434, :1234, :8000 (sondeo local de Ollama, LM Studio y vLLM)
 
-agy --no-server -p "say ok" (Antigravity CLI v1.6.7, empty HOME)
-  -> TLS  play.googleapis.com:443       (telemetry before login)
-  -> EXEC agy --bg-updater              (spawned child self-updater)
+agy --no-server -p "say ok" (Antigravity CLI v1.6.7, HOME vacío)
+  -> TLS  play.googleapis.com:443       (telemetría antes de iniciar sesión)
+  -> EXEC agy --bg-updater              (subproceso autoactualizador)
   -> TLS  antigravity-cli-auto-updater-974169037036.us-central1.run.app:443
 ```
 
@@ -174,7 +174,7 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
 | [OpenCode](/agents.net/es/audits/opencode/) | `v2.7.0` | `serve` genera ya una contraseña de 43 caracteres, mientras `run` consulta `models.opencode.ai` y sondea los puertos locales `11434`, `1234` y `8000` |
 | [Google Antigravity CLI (agy)](/agents.net/es/audits/antigravity-cli/) | `v1.6.7` | `--sandbox` crea `netns` vacío y `seccomp_unotify`, pero el hijo hereda `GEMINI_API_KEY`; el arranque en frío contacta `play.googleapis.com` y lanza `--bg-updater` |
 | [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node con clave API: en ejecución autenticada contacta `play.googleapis.com` 95 ms antes que `generativelanguage.googleapis.com`; Seatbelt deja abierto `:9229` |
-| [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes de capa de aplicación en pasarelas del SO; `openshell policy lint` corre sin red pero acepta una URL entera en `host:` |
+| [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes de capa de aplicación en pasarelas del SO; `openshell policy lint` se ejecuta sin red pero acepta una URL entera en `host:` |
 
 ### Parte 4. Casos de estudio y Parte 5. Arquitecturas de referencia
 
@@ -191,7 +191,7 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
   />
   <LinkCard
     title="Topologías de referencia y operación"
-    description="Patrones neutrales desde portátiles hasta flotas multirregión en Kubernetes, con SLOs, dimensionado y guías de respuesta ante incidentes."
+    description="Patrones neutrales desde portátiles hasta flotas multirregión en Kubernetes, con conmutación en fallo cerrado, dimensionado SNAT/FinOps y esquemas SIEM."
     href="/agents.net/es/architecture/topologies-and-operations/"
   />
   <LinkCard
@@ -206,7 +206,7 @@ Cada capítulo de la Parte 1 enlaza con un laboratorio o sonda real en las Parte
 <CardGrid>
   <LinkCard
     title="Lista de seguridad y variables de entorno"
-    description="Listas de endurecimiento para portátiles, CI y Kubernetes, además de la matriz de variables de proxy, CA TLS y URL base en seis motores."
+    description="Listas de endurecimiento para portátiles, CI y Kubernetes, además de la matriz de variables de proxy, CA TLS y URL base en 13 runtimes."
     href="/agents.net/es/reference/security-checklist/"
   />
   <LinkCard

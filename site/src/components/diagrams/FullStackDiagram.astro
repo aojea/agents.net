@@ -8,7 +8,7 @@ const isEs = lang === 'es';
 <figure class="diagram-figure">
   <svg viewBox="0 0 880 490" role="img" aria-labelledby="full-stack-title">
     <title id="full-stack-title">
-      {isEs ? 'Las cinco capas de la pila de red de un agente' : 'The Five-Layer Agentic Networking Stack'}
+      {isEs ? 'Cinco capas habituales en la pila de red de un agente' : 'Five Common Layers in an Agentic Networking Stack'}
     </title>
 
     <!-- Header labels -->
@@ -39,10 +39,10 @@ const isEs = lang === 'es';
       </text>
 
       <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
-      <text x="642" y="24" fill="var(--diag-rose)" font-size="10.5" font-weight="600">{isEs ? 'Fuga de claves y alcance amplio' : 'Ambient key leak & broad scope'}</text>
-      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Claves en env o disco robadas' : 'Static keys in env or disk'}</text>
-      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'por inyección; delegado confuso' : 'stolen via prompt injection;'}</text>
-      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'entre saltos de agentes.' : 'confused deputy across hops.'}</text>
+      <text x="642" y="20" fill="var(--diag-rose)" font-size="10.5" font-weight="600">{isEs ? 'Fuga de claves y alcance amplio' : 'Ambient key leak & broad scope'}</text>
+      <text x="642" y="36" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'Claves en env o disco robadas' : 'Static keys in env or disk'}</text>
+      <text x="642" y="51" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'por inyección; delegado confuso' : 'stolen via prompt injection;'}</text>
+      <text x="642" y="65" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'entre saltos de agentes.' : 'confused deputy across hops.'}</text>
     </g>
 
     <!-- Layer 4: Agent & MaaS Protocols -->
@@ -60,10 +60,10 @@ const isEs = lang === 'es';
       </text>
 
       <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
-      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">{isEs ? 'Confusión de origen y callbacks' : 'Origin & callback confusion'}</text>
-      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Salida en nube oculta en Flujo 1;' : 'Provider egress hidden in Flow 1;'}</text>
-      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'escape por callbacks ACP o' : 'ACP host callback escape or'}</text>
-      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'SSRF en webhooks A2A.' : 'A2A webhook SSRF.'}</text>
+      <text x="642" y="20" fill="var(--diag-rose)" font-size="10.8" font-weight="600">{isEs ? 'Confusión de origen y callbacks' : 'Origin & callback confusion'}</text>
+      <text x="642" y="36" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'Salida en nube oculta en Flujo 1;' : 'Provider egress hidden in Flow 1;'}</text>
+      <text x="642" y="51" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'escape por callbacks ACP o' : 'ACP host callback escape or'}</text>
+      <text x="642" y="65" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'SSRF en webhooks A2A.' : 'A2A webhook SSRF.'}</text>
     </g>
 
     <!-- Layer 3: TLS & Proxies -->
@@ -81,10 +81,10 @@ const isEs = lang === 'es';
       </text>
 
       <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
-      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">{isEs ? 'Evasión de proxy opcional' : 'Advisory proxy bypass'}</text>
-      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Clientes que ignoran HTTP_PROXY,' : 'Tools ignore HTTP_PROXY,'}</text>
-      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'usan QUIC/SSH/TCP directo o' : 'use QUIC/SSH/raw TCP, or'}</text>
-      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'abusan de NO_PROXY en local.' : 'abuse NO_PROXY loopback.'}</text>
+      <text x="642" y="20" fill="var(--diag-rose)" font-size="10.8" font-weight="600">{isEs ? 'Evasión de proxy opcional' : 'Advisory proxy bypass'}</text>
+      <text x="642" y="36" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'Clientes que ignoran HTTP_PROXY,' : 'Tools ignore HTTP_PROXY,'}</text>
+      <text x="642" y="51" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'usan QUIC/SSH/TCP directo o' : 'use QUIC/SSH/raw TCP, or'}</text>
+      <text x="642" y="65" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'abusan de NO_PROXY en local.' : 'abuse NO_PROXY loopback.'}</text>
     </g>
 
     <!-- Layer 2: Transport & DNS -->
@@ -96,16 +96,16 @@ const isEs = lang === 'es';
       <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Nombres y paquetes' : 'Naming & packets'}</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">TCP / UDP / QUIC · /etc/resolv.conf · DNS-over-HTTPS · Virtual DNS</text>
-      <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">UDP/53 · IPv4 / IPv6 Happy Eyeballs · synthetic IP pools</text>
+      <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">{isEs ? 'UDP/53 · IPv4 / IPv6 Happy Eyeballs · rangos IP sintéticos' : 'UDP/53 · IPv4 / IPv6 Happy Eyeballs · synthetic IP pools'}</text>
       <text x="144" y="63" fill="var(--diag-muted)" font-size="10.5">
         {isEs ? 'Resolución por nombre, rotación de CDNs y protección contra SSRF' : 'Name-based policy, CDN IP churn, and post-DNS SSRF checks'}
       </text>
 
       <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
-      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">{isEs ? 'Fugas DNS y rebinding SSRF' : 'DNS leak & SSRF rebind'}</text>
-      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Exfiltración en etiquetas DNS;' : 'Data exfil in DNS labels;'}</text>
-      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'rebinding TOCTOU a RFC1918' : 'TOCTOU rebind to RFC1918'}</text>
-      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'o 169.254.169.254.' : 'or 169.254.169.254.'}</text>
+      <text x="642" y="20" fill="var(--diag-rose)" font-size="10.8" font-weight="600">{isEs ? 'Fugas DNS y rebinding SSRF' : 'DNS leak & SSRF rebind'}</text>
+      <text x="642" y="36" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'Exfiltración en etiquetas DNS;' : 'Data exfil in DNS labels;'}</text>
+      <text x="642" y="51" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'rebinding TOCTOU a RFC1918' : 'TOCTOU rebind to RFC1918'}</text>
+      <text x="642" y="65" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'o 169.254.169.254.' : 'or 169.254.169.254.'}</text>
     </g>
 
     <!-- Layer 1: Kernel Sockets & OS Isolation -->
@@ -117,14 +117,14 @@ const isEs = lang === 'es';
       <text x="14" y="64" fill="var(--diag-text)" fill-opacity="0.82" font-size="10">{isEs ? 'Frontera del kernel' : 'Kernel boundary'}</text>
 
       <text x="144" y="27" fill="var(--diag-text)" font-size="11.5" font-weight="600">socket() / connect() · Linux netns · seccomp · Seatbelt · microVMs</text>
-      <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">Empty netns · AF_UNIX bridges · AF_VSOCK · Docker --internal</text>
-      <text x="144" y="63" fill="var(--diag-muted)" font-size="10.5">bwrap · gVisor (runsc) · Firecracker / KVM · IP-less pods</text>
+      <text x="144" y="46" fill="var(--diag-muted)" font-size="10.5" class="mono">{isEs ? 'netns vacío · puentes AF_UNIX · AF_VSOCK · Docker --internal' : 'Empty netns · AF_UNIX bridges · AF_VSOCK · Docker --internal'}</text>
+      <text x="144" y="63" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'bwrap · gVisor (runsc) · Firecracker / KVM · Pods sin IP' : 'bwrap · gVisor (runsc) · Firecracker / KVM · IP-less pods'}</text>
 
       <rect x="630" y="0" width="210" height="74" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border)" stroke-width="1" />
-      <text x="642" y="24" fill="var(--diag-rose)" font-size="11" font-weight="600">{isEs ? 'Sockets sin confinar' : 'Unconfined socket surface'}</text>
-      <text x="642" y="42" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'Sockets raw, pila del host' : 'Raw sockets, host netstack'}</text>
-      <text x="642" y="57" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'analizando paquetes no fiables,' : 'parsing untrusted packets,'}</text>
-      <text x="642" y="70" fill="var(--diag-muted)" font-size="10.5">{isEs ? 'loopback y sockets de Docker.' : 'loopback & Docker sockets.'}</text>
+      <text x="642" y="20" fill="var(--diag-rose)" font-size="10.8" font-weight="600">{isEs ? 'Sockets sin confinar' : 'Unconfined socket surface'}</text>
+      <text x="642" y="36" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'Sockets raw, pila del host' : 'Raw sockets, host netstack'}</text>
+      <text x="642" y="51" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'analizando paquetes no fiables,' : 'parsing untrusted packets,'}</text>
+      <text x="642" y="65" fill="var(--diag-muted)" font-size="10.3">{isEs ? 'loopback y sockets de Docker.' : 'loopback & Docker sockets.'}</text>
     </g>
 
     <!-- Footer note -->

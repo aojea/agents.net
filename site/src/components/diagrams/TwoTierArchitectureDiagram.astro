@@ -108,24 +108,24 @@ const isEs = lang === 'es';
     <!-- INTER-TIER WIRE ARROWS -->
     <!-- Outbound Isolated -> PEP -->
     <line x1="404" y1="126" x2="520" y2="126" stroke="var(--diag-blue)" stroke-width="2" marker-end="url(#tt-blue)" />
-    <text x="462" y="106" text-anchor="middle" fill="var(--diag-blue)" font-size="9.8" font-weight="700" class="mono">mTLS + CONNECT</text>
-    <text x="462" y="120" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5" class="mono">connect-udp · DoH</text>
-    <text x="462" y="142" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5">
+    <text x="464" y="106" text-anchor="middle" fill="var(--diag-blue)" font-size="9.2" font-weight="700" class="mono">mTLS + CONNECT</text>
+    <text x="464" y="119" text-anchor="middle" fill="var(--diag-muted)" font-size="8.8" class="mono">connect-udp · DoH</text>
+    <text x="464" y="142" text-anchor="middle" fill="var(--diag-muted)" font-size="8.8">
       {isEs ? 'ID atestiguada Pod+Actor' : 'Attested Pod + Actor ID'}
     </text>
 
     <!-- Inbound Gateway -> Isolated -->
     <line x1="520" y1="212" x2="404" y2="212" stroke="var(--diag-teal)" stroke-width="2" marker-end="url(#tt-teal)" />
-    <text x="462" y="198" text-anchor="middle" fill="var(--diag-teal)" font-size="9.8" font-weight="700" class="mono">
+    <text x="464" y="198" text-anchor="middle" fill="var(--diag-teal)" font-size="9.2" font-weight="700" class="mono">
       {isEs ? 'Despertar y túnel' : 'Wake & deliver'}
     </text>
-    <text x="462" y="229" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5">
-      {isEs ? 'Entrega a (nodo, pod, actor)' : 'To (node, pod, actor)'}
+    <text x="464" y="229" text-anchor="middle" fill="var(--diag-muted)" font-size="8.8">
+      {isEs ? 'A (nodo, pod, actor)' : 'To (node, pod, actor)'}
     </text>
 
     <!-- CNI Compatibility arrow -->
     <line x1="404" y1="302" x2="520" y2="302" stroke="var(--diag-border-strong)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#tt-emerald)" />
-    <text x="462" y="294" text-anchor="middle" fill="var(--diag-muted)" font-size="9.5">
+    <text x="464" y="294" text-anchor="middle" fill="var(--diag-muted)" font-size="9">
       {isEs ? 'Proxy / malla' : 'Proxy / mesh'}
     </text>
 

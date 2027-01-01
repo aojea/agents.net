@@ -57,11 +57,11 @@ En Linux, Landlock ABI v4 a v9 (Linux `6.7+`) restringe `bind` y `connect` de TC
 2. El supervisor revisa `sockaddr`, lo aprueba y responde `CONTINUE`.
 3. Antes de que el kernel lea `sockaddr`, el hilo 2 sobrescribe ese mismo búfer de memoria con `169.254.169.254` o `127.0.0.1`.
 
-Los supervisores seguros evitan `CONTINUE`: abren la conexión aprobada en el propio supervisor e inyectan el descriptor de socket ya listo en el hijo con `SECCOMP_IOCTL_NOTIF_ADDFD`. Vigila además `io_uring`: desde Linux `5.19`, `IORING_OP_SOCKET` e `IORING_OP_CONNECT` se ejecutan en hilos asíncronos del kernel sin invocar `socket()` ni `connect()`. Todo filtro `seccomp` que bloquee `AF_UNIX`, `AF_VSOCK` o `connect()` en el Modelo 2 o 3 debe bloquear también `io_uring_setup` (`425`), `io_uring_enter` (`426`) e `io_uring_register` (`427`) (o fijar `kernel.io_uring_disabled=2`).
+Los supervisores seguros evitan `CONTINUE`: abren la conexión aprobada en el propio supervisor e inyectan el descriptor de socket ya listo en el hijo con `SECCOMP_IOCTL_NOTIF_ADDFD`. Vigila además `io_uring`: `IORING_OP_CONNECT` (Linux `>= 5.5`) e `IORING_OP_SOCKET` (Linux `>= 5.19`) se ejecutan en hilos asíncronos del kernel sin invocar `socket()` ni `connect()`. Todo filtro `seccomp` que bloquee `AF_UNIX`, `AF_VSOCK` o `connect()` en el Modelo 2 o 3 debe bloquear también `io_uring_setup` (`425`), `io_uring_enter` (`426`) e `io_uring_register` (`427`) (o fijar `kernel.io_uring_disabled=2`).
 
 La seguridad falla cuando: el perfil deja UDP abierto, permite `bind` en cualquier interfaz o deja puertos de depuración como `localhost:9229` expuestos.
 
-### Modelo 4. Red de contenedor con puente `--internal` y proxy auxiliar
+### Modelo 4. Red de contenedor con puente interno y proxy auxiliar
 
 Las configuraciones con Docker o Podman (como el modo `--sandbox` de Gemini CLI junto a `GEMINI_SANDBOX_PROXY_COMMAND`) colocan el contenedor en una red puente `--internal` sin ruta por defecto a internet. Solo un contenedor proxy conectado a ambas redes puede sacar tráfico al exterior.
 
@@ -88,7 +88,7 @@ Los namespaces de red de Linux no existen de forma nativa en portátiles macOS o
 
 ## Siete vías de escape que conviene probar primero
 
-Antes de fiarte de cualquier sandbox en Linux (o WSL2), comprueba estos siete puntos (`python3 probes/codex/socket_probe.py` automatiza los puntos 1, 2, 3 y 6):
+Antes de fiarte de cualquier sandbox en Linux (o WSL2), comprueba estos siete puntos (`python3 probes/codex/socket_probe.py` automatiza los puntos 1, 3 salvo `AF_NETLINK`, 6 y la creación de sockets `AF_UNIX`):
 
 1. Fuga hacia el `loopback` del host: compara `readlink /proc/self/ns/net` dentro y fuera del sandbox. Si el número de inodo coincide, el hijo llega a `127.0.0.1` del host.
 2. Sockets Unix montados frente a sockets abstractos: los sockets abstractos (`\0nombre`) se quedan dentro del `netns`, pero los sockets en ruta de fichero cruzan namespaces siempre que el montaje los deje visibles.

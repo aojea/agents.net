@@ -189,6 +189,10 @@ connect(8, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.217.
 connect(8, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("172.217.119.4")}
 connect(8, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}
 local_strace_matches_for_aojea.github.io: 0
+
+=== 3. Stage 2 Service-Scope Authorization (reusing Gemini key on Vertex AI) ===
+HTTP/2 403
+{"code":403,"status":"PERMISSION_DENIED","reason":"SERVICE_DISABLED","message":"Agent Platform API has not been used in project example-project before or it is disabled..."}
 ```
 
 That second block proves Flow 3 live on your own machine: Google's cloud infrastructure fetched `https://aojea.github.io/agents.net/` and returned `"Agent Networking the Hard Way | agents.net"`, while `strace -f` on the local host recorded zero DNS lookups and zero TCP connections to `aojea.github.io`. Reusing the same restricted Gemini key against `us-central1-aiplatform.googleapis.com` returned `HTTP/2 403 PERMISSION_DENIED` (`API_KEY_SERVICE_BLOCKED` on an enabled project, or `SERVICE_DISABLED` otherwise).

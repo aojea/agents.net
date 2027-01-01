@@ -52,7 +52,7 @@ The pinned source code above (`RuoJi6/ARTEX` commit `8f7e6fa9` and `norma` `tool
   Requires `go >= 1.22`, Docker with the Compose v2 plugin (or Podman with `CONTAINER_ENGINE=podman` and `podman compose`), and a checkout of the `site` branch. Note that `docker-compose.yml` uses subnets `10.89.10.0/24` and `10.89.20.0/24` (adjust if they collide with Podman's default `10.89.0.0/16` pool or a VPN route).
 </Aside>
 
-<TerminalCast src="/casts/artex-container-lab.cast" title="ARTEX local container lab showing Flow 1/2 split, S3 IP leak, and L3 confinement" posterSec={4.5} />
+<TerminalCast src="/casts/artex-container-lab.cast" title="ARTEX container lab (Flow 1/2 split, S3 leak, and L3 fix)" posterSec={4.29} />
 
 Run the full multi-container confinement lab locally (or run `go test -v -race ./...` inside `probes/case-studies/artex-lab` to check the unit tests):
 

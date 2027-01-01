@@ -30,7 +30,7 @@ Run a 5-second Stage 1 mock test against an app designed like that and you will 
   Anthropic removed `umber-finch.bin` in December 2026. The script below ([`probes/case-studies/delayed_flow6_demo.py`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/delayed_flow6_demo.py)) is a small local teaching illustration showing how a server unlock flag stays silent during an unauthenticated check and gets blocked (`403`) once placed behind a default-deny egress allowlist proxy. To audit **real** background Flow 6 telemetry on live agent binaries (such as `agy --bg-updater` or `codex` dialing `ab.chatgpt.com`), wrap the real binary inside [Lab 4](/agents.net/labs/04-real-traffic-and-observability/)'s `capture_netns_tcpdump.sh` or `srt`.
 </Aside>
 
-<TerminalCast src="/casts/case-studies-validation.cast" title="ARTEX Flow 1/2 split and delayed Flow 6 teaching demo" posterSec={2.4} />
+<TerminalCast src="/casts/case-studies-validation.cast" title="ARTEX Flow 1/2 split and delayed Flow 6 teaching demo" posterSec={3.11} />
 
 Run the local teaching demo:
 

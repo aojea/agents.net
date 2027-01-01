@@ -41,7 +41,7 @@ Lo comprobamos en la práctica en `@anthropic-ai/sandbox-runtime 0.0.83`: cuando
 
 ### Desajustes entre SNI de TLS y cabecera Host
 
-En un túnel HTTPS `CONNECT` sin descifrado, el proxy solo ve el nombre en `CONNECT host:443` y, si inspecciona el ClientHello, el Server Name Indication (SNI) de TLS. Nunca ve la ruta HTTP, el método ni la cabecera `Authorization`.
+En un túnel HTTPS `CONNECT` sin descifrado (RFC 9110), el proxy solo ve el nombre en `CONNECT host:443` y, si inspecciona el ClientHello, el Server Name Indication (SNI) de TLS. Nunca ve la ruta HTTP, el método ni la cabecera `Authorization`.
 
 Un cliente malicioso puede pedir `CONNECT permitido.example:443`, enviar un SNI o una cabecera HTTP/2 `:authority` / `Host:` distintos (domain fronting en certificados comodín compartidos como `*.run.app`, `*.cloudfront.net` o `*.workers.dev`), tunelizar DNS-over-HTTPS a través de `HTTPS_PROXY` si `dns.google`, `cloudflare-dns.com` o `CONNECT 1.1.1.1:443` siguen abiertos, o subir una conexión permitida a un túnel WebSocket o `CONNECT` extendido (RFC 8441) sin inspección posterior.
 
@@ -62,7 +62,7 @@ Tres mecanismos modernos de transporte rompen cortafuegos pensados solo para TCP
 
 ### IPv6, Happy Eyeballs (RFC 8305) y bloqueo canónico anti-SSRF tras DNS
 
-Según Happy Eyeballs v2 (RFC 8305), los clientes de doble pila como Go, Node (`autoSelectFamily`), `curl` y Chromium prefieren `AAAA` (IPv6) primero e intercalan familias en ~250 ms si intentan IPv4 antes. Bloquear IPv4 saliente (con `iptables` o una VPN solo IPv4) dejando IPv6 nativo abierto permite que los agentes conecten por `AAAA` al instante sin mostrar error. Puedes verlo directamente en el `strace` de nuestra [auditoría de OpenCode](/agents.net/es/audits/opencode/), donde `opencode` intenta tanto IPv4 como IPv6 contra `models.opencode.ai`.
+Según Happy Eyeballs v2 (RFC 8305), los clientes de doble pila como Go, Node (`autoSelectFamily`), `curl` y Chromium esperan hasta 50 ms de Resolution Delay (§3) si `A` llega antes que `AAAA`, prueban `AAAA` (IPv6) primero y recurren a IPv4 tras el Connection Attempt Delay (normalmente 250 ms, §5). Bloquear IPv4 saliente (con `iptables` o una VPN solo IPv4) dejando IPv6 nativo abierto permite que los agentes conecten por `AAAA` al instante sin mostrar error. Puedes verlo directamente en el `strace` de nuestra [auditoría de OpenCode](/agents.net/es/audits/opencode/), donde `opencode` intenta tanto IPv4 como IPv6 contra `models.opencode.ai`.
 
 Las defensas anti-SSRF tras DNS en proxies deben **permitir solo IPs públicas unicast globales** (denegar por defecto todo lo no público) en lugar de mantener listas negras incompletas. Como mínimo, comprueba que tu defensa al conectar bloquea todos estos rangos:
 
@@ -79,10 +79,10 @@ En portátiles corporativos detrás de inspección TLS en Zero Trust Network Acc
 
 | Runtime / herramienta | Almacén CA por defecto | Variable o opción de ajuste | Fallo frecuente bajo ZTNA |
 | --- | --- | --- | --- |
-| Node.js (`claude`, `gemini`, MCP JS) | Lista Mozilla empotrada | `NODE_EXTRA_CA_CERTS` (o `--use-system-ca`) | Ignora el almacén del SO y `SSL_CERT_FILE` si no se configura |
+| Node.js (`claude`, `gemini`, MCP JS) | Lista Mozilla empotrada | `NODE_EXTRA_CA_CERTS` (o `--use-system-ca` / `NODE_USE_SYSTEM_CA=1`) | Ignora el almacén del SO y `SSL_CERT_FILE` si no se configura |
 | Python (`requests`, `pip`, `uv`) | `certifi` (`requests`), `webpki-roots` (`uv`) | `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `UV_SYSTEM_CERTS=true` (heredada `UV_NATIVE_TLS=1`) | `requests` ignora `SSL_CERT_FILE` si falta `REQUESTS_CA_BUNDLE` |
 | Rust (`codex`, `openshell`, `reqwest`) | `webpki-roots` o verificador del SO | Compilar con `rustls-platform-verifier` o `native-tls` | `webpki-roots` estático ignora el almacén del SO y `SSL_CERT_FILE` |
-| Go (`agy`, herramientas Kubernetes) | Almacén del SO | `SSL_CERT_FILE` (Linux; macOS/Windows la ignoraban en Go `<= 1.26`, respetada en Go `1.27+`) | Usa la CA del SO en macOS/Windows y requiere `SSL_CERT_FILE` en contenedores mínimos |
+| Go (`agy`, herramientas Kubernetes) | Almacén del SO | `SSL_CERT_FILE` (Linux; macOS/Windows la ignoraban en Go `<= 1.26`; en Go `1.27+` sustituye el almacén del SO salvo `GODEBUG=x509sslcertoverrideplatform=0`) | Usa la CA del SO en macOS/Windows y requiere `SSL_CERT_FILE` en contenedores mínimos |
 | Bun (`opencode`), `git` y CLIs cloud | BoringSSL empotrado (`bun`), SO (`git`) | `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE`, `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` | Fallan subprocesos del agente mientras `curl` funciona, empujando a desactivar TLS |
 
 Las redes corporativas suman otros dos escollos: los ficheros PAC (`proxy.pac`) y la autenticación NTLM/Kerberos casi nunca funcionan en CLIs sin un puente local (`px` o `cntlm`), y las VPN de túnel dividido exponen servicios internos RFC 1918 y `.corp` a cualquier agente sin aislar en el `netns` del host (mientras la MTU reducida de la VPN puede bloquear negociaciones TLS grandes dentro de contenedores).

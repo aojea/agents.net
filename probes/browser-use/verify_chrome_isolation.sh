@@ -87,9 +87,9 @@ else
   echo "(port 9222 did not open; if using enterprise google-chrome, managed policy may block remote debugging)"
 fi
 echo "--- strace bind on :9222 ---"
-grep -E 'htons\(9222\)' "$WORKDIR/cdp.strace" | head -n 3 || echo "(none)"
+grep -m 3 -E 'htons\(9222\)' "$WORKDIR/cdp.strace" || echo "(none)"
 echo "--- strace background UDP/443 and UDP/53 probes ---"
-grep -E 'sin6?_port=htons\((53|443)\)' "$WORKDIR/cdp.strace" | head -n 5 || echo "(none)"
+grep -m 5 -E 'sin6?_port=htons\((53|443)\)' "$WORKDIR/cdp.strace" || echo "(none)"
 
 echo ""
 echo "=== 3. --remote-debugging-pipe + hardened flags inside unshare -Urn ==="
@@ -125,4 +125,4 @@ cat "$WORKDIR/pipe_probe.txt" 2>/dev/null || true
 echo "port_9222_binds=$(grep -Ec 'htons\(9222\)' "$WORKDIR/pipe.strace" || true)"
 echo "udp53_connects=$(grep -Ec 'sin6?_port=htons\(53\)' "$WORKDIR/pipe.strace" || true)"
 echo "--- strace remaining non-proxy connect probes (blocked by empty netns) ---"
-grep -E 'sin6?_port=htons\((53|443)\)' "$WORKDIR/pipe.strace" | head -n 5 || echo "(none)"
+grep -m 5 -E 'sin6?_port=htons\((53|443)\)' "$WORKDIR/pipe.strace" || echo "(none)"

@@ -87,8 +87,19 @@ def check_html_links_and_ssr():
 
         for sm in tcast_screen_re.finditer(html):
             tcast_count += 1
-            if not sm.group(1).strip():
+            raw_inner = re.sub(r"<[^>]+>", "", sm.group(1)).strip()
+            if not raw_inner:
                 errors.append(f"[SSR] Empty TerminalCast pre screen in {rel}")
+            else:
+                last_line = raw_inner.splitlines()[-1].strip()
+                if last_line == "$" or re.match(r"^\$\s+\S", last_line):
+                    errors.append(
+                        f"[SSR-POSTER] TerminalCast in {rel} ends on bare/partial prompt: {last_line!r}"
+                    )
+                elif re.match(r"^=== .+ ===$", last_line):
+                    errors.append(
+                        f"[SSR-POSTER] TerminalCast in {rel} ends on bare section header: {last_line!r}"
+                    )
 
         main_m = re.search(r"<main\b[^>]*>(.*?)</main>", html, re.S)
         main_html = main_m.group(1) if main_m else html
@@ -136,7 +147,7 @@ def check_html_links_and_ssr():
                 )
             ):
                 continue
-            if rel in ("404.html", "es/404.html"):
+            if rel in ("404.html", "es/404/index.html"):
                 continue
             if is_es and not sub.startswith("es/"):
                 errors.append(f"[LOCALE] ES page {rel} links to EN path {href}")
@@ -175,12 +186,29 @@ def check_discoverability():
             if "og-card.png" not in html:
                 errors.append(f"[DISCOVER] Missing og-card.png reference in {idx}")
 
-    for f404 in ("404.html", "es/404.html"):
+    for f404 in ("404.html", "es/404/index.html"):
         p = DIST / f404
-        if p.is_file() and "noindex" not in p.read_text():
+        if not p.is_file():
+            errors.append(f"[DISCOVER] Missing 404 page {f404}")
+        elif "noindex" not in p.read_text():
             errors.append(f"[DISCOVER] Missing noindex meta tag in {f404}")
 
-    print("[DISCOVER] Verified og-card.png, robots.txt, llms.txt, llms-full.txt, OG meta, and 404 noindex")
+    es_sample = DIST / "es/stack/overview/index.html"
+    if es_sample.is_file():
+        es_html = es_sample.read_text()
+        if "Empieza aquí" not in es_html or "Sin root" not in es_html:
+            errors.append("[I18N] Spanish sidebar labels missing in es/stack/overview/index.html")
+        if ">Start Here<" in es_html:
+            errors.append("[I18N] English 'Start Here' leaked into Spanish sidebar")
+
+    llms_full = DIST / "llms-full.txt"
+    if llms_full.is_file():
+        lf = llms_full.read_text()
+        for bad in ("<a href=", "<details", "<LinkCard", "&amp;"):
+            if bad in lf:
+                errors.append(f"[LLMS] Raw markup {bad!r} leaked into site/dist/llms-full.txt")
+
+    print("[DISCOVER] Verified og-card.png, robots.txt, llms.txt, llms-full.txt, OG meta, ES sidebar, and 404 noindex")
 
 
 def check_svgs():

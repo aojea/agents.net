@@ -111,12 +111,24 @@ curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/anthropic/v1/message
   | tr -d '\r' | grep -E '^(HTTP/|authorization failed)'
 
 echo
-echo "=== 3. Flow 3 tool (web_fetch) -> gateway CEL rule blocks locally ==="
+echo "=== 3. Flow 3 tools (web_fetch, web_fetch_20250910, mcp_servers) & /batches -> blocked locally ==="
 curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/anthropic/v1/messages" \
   -H "Authorization: Bearer sandbox-demo-token" \
   -H "Content-Type: application/json" \
   -d '{"model":"claude-sonnet-4-5","max_tokens":1,"tools":[{"type":"web_fetch"}],"messages":[{"role":"user","content":"hi"}]}' \
   | tr -d '\r' | grep -E '^(HTTP/|authorization failed)'
+echo -n "dated web_fetch_20250910 -> HTTP "
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:${PORT}/anthropic/v1/messages" \
+  -H "Authorization: Bearer sandbox-demo-token" -H "Content-Type: application/json" \
+  -d '{"model":"claude-sonnet-4-5","max_tokens":1,"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}],"messages":[{"role":"user","content":"hi"}]}'
+echo -n "top-level mcp_servers -> HTTP "
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:${PORT}/anthropic/v1/messages" \
+  -H "Authorization: Bearer sandbox-demo-token" -H "Content-Type: application/json" \
+  -d '{"model":"claude-sonnet-4-5","max_tokens":1,"mcp_servers":[{"type":"url","url":"https://mcp.example"}],"messages":[{"role":"user","content":"hi"}]}'
+echo -n "alternate /v1/messages/batches -> HTTP "
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:${PORT}/anthropic/v1/messages/batches" \
+  -H "Authorization: Bearer sandbox-demo-token" -H "Content-Type: application/json" \
+  -d '{}'
 
 echo
 echo "=== 4. Anthropic virtual origin -> real api.anthropic.com:443 sees injected x-api-key ==="
@@ -127,12 +139,16 @@ curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/anthropic/v1/message
   | tr -d '\r' | grep -iE '^(HTTP/|server:|request-id:|\{)'
 
 echo
-echo "=== 5a. Gemini Flow 3 (google_search) -> gateway CEL rule blocks locally ==="
+echo "=== 5a. Gemini Flow 3 (google_search & camelCase urlContext) -> blocked locally ==="
 curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse" \
   -H "Authorization: Bearer sandbox-demo-token" \
   -H "Content-Type: application/json" \
   -d '{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"google_search":{}}]}' \
   | tr -d '\r' | grep -E '^(HTTP/|authorization failed)'
+echo -n "camelCase urlContext -> HTTP "
+curl --noproxy '*' -sS -o /dev/null -w "%{http_code}\n" -X POST "http://127.0.0.1:${PORT}/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse" \
+  -H "Authorization: Bearer sandbox-demo-token" -H "Content-Type: application/json" \
+  -d '{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"urlContext":{}}]}'
 
 echo
 echo "=== 5b. Gemini virtual origin -> real generativelanguage.googleapis.com:443 echoes injected x-goog-api-key ==="
@@ -144,7 +160,7 @@ curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/gemini/v1beta/models
 
 echo
 echo "=== 6. Bedrock virtual origin -> real bedrock-runtime.us-east-1.amazonaws.com:443 receives gateway SigV4 ==="
-curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/bedrock/model/anthropic.claude-sonnet-4/converse-stream" \
+curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/bedrock/model/anthropic.claude-sonnet-4-5-v1:0/converse-stream" \
   -H "Authorization: Bearer sandbox-demo-token" \
   -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":[{"text":"hi"}]}]}' \
@@ -153,3 +169,13 @@ curl --noproxy '*' -sS -i -X POST "http://127.0.0.1:${PORT}/bedrock/model/anthro
 echo
 echo "=== 7. Real agentgateway access log (local 0ms denials vs real TLS upstreams) ==="
 grep -E 'request gateway=' "${WORKDIR}/agw.log" | sed -E 's/^[^ ]+\t//'
+
+for expected in \
+  "endpoint=api.anthropic.com:443" \
+  "endpoint=generativelanguage.googleapis.com:443" \
+  "endpoint=bedrock-runtime.us-east-1.amazonaws.com:443"; do
+  if ! grep -q "${expected}" "${WORKDIR}/agw.log"; then
+    echo "ERROR: expected live upstream ${expected} not found in agentgateway access log" >&2
+    exit 1
+  fi
+done

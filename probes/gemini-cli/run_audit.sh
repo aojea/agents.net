@@ -33,7 +33,21 @@ echo "node_version: $(node --version)"
 echo "gemini_version: $(run_gemini --version)"
 
 echo
-echo "=== 1. Non-interactive prompt pointed at local mock API under strace ==="
+echo "=== 1a. Untrusted directory protection (zero network calls without --skip-trust) ==="
+mkdir -p "${WORKDIR}/home/.gemini" "${WORKDIR}/untrusted" "${WORKDIR}/proj"
+(
+  cd "${WORKDIR}/untrusted"
+  HOME="${WORKDIR}/home" \
+  XDG_CONFIG_HOME="${WORKDIR}/home/.config" \
+  GEMINI_API_KEY="dummy-audit-api-key" \
+  timeout -k 2 10 strace -f -e trace=connect -o "${WORKDIR}/untrusted.strace" \
+    "${GEMINI_CMD[@]}" -p "say ok" </dev/null > "${WORKDIR}/untrusted.out" 2>&1 || true
+)
+head -n 5 "${WORKDIR}/untrusted.out" || true
+echo "untrusted_inet_connects=$(grep -Ec 'sa_family=AF_INET6?' "${WORKDIR}/untrusted.strace" || true)"
+
+echo
+echo "=== 1b. Non-interactive prompt pointed at local mock API under strace ==="
 python3 "${SCRIPT_DIR}/mock_gemini.py" --port-file "${WORKDIR}/mock.port" --log-file "${WORKDIR}/mock.log" > "${WORKDIR}/mock.out" 2>&1 &
 MOCK_PID=$!
 for _ in $(seq 1 40); do
@@ -42,7 +56,6 @@ for _ in $(seq 1 40); do
 done
 MOCK_PORT="$(cat "${WORKDIR}/mock.port")"
 
-mkdir -p "${WORKDIR}/home/.gemini" "${WORKDIR}/proj"
 cat > "${WORKDIR}/home/.gemini/settings.json" <<'JSON'
 {
   "security": {

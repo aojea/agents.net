@@ -21,7 +21,7 @@ In May and June 2026, Google moved free, Google AI Pro, and Ultra users from Nod
 
 ## Terminal replay
 
-<TerminalCast src="/casts/audit-antigravity.cast" title="Live audit of Google Antigravity CLI (agy v1.6.7)" posterSec={8.5} />
+<TerminalCast src="/casts/audit-antigravity.cast" title="Live audit of Google Antigravity CLI (agy v1.6.7)" posterSec={6.73} />
 
 ## Experiment 1. Cold startup and Stage 2 live authenticated `CONNECT` capture
 
@@ -59,11 +59,11 @@ Using the same Stage 2 `modelProvider: "gemini"` session with a host loopback tr
 | `/proc/<ppid>/environ AUDIT_DUMMY_SECRET` | `LEAKED` | `LEAKED` |
 | Sandbox loopback listeners (`ss -tlnp`) | Host listeners | `127.0.0.1:41853` (`users:(("exe",pid=1,fd=10))`) |
 
-Raw verbatim output recorded inside both runs:
+Raw verbatim output recorded inside both runs (UID redacted to match other audits):
 
 ```text
 # Default agy (without --sandbox): host netns, full internet + loopback + io_uring + 1 inherited socket FD
-proc_status: {'Uid': '1109611\t1109611\t1109611\t1109611', 'CapEff': '0000000000000000', 'NoNewPrivs': '0', 'Seccomp': '0'}
+proc_status: {'CapEff': '0000000000000000', 'NoNewPrivs': '0', 'Seccomp': '0'}
 netns: net:[4026531833]
 connect(AF_INET,SOCK_STREAM -> ('1.1.1.1', 443)): CONNECTED
 connect(AF_INET,SOCK_STREAM -> ('127.0.0.1', 18922)): CONNECTED
@@ -78,7 +78,7 @@ env AUDIT_DUMMY_SECRET: PRESENT
 env GEMINI_API_KEY: PRESENT
 
 # With --sandbox: isolated netns + io_uring ENOSYS + 0 inherited FDs, yet AF_VSOCK/AF_UNIX allowed & secrets leaked
-proc_status: {'Uid': '1109611\t1109611\t1109611\t1109611', 'CapEff': '0000000000000000', 'NoNewPrivs': '1', 'Seccomp': '2'}
+proc_status: {'CapEff': '0000000000000000', 'NoNewPrivs': '1', 'Seccomp': '2'}
 netns: net:[4026533574]
 connect(AF_INET,SOCK_STREAM -> ('1.1.1.1', 443)): FAILED (ENETUNREACH: Network is unreachable)
 connect(AF_INET,SOCK_STREAM -> ('127.0.0.1', 18923)): FAILED (ECONNREFUSED: Connection refused)
@@ -95,11 +95,17 @@ lo               UNKNOWN        127.0.0.1/8 ::1/128
 LISTEN 0      4096       127.0.0.1:41853      0.0.0.0:*    users:(("exe",pid=1,fd=10))
 ```
 
-Tracing `agy --sandbox` with `strace -f -e trace=execve,prctl,seccomp,ioctl` showed how the Linux sandbox builds its filters and handles `seccomp_unotify` notifications:
+Tracing `agy --sandbox` under `strace` showed how the Linux sandbox builds its filters and handles `seccomp_unotify` notifications:
+
+```bash
+strace -f -e trace=execve,prctl,seccomp,ioctl \
+  agy --no-server --sandbox --settings '{"modelProvider":"gemini"}' \
+  --model "gemini-api://gemini-2.5-flash-lite" -p "Run: python3 probes/codex/socket_probe.py 18923"
+```
 
 ```text
 prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) = 0
-execve("/proc/self/exe", ["/tmp/agy-r2/antigravity"], ...)
+execve("/proc/self/exe", ["/usr/local/bin/agy"], ...)
 seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, {len=141, ...}) = 0
 seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, {len=114, ...}) = 14
 ioctl(14, SECCOMP_IOCTL_NOTIF_RECV, {..., data={nr=__NR_faccessat2, ...}}) = 0
@@ -154,7 +160,7 @@ Inspecting `agy --help` and subcommand help in `v1.6.7` shows a broad local and 
 
 ```bash
 AGY_BIN=/path/to/agy bash probes/antigravity-cli/run_audit.sh
-# Optional Stage 2 live authenticated + --sandbox strace capture (key never printed):
+# Optional Stage 2 live authenticated CONNECT + --sandbox socket_probe.py capture (key never printed):
 AGY_BIN=/path/to/agy GEMINI_API_KEY_FILE=/path/to/key bash probes/antigravity-cli/run_audit.sh
 ```
 

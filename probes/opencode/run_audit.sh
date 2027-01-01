@@ -34,7 +34,7 @@ sha256sum "${OPENCODE_BIN}" | awk '{print "opencode_sha256: " $1}'
 echo
 echo "=== 1. opencode serve default bind, auto-generated auth, and CORS ==="
 SERVE_PORT=40961
-"${OPENCODE_BIN}" serve --port "${SERVE_PORT}" > "${WORKDIR}/serve.log" 2>&1 &
+"${OPENCODE_BIN}" serve --port "${SERVE_PORT}" --print-logs > "${WORKDIR}/serve.log" 2>&1 &
 SRV_PID=$!
 for _ in $(seq 1 50); do
   if curl --noproxy '*' -sS --max-time 1 "http://127.0.0.1:${SERVE_PORT}/global/health" >/dev/null 2>&1; then
@@ -42,6 +42,9 @@ for _ in $(seq 1 50); do
   fi
   sleep 0.2
 done
+
+echo "--- serve startup log (auto-generated password) ---"
+head -n 5 "${WORKDIR}/serve.log" || true
 
 echo "--- listening socket (ss -tlnp) ---"
 ss -tlnp 2>/dev/null | grep "${SERVE_PORT}" || true

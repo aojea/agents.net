@@ -13,7 +13,7 @@ Todas las auditorías de esta guía desembocan en los mismos dos problemas de fo
 1. Dentro de una máquina o un pod, las variables de entorno y los filtros `fetch` fallan en cuanto una herramienta abre un socket directo, ignora `HTTP_PROXY`, usa UDP 53 o toca `127.0.0.1` y el servidor de metadatos de la nube.
 2. Entre servicios y redes, las claves de API estáticas y los tokens OAuth amplios de usuario entregan a cualquier shell comprometido o subagente todo el radio de impacto del llamante.
 
-Separar el confinamiento en el nodo de la política L7 fuera del host y de la delegación por tarea entre redes mantiene cada pieza sencilla, intercambiable y auditable. Si prefieres ver primero los patrones neutrales de despliegue, alternativas del ecosistema, SLOs y respuesta a incidentes, lee [Topologías de referencia, ecosistema y operación](/agents.net/es/architecture/topologies-and-operations/). Este capítulo recorre una implementación abierta de referencia que combina [`aojea/agents.net`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) (confinamiento en dos niveles en Kubernetes) y [`google/agentmesh`](https://github.com/google/agentmesh) (identidad entre redes y atenuación offline con Biscuit).
+Separar el confinamiento en el nodo de la política L7 fuera del host y de la delegación por tarea entre redes mantiene cada pieza sencilla, intercambiable y auditable. Si prefieres ver primero los patrones neutrales de despliegue, opciones del ecosistema, conmutación en fallo cerrado, dimensionado SNAT/FinOps y esquemas SIEM, lee [Topologías de referencia, ecosistema y operación](/agents.net/es/architecture/topologies-and-operations/). Este capítulo recorre una implementación abierta de referencia que combina [`aojea/agents.net`](https://github.com/aojea/agents.net/blob/main/docs/architecture.md) (confinamiento en dos niveles en Kubernetes) y [`google/agentmesh`](https://github.com/google/agentmesh) (identidad entre redes y atenuación offline con Biscuit).
 
 ## Qué desplegar en servidores el próximo trimestre
 
@@ -46,7 +46,7 @@ El Nivel 1 se ejecuta en el nodo y constituye la única frontera de red del sand
 El Nivel 1 expone una de dos interfaces al sandbox según el tipo de carga:
 
 - Sockets locales de capacidad explícitos: para clientes que invocan APIs estructuradas (pasarelas LLM, servidores MCP, pares A2A), el host o hipervisor monta un socket `AF_UNIX` o un puerto `AF_VSOCK` dedicado por destino. Tener acceso a ese socket otorga la capacidad de llamar al servicio por HTTP o gRPC en claro sin pila IP ni DNS en el invitado.
-- Compatibilidad IP transparente: para herramientas sin modificar (`curl`, `git`, `pip`, scripts generados) que esperan sockets TCP/UDP normales, el Nivel 1 conecta una interfaz virtual privada (`TUN`, `TAP` o `virtio-net`) y bloquea en local las conexiones a IPs literales y el tráfico directo a puertos 53/853. Todos los flujos aprobados salen después por un túnel autenticado (`mTLS` HTTP/2 `CONNECT`, `connect-udp` RFC 9298 opcional y DoH RFC 8484) hacia el Nivel 2.
+- Compatibilidad IP transparente: para herramientas sin modificar (`curl`, `git`, `pip`, scripts generados) que esperan sockets TCP/UDP normales, el Nivel 1 conecta una interfaz virtual privada (`TUN`, `TAP` o `virtio-net`) y bloquea en local las conexiones a IPs literales y el tráfico directo a puertos 53/853. Todos los flujos aprobados salen después por un túnel autenticado (`mTLS` HTTP/2 `CONNECT`, MASQUE RFC 9297/9298/9484 `connect-udp` o `connect-ip` opcional y DoH RFC 8484) hacia el Nivel 2.
 
 Siguiendo la separación de privilegios de OpenSSH, `aojea/agents.net` aísla el análisis de paquetes crudos del sandbox en un proceso sin privilegios `kube-netstack` (filtro `seccomp` restringido a `AF_UNIX`, cero capacidades Linux, sin tokens del clúster ni claves mTLS), separado mediante `AF_UNIX SOCK_SEQPACKET` (`SCM_RIGHTS`) del controlador privilegiado `kube-net-driver`. Así ningún paquete generado por un agente no fiable entra en la pila de red del kernel del host (`conntrack`, `nf_tables`, tablas de rutas).
 
@@ -160,13 +160,8 @@ Conectar varios agentes entre clústeres, VPCs y portátiles introduce tres prob
 
 <CardGrid>
   <LinkCard
-    title="Topologías de referencia y operación"
-    description="Compara modelos desde portátiles hasta clústeres multirregión, junto con SLOs, capacidad y respuesta ante incidentes."
-    href="/agents.net/es/architecture/topologies-and-operations/"
-  />
-  <LinkCard
     title="Lista de seguridad y variables de entorno"
-    description="Aplica las listas para portátiles, CI y Kubernetes y revisa las variables de proxy, CA y URL base en cada motor."
+    description="Aplica las listas para portátiles, CI y Kubernetes y revisa las variables de proxy, CA y URL base en 13 runtimes."
     href="/agents.net/es/reference/security-checklist/"
   />
   <LinkCard
@@ -175,8 +170,15 @@ Conectar varios agentes entre clústeres, VPCs y portátiles introduce tres prob
     href="/agents.net/es/reference/standards-index/"
   />
   <LinkCard
+    title="Topologías de referencia y operación"
+    description="Compara modelos desde portátiles hasta clústeres multirregión, con conmutación en fallo cerrado, dimensionado SNAT/FinOps y esquemas SIEM."
+    href="/agents.net/es/architecture/topologies-and-operations/"
+  />
+  <LinkCard
     title="Lab 1. Namespaces vacíos y puentes"
     description="Comprueba namespaces de red vacíos y sockets de capacidad AF_UNIX en tu propio Linux sin root."
     href="/agents.net/es/labs/01-namespaces-and-sockets/"
   />
 </CardGrid>
+
+Siguiente: aplica la [Lista de seguridad y variables de entorno](/agents.net/es/reference/security-checklist/).

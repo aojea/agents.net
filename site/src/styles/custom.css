@@ -140,24 +140,55 @@
   }
 }
 
-@media (max-width: 45rem) {
-  .expressive-code pre > code {
-    padding-inline-end: 2.75rem;
-  }
+/* Prevent Spanish "Automático" / "Oscuro" truncation in theme selector */
+starlight-theme-select label,
+starlight-theme-select select {
+  --sl-select-width: 9.2em !important;
+}
+
+/* Tighten vertical gap between doc page H1 panel and body panel */
+.content-panel:first-of-type {
+  padding-block-end: 0.75rem;
+}
+
+.content-panel:nth-of-type(2) {
+  padding-block-start: 0.85rem;
+}
+
+/* Reserve top lane on untitled code blocks so the floating Copy button never covers code text */
+.expressive-code .frame:not(.has-title) pre {
+  padding-top: 2.35rem;
 }
 
 /* Crisp heading typography */
+main h1,
 .sl-markdown-content h1,
 .sl-markdown-content h2,
 .sl-markdown-content h3 {
   letter-spacing: -0.015em;
   font-weight: 600;
+  text-wrap: balance;
 }
 
-.sl-markdown-content h2 {
+/* Put H2 rule on Starlight's block wrapper so wrapped inline H2s never get sliced mid-line */
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  display: block;
   margin-top: 2.25rem;
   padding-bottom: 0.4rem;
   border-bottom: 1px solid var(--sl-color-gray-5);
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2 h2 {
+  margin-top: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.sl-markdown-content :is(h2, h3, h4) code {
+  font-size: 0.78em;
+  padding: 0.08em 0.3em;
+  border-radius: 0.25rem;
+  vertical-align: 0.04em;
 }
 
 /* Clean scrollable technical tables across desktop and mobile */
@@ -165,6 +196,7 @@
   display: block;
   max-width: 100%;
   overflow-x: auto;
+  scrollbar-width: thin;
   -webkit-overflow-scrolling: touch;
   font-size: 0.88rem;
   border-collapse: collapse;
@@ -180,9 +212,14 @@
   background: var(--sl-color-gray-6);
 }
 
+.sl-markdown-content th code {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 .sl-markdown-content th,
 .sl-markdown-content td {
-  min-width: 7.5rem;
+  min-width: 5.5rem;
 }
 
 .sl-markdown-content :is(th, td):first-child {
@@ -203,6 +240,10 @@
   font-size: 0.85em;
   padding: 0.12rem 0.32rem;
   border-radius: 0.25rem;
+}
+
+:root[data-theme='light'] :is(.diagram-figure figcaption, .sl-markdown-content th) code {
+  background: var(--sl-color-gray-5);
 }
 
 /* Technical diagram figure container */

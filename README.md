@@ -13,7 +13,7 @@ This branch combines three pieces that cross-reference each other:
 | Directory | Purpose | Local check |
 | --- | --- | --- |
 | `cmd/`, `pkg/`, `internal/`, `docs/` | Standalone Kubernetes two-tier isolation driver (`dra.agents.net`) and reference PEP/inbound gateway (`main` branch code) | `make test` |
-| `site/` | Bilingual (EN + `es-ES`) Starlight reference site: **How AI Agents Use the Network** (six traffic flows, threat model, OS isolation, DNS/TLS/proxies, MaaS, LLM gateways, ACP/MCP/A2A/PAP/UCP, browser/computer-use, identity, 5 Linux labs, 6 live platform audits, case studies, reference topologies, and checklists) | `cd site && npm ci && npm run build && python3 ../site/scripts/verify_site.py` |
+| `site/` | Bilingual (EN + `es-ES`) Starlight reference site: **How AI Agents Use the Network** (six traffic flows, threat model, OS isolation, DNS/TLS/proxies, MaaS, LLM gateways, ACP/MCP/A2A/PAP/UCP, browser/computer-use, identity, 5 Linux labs, 6 live platform audits, case studies, reference topologies, and checklists) | `cd site && npm ci && npm run build && python3 scripts/verify_site.py` |
 | `probes/` | Reproducible Linux verification scripts, eBPF probes, Go modules (`elfscan`, `artex-lab`, `a2a-biscuit`), and real gateway configs (see [`probes/README.md`](probes/README.md)) | `go test -race ./...` inside each module |
 
 Published documentation site:

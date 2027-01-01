@@ -1,6 +1,6 @@
 ---
 title: Modelo de amenazas y fronteras de confianza
-description: "Clases formales de adversarios, límites de la base de computación confiable (TCB), no-objetivos explícitos del aislamiento de red y correspondencia con marcos de gobierno."
+description: "Clases formales de adversarios, límites de la base de computación confiable (TCB), límites explícitos del aislamiento de red y correspondencia con marcos de gobierno."
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -11,7 +11,7 @@ Las reglas de red solo funcionan cuando dejas claro frente a quién te defiendes
 
 ## Cinco clases habituales de adversarios
 
-Los despliegues reales de agentes afrontan cinco perfiles distintos de amenaza. Cada perfil ataca una capa distinta de la pila y exige defensas específicas:
+Los despliegues reales de agentes afrontan de forma habitual cinco perfiles de amenaza (entre otros riesgos del ecosistema). Cada perfil ataca una capa distinta de la pila y exige defensas específicas:
 
 | Clase de adversario | Cómo entra el ataque | Flujos abusados | Qué lo detiene |
 | --- | --- | --- | --- |
@@ -27,13 +27,13 @@ Fíjate en la quinta fila: el confinamiento habitual del SO (`netns`, `seccomp`,
 
 Trata todo lo que dependa de salidas del modelo o paquetes de herramientas externos como zona no fiable:
 
-| Zona | Componentes | Puede guardar secretos reales? | Capacidad de red |
+| Zona | Componentes | ¿Puede guardar secretos reales? | Capacidad de red |
 | --- | --- | --- | --- |
 | Zona de ejecución no fiable | Salidas LLM, ejecutor del agente, subshells, servidores MCP locales `stdio`, renderizadores de navegador | No (solo tokens ficticios o credenciales atenuadas por tarea) | `loopback` o canal aislado `tun`/`AF_UNIX` hacia la frontera local; cero rutas directas a internet ni LAN |
 | Frontera de confinamiento en nodo (Nivel 1) | Kernel del host o VMM de microVM, `bwrap`/`seccomp`/Landlock, pila en espacio de usuario (`kube-netstack`), ganchos Cilium/Tetragon/eBPF | Sin claves API externas; solo identidad mTLS atestiguada por nodo hacia Nivel 2 | Media paquetes y sockets, descarta IPs literales y sella la identidad verificada de la carga |
 | Frontera externa de política e identidad (Nivel 2) | PEP de salida, pasarela LLM/MCP, SPIRE/IdP, KMS, SIEM externo | Sí (claves MaaS reales, federación STS/WIF, claves de firma) | Política antes del DNS, anti-SSRF al conectar, listas blancas L7, inyección de credenciales y registros inmutables |
 
-## Qué no resuelve el aislamiento de red (no-objetivos explícitos)
+## Qué no resuelve el aislamiento de red (límites explícitos)
 
 Incluso un `netns` vacío impecable junto a un PEP L7 externo deja abiertas cuatro vías de ataque. Déjalas por escrito en cualquier revisión de seguridad para combinar los controles de red con defensas de datos y aplicación:
 
@@ -53,7 +53,7 @@ Los equipos de seguridad y cumplimiento pueden vincular directamente los Seis Fl
 | Marco de referencia | Superficie de red agéntica | Dónde se verifica en esta guía |
 | --- | --- | --- |
 | NIST SP 800-207 (Arquitectura Zero Trust) | Sustituir la confianza implícita en la red del host (`HTTP_PROXY`, CIDR plano de Pods) por mTLS/SPIFFE por carga y PEPs externos | [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/), [Topologías y operación](/agents.net/es/architecture/topologies-and-operations/) |
-| OWASP Top 10 para LLM y agentes (inyección de prompt, agencia excesiva, cadena de suministro) | Confinamiento de Flujos 2/3, listas blancas L7 del Flujo 3, fijado de esquemas MCP, atenuación offline con Biscuit | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/), [Protocolos de agentes](/agents.net/es/stack/agent-protocols/), [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
-| MITRE ATLAS (exfiltración vía servicios de IA, inyección de prompt, envenenamiento de herramientas) | Cortar `web_fetch` en nube, túneles en etiquetas DNS, SSRF hacia IMDS y cambios maliciosos en servidores MCP | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/), [La DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/), [Checklist de seguridad](/agents.net/es/reference/security-checklist/) |
+| OWASP Top 10 para LLM (`LLM01` inyección de prompt, `LLM03` cadena de suministro, `LLM06` agencia excesiva) y agentes (`ASI01` a `ASI04`) | Confinamiento de Flujos 2/3, listas blancas L7 del Flujo 3, fijado de esquemas MCP, atenuación offline con Biscuit | [Pasarelas LLM](/agents.net/es/stack/llm-gateways/), [Protocolos de agentes](/agents.net/es/stack/agent-protocols/), [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) |
+| MITRE ATLAS (`AML.T0051` inyección de prompt, `AML.T0086` exfiltración mediante herramientas de agente, `AML.T0110` envenenamiento de herramientas) | Cortar `web_fetch` en nube, túneles en etiquetas DNS, SSRF hacia IMDS y cambios maliciosos en servidores MCP | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/), [La DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/), [Lista de seguridad](/agents.net/es/reference/security-checklist/) |
 
 Siguiente: revisa las primitivas del kernel que construyen el confinamiento de Nivel 1 en [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/).

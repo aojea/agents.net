@@ -40,7 +40,7 @@ const rows: Row[] = [
     discovery2: 'protected-resource (9728)',
     authn1: 'OAuth 2.1 + PKCE (S256)',
     authn2: 'CIMD / DCR (RFC 7591)',
-    authz1: isEs ? 'Pin aud RFC 8707' : 'RFC 8707 resource/aud',
+    authz1: isEs ? 'Fijar aud RFC 8707' : 'RFC 8707 resource/aud',
     authz2: isEs ? 'Sin reenvío de tokens' : 'No token passthrough',
   },
   {
@@ -50,7 +50,7 @@ const rows: Row[] = [
     bg: 'var(--diag-teal-bg)',
     discovery1: '/.well-known/',
     discovery2: 'agent-card.json (JWS)',
-    authn1: 'OAuth/OIDC · mTLS ·',
+    authn1: 'OAuth/OIDC · mTLS',
     authn2: 'Bearer Biscuit / API key',
     authz1: isEs ? 'Biscuit offline · auth req.' : 'Offline Biscuit · auth req.',
     authz2: isEs ? 'SSRF en webhooks push' : 'Push webhook SSRF pin',

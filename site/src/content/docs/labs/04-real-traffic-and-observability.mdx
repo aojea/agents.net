@@ -35,7 +35,7 @@ Background reading: [How to audit any agent](/agents.net/audits/methodology/) (f
 
 ## Terminal replay
 
-<TerminalCast src="/casts/lab-04-observability.cast" title="Lab 4. strace blind spots and 30-sslsniff uprobe linkage check" posterSec={3.4} />
+<TerminalCast src="/casts/lab-04-observability.cast" title="Lab 4. strace blind spots and 30-sslsniff coverage" posterSec={4.12} />
 
 ## Step 1. Prove `PR_SET_DUMPABLE=0` and `yama.ptrace_scope` block `strace -p`
 
@@ -78,12 +78,12 @@ Any evasive binary, anti-cheat module, or malicious MCP package can defeat `stra
 
 Projects like [`eunomia-bpf/30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md) attach eBPF `uprobe` and `uretprobe` hooks to `SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex`, `gnutls_record_send`/`recv`, and NSS `PR_Write`/`PR_Read` (requiring `CAP_BPF` and `CAP_PERFMON`). That lets you read plaintext TLS buffers (HTTP/1.1, OAuth tokens, and API payloads; decoding binary HTTP/2 frames requires an HTTP/2 parser such as `ecapture`) during a Stage 2 real session without injecting a MITM CA certificate or breaking TLS pinning.
 
-Section 3 of `verify_blindspots.sh` inspects `DT_NEEDED` entries safely with `readelf -d` (never executing untrusted binaries via `ldd`) across `curl`, distro `node` (used by `gemini-cli` and `srt`), `codex`, `opencode`, and `openshell`:
+Section 3 of `verify_blindspots.sh` inspects direct and 1-hop transitive `DT_NEEDED` entries safely with `readelf -d` and `ldconfig -p` (never executing untrusted binaries via `ldd`) across `curl`, distro `node` (used by `gemini-cli` and `srt`), `codex`, `opencode`, and `openshell`:
 
 | Binary tested | ELF / TLS library linkage | `30-sslsniff` (`libssl.so` uprobe) |
 | --- | --- | --- |
-| `/usr/bin/curl` | Dynamically linked to `libssl.so.3` | Covered (plaintext captured) |
-| `/usr/bin/node` (distro Node 24) | Dynamically linked to `libssl.so.3` | Covered (plaintext captured) |
+| `/usr/bin/curl` | Dynamically linked to `libssl.so.3` (via `libcurl.so.4`) | Covered (plaintext captured) |
+| `/usr/bin/node` (Debian/Ubuntu distro Node 24) | Dynamically linked to `libssl.so.3` (via `libnode.so.*`; upstream `nodejs.org` tarballs bundle OpenSSL statically) | Covered on distro builds (blind on statically bundled tarballs) |
 | `codex` (`v0.180.0`, musl) | `static-pie linked, stripped` (Rustls) | Blind (no `libssl.so`, no symbols) |
 | `opencode` (`v2.7.0`, Bun) | Dynamic ELF, zero `libssl.so` / `SSL_write` symbols (bundled BoringSSL) | Blind to generic `libssl.so` hook |
 | `openshell` (`v0.1.15`, musl) | `static-pie linked, stripped` (Rustls) | Blind (no `libssl.so`, no symbols) |
