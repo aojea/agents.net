@@ -1,0 +1,84 @@
+# Local simulated ARTEX networking lab (zero internet traffic).
+#
+# Topology:
+#   wan_sim (10.89.10.0/24):
+#     - fake-target      10.89.10.30  (HTTPS target + TLS-abort trap on trap.target.lab)
+#     - egress-proxy     10.89.10.20  (HTTP CONNECT proxy; also 10.89.20.20 on confined_net)
+#     - unconfined-agent 10.89.10.10  (host/default-bridge agent with HTTPS_PROXY env var only)
+#   confined_net (10.89.20.0/24, internal: true - no direct route to wan_sim):
+#     - egress-proxy     10.89.20.20
+#     - confined-agent   10.89.20.10  (exact same buggy webfetch binary, L3-confined)
+services:
+  fake-target:
+    image: artex-lab-sim:local
+    command: ["-mode", "target", "-listen", ":443", "-trap-sni", "trap.target.lab", "-s3-window", "500ms"]
+    networks:
+      wan_sim:
+        ipv4_address: 10.89.10.30
+
+  egress-proxy:
+    image: artex-lab-sim:local
+    command: ["-mode", "proxy", "-listen", ":8080"]
+    extra_hosts:
+      - "target.lab:10.89.10.30"
+      - "trap.target.lab:10.89.10.30"
+    networks:
+      wan_sim:
+        ipv4_address: 10.89.10.20
+      confined_net:
+        ipv4_address: 10.89.20.20
+
+  unconfined-agent:
+    image: artex-lab-sim:local
+    profiles: ["run"]
+    command:
+      - "-mode"
+      - "agent"
+      - "-label"
+      - "unconfined-agent"
+      - "-target-ip"
+      - "10.89.10.30"
+      - "-target-port"
+      - "443"
+      - "-trap-sni"
+      - "trap.target.lab"
+      - "-proxy-url"
+      - "http://10.89.10.20:8080"
+      - "-flow-split=true"
+    networks:
+      wan_sim:
+        ipv4_address: 10.89.10.10
+
+  confined-agent:
+    image: artex-lab-sim:local
+    profiles: ["run"]
+    command:
+      - "-mode"
+      - "agent"
+      - "-label"
+      - "confined-agent"
+      - "-target-ip"
+      - "10.89.10.30"
+      - "-target-port"
+      - "443"
+      - "-trap-sni"
+      - "trap.target.lab"
+      - "-proxy-url"
+      - "http://10.89.20.20:8080"
+      - "-flow-split=true"
+    networks:
+      confined_net:
+        ipv4_address: 10.89.20.10
+
+networks:
+  wan_sim:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.89.10.0/24
+  confined_net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.20.0/24

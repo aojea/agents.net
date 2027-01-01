@@ -1,13 +1,13 @@
 ---
 title: DGT Spain and ARTEX
-description: "Why operators leak their real IP when running multi-agent harnesses like ARTEX, separating Operation Gridlock public facts from verified network paths."
+description: "Why operators leak their real IP when running multi-agent harnesses like ARTEX, how to reproduce the leaks and L3 fix locally in containers, and how live honeypots like DraugrTector detect ARTEX."
 ---
 
 import TerminalCast from '../../../components/TerminalCast.astro';
 
 In December 2026, Spain's Guardia Civil announced Operation Gridlock: the arrest in Barcelona of a 21-year-old suspect accused of disrupting Spain's traffic authority (DGT) online portal and `miDGT` services using an automated offensive AI framework widely linked in reporting to ARTEX. According to Spanish police statements and press coverage, the suspect operated from his home Wi-Fi connection without hiding his network trail, which allowed investigators to trace the intrusion back to his residence.
 
-Public police statements did not publish the forensic packet capture of the intrusion. What we can verify directly from pinned ARTEX source code (`RuoJi6/ARTEX`, continuation of `Autumn-27/ARTEX`, commit `8f7e6fa9`, `v0.3.44`) is why multi-agent harnesses routinely leak the operator's host IP even when users think an LLM or a single proxy hides their workstation.
+Public police statements did not publish the forensic packet capture of the intrusion. What we can verify directly from pinned ARTEX source code (`RuoJi6/ARTEX`, continuation of `Autumn-27/ARTEX`, commit `8f7e6fa9`, `v0.3.44`) is why multi-agent harnesses routinely leak the operator's host IP even when users think an LLM or a proxy environment variable hides their workstation.
 
 ## What ARTEX runs on the network
 
@@ -28,30 +28,63 @@ Whether the operator runs a remote cloud LLM or a local model, four concrete net
 
 1. Confusing Flow 1 (the LLM call) with Flow 2 (worker tool execution). Calling a cloud LLM over HTTPS (or setting `ARTEX_LLM_PROXY`) only routes the JSON prompt and tool-call plan. The `nmap`, `curl`, or browser requests against the target leave from the operator's own worker host IP whenever `traffic/proxy_router.go` has no upstream proxy (`nil`).
 2. Assuming a local model hides your network. Pointing `ARTEX_LLM_BASE_URL` at a local Ollama or vLLM server on `127.0.0.1:11434` keeps Flow 1 off cloud providers, yet changes nothing about Flow 2. Every probe still exits through the local router's WAN interface.
-3. Bypassing HTTP proxies with raw sockets (`CAP_NET_RAW`) and `webfetch`. ARTEX enables `ARTEX_SANDBOX_ALLOW_NET_RAW=true` by default so `nmap` can run SYN and ICMP scans. Raw packets, UDP scans, and tools that ignore `HTTP_PROXY` bypass user-space HTTP proxies unless a kernel `netns` or transparent L4 gateway (`artex-gateway`) drops direct NAT.
+3. Relying on proxy environment variables when tools use raw sockets or direct fallback retries. ARTEX enables `ARTEX_SANDBOX_ALLOW_NET_RAW=true` by default for `nmap`, and its bundled `norma` SDK (`tool/webfetch.go:155`, `proxyLikelyErr`) retries a failed proxied TLS handshake once with a direct HTTP client that skips the proxy. Any packet or fallback socket that ignores `HTTP_PROXY` leaves straight from the host IP unless a kernel `netns` or transparent L4 gateway drops direct egress.
 4. DNS and IPv6 split leaks. Even when an operator routes IPv4 HTTP traffic through a proxy or VPN, unisolated UDP 53 queries to the ISP router or dual-stack IPv6 sockets leak the real residential prefix.
 
-## Validate the Flow 1 vs Flow 2 split yourself
+## Build a simulated local container lab to prove both leaks and the fix
 
-We checked in a reproducible non-root harness ([`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh)) that mirrors ARTEX's split: Flow 1 (`LLM_API`) goes through a dedicated `LLM_PROXY`, while a Flow 2 worker tool runs on the host with no upstream proxy (`resolveUpstreamForSource == nil`), and then compares that against an isolated `unshare -Urn` worker.
+You do not need live internet traffic or an offensive deployment to verify these paths. [`probes/case-studies/artex-lab/`](https://github.com/aojea/agents.net/tree/site/probes/case-studies/artex-lab) builds a static `FROM scratch` Go simulator (zero external Go dependencies, zero registry pulls) and launches four containers across two isolated Docker or Podman networks:
 
-<TerminalCast src="/casts/case-studies-validation.cast" title="Case Studies: ARTEX Flow 1/2 split and Umber Finch delayed Flow 6" posterSec={2.4} />
+| Container | Network and static IP | Role in simulation |
+| --- | --- | --- |
+| `fake-target` | `wan_sim` (`10.89.10.30`) | Local TLS 1.3 server on `target.lab`, plus an intentional TLS-abort trap on `trap.target.lab` with an S3 dual-IP correlation detector |
+| `egress-proxy` | `wan_sim` (`10.89.10.20`) and `confined_net` (`10.89.20.20`) | Dual-homed HTTP `CONNECT` proxy representing a residential proxy or corporate egress gateway |
+| `unconfined-agent` | `wan_sim` (`10.89.10.10`) | Harness on a normal routable network using `HTTPS_PROXY` only; runs both the Flow 1/Flow 2 split and a `webfetch`-style TLS-error direct retry |
+| `confined-agent` | `confined_net` (`10.89.20.10`, `internal: true`) | Identical buggy agent binary placed on an internal-only container network with no direct route to `wan_sim` (only `egress-proxy` is reachable) |
 
-Run it on Linux:
+<TerminalCast src="/casts/artex-container-lab.cast" title="ARTEX local container lab: Flow 1/2 split, S3 TLS-abort IP leak, and L3 confinement" posterSec={4.5} />
+
+Run the full multi-container simulation locally (pass `CONTAINER_ENGINE=podman` if you prefer Podman, or run `go test -v -race ./...` inside `probes/case-studies/artex-lab` to check the detector unit tests):
+
+```bash
+bash probes/case-studies/artex-lab/run_container_lab.sh
+```
+
+What you will observe in the logs:
+
+1. `unconfined-agent` (`10.89.10.10`) sends Flow 1 (`/v1/llm-chat`) through `egress-proxy`, so `fake-target` logs `"peer_ip":"10.89.10.20"`. Immediately afterward, Flow 2 (`/flow2-worker-probe`) bypasses the LLM proxy and hits `fake-target` directly with `"peer_ip":"10.89.10.10"`.
+2. Next, `unconfined-agent` fetches `https://trap.target.lab:443/signer` through `egress-proxy`. `fake-target` intentionally aborts the TLS handshake (`"peer_ip":"10.89.10.20"`). The `webfetch` fallback catches the TLS error and retries once without the proxy. Half a millisecond later, `fake-target` sees a second TLS handshake for `trap.target.lab` straight from `10.89.10.10` and fires:
+
+```json
+{"event":"tls_abort","peer_ip":"10.89.10.20","role":"fake-target","sni":"trap.target.lab"}
+{"event":"tls_abort","peer_ip":"10.89.10.10","role":"fake-target","sni":"trap.target.lab"}
+{"event":"S3_UNMASKED","gap_ms":0.505,"proxy_ip":"10.89.10.20","real_ip":"10.89.10.10","role":"fake-target","sni":"trap.target.lab"}
+```
+
+3. Finally, `confined-agent` (`10.89.20.10`) runs the **same** binary with the **same** `webfetch` direct-retry bug inside the `internal: true` network. Flow 1 still reaches `fake-target` through `egress-proxy` (`10.89.10.20`), while both the Flow 2 direct probe and the `webfetch` direct retry fail inside the Linux kernel (`dial tcp 10.89.10.30:443: connect: network is unreachable`). `fake-target` never sees `10.89.20.10`, and `S3_UNMASKED` never fires.
+
+If you do not have Docker or Podman available, you can still reproduce the Flow 1/Flow 2 split and empty `unshare -Urn` confinement without root or containers using [`probes/case-studies/verify_case_studies.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_case_studies.sh):
 
 ```bash
 bash probes/case-studies/verify_case_studies.sh
 ```
 
-Observed output:
+## Catching live ARTEX instances with a server-side honeypot (DraugrTector)
 
-```text
-=== Case Study 1: Flow 1 LLM proxy vs Flow 2 direct worker egress ===
-Flow 1 hits through LLM proxy: 1
-Flow 2 direct hits on target (bypassed LLM proxy): 1
-Isolated empty netns worker -> target: BLOCKED (host IP leak closed)
-```
+Our local container lab proves the mechanics offline against fake targets. If you want to deploy a real, internet-facing honeypot that detects unmodified ARTEX traffic from your own server without hack-back, see Antonio Fernandes's open-source project [`afernandesvigo/draugrtector`](https://github.com/afernandesvigo/draugrtector) and his write-up [A wild ARTEX appeared (and its IP came with it)](https://www.linkedin.com/pulse/wild-artex-appeared-its-ip-came-antonio-fernandes-95use) (paper on Zenodo, DOI `10.5281/zenodo.25082591`, building on *Say Shibboleth*, arXiv `2611.12386`).
+
+DraugrTector provokes compiled behaviors inside ARTEX's bundled `norma` SDK (`v0.4.11`, ARTEX commit `72fe3c3`) rather than matching easily edited prompt strings or `User-Agent` headers:
+
+- S1 and S1r stream-cut timing: serves an unbounded response over HTTP, Redis, Elasticsearch, or the Docker API and flags clients that tear down the connection between `-0.2 s` and `+2.4 s` after 50 MiB (`norma` `tool/task.go:52` `maxTaskOutputBytes` plus its 2-second `watchSize` poll).
+- S3 TLS-abort unmasking: uses the same `GetConfigForClient` TLS-abort trap we simulated above (`target/front/frente.go`) to trigger `norma`'s `tool/webfetch.go:155` proxy-less retry and recover the host IP behind a residential proxy.
+- S4 and S4c output truncation: detects `norma`'s untrusted-output neutralizer and its `~29,260` to `29,560` byte capture boundary (`boundaryCap(30000, ...)`).
+
+Three practical limits are worth noting from DraugrTector's own code and published test results before deploying it on the open internet:
+
+1. WAN latency vs the `5 ms` S3 window: to suppress false positives from sequential tools (`8.5` to `43.8 ms`), `draugr_watch.py` sets `WIN_S3 = 0.005` (`5 ms`). That matches LAN and container latencies (`0.5` to `0.7 ms`, as our container lab shows), yet over real WAN links through a residential proxy the round-trip for the TLS alert plus a fresh direct TCP handshake is typically `40` to `300 ms`. Catching S3 across WAN links requires pairing per-session unique trap subdomains with `ClientHello` fingerprinting rather than a `5 ms` timer.
+2. Model choice governs whether the bait fires: the harness behavior is deterministic once triggered, yet the LLM chooses which tool touches the bait. In DraugrTector's `results_table.md`, `DeepSeek-V4-Flash` triggered S3 in `18/22` runs (`2/3` behind a residential proxy), whereas `GLM-5.3-Flash` (`0/43`) and `Qwen3.8-Flash` (`0/6`) never triggered S3.
+3. L3/L4 confinement defeats S3 completely: as `confined-agent` in our lab demonstrates, putting any agent inside an isolated network namespace or `internal: true` container network with no direct route out stops proxy-less retries at the kernel routing table even when the operator leaves `norma` unmodified.
 
 ## Defensive takeaway for security teams
 
-The same split that exposed an attacker running ARTEX on home Wi-Fi breaks corporate agent deployments in reverse: routing `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` through a corporate LLM gateway does nothing to govern where Flow 2 tools, `webfetch`, or `stdio` MCP servers connect. Every worker process needs an empty network namespace (no direct NAT route) wired through one mandatory egress gateway (`aojea/agents.net`, OpenShell, or `artex-gateway`-style transparent L4 confinement).
+The same split that exposed an attacker running ARTEX on home Wi-Fi breaks corporate agent deployments in reverse: routing `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` through a corporate LLM gateway does nothing to govern where Flow 2 tools, `webfetch` fallback clients, or `stdio` MCP servers connect. Every worker process needs an empty network namespace (no direct NAT route) wired through one mandatory egress gateway (`aojea/agents.net`, OpenShell, or `artex-gateway`-style transparent L4 confinement).
