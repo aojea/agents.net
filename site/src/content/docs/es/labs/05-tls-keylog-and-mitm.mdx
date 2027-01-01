@@ -1,0 +1,149 @@
+---
+title: Lab 5. Principios de TLS 1.3, keyloggers eBPF y proxies MITM
+description: "Cómo funciona el secreto perfecto hacia adelante en TLS 1.3, cómo descifrar capturas reales de tcpdump con un keylogger eBPF sin cambiar certificados, qué hacen ssluprobe y eCapture, y cuándo hace falta un proxy MITM con CA propia."
+---
+
+import TlsInspectionModesDiagram from '../../../../components/diagrams/TlsInspectionModesDiagram.astro';
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+Lectura previa: [DNS, TLS y por qué fallan las variables de proxy](/agents.net/es/stack/dns-tls-and-proxies/) y [Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/).
+
+Captura una conexión TLS 1.3 con `tcpdump` y entrega a Wireshark la clave privada RSA o ECDSA del servidor. Wireshark seguirá mostrando texto cifrado.
+
+Eso sorprende a quien recuerda cómo se descifraba TLS 1.2 con intercambio de claves RSA. En TLS 1.3 (RFC 8446), toda negociación usa Diffie-Hellman efímero sobre curva elíptica (ECDHE). La clave del certificado del servidor solo firma la negociación para probar su identidad; nunca cifra las claves de sesión.
+
+## Cómo deriva las claves una sesión TLS 1.3
+
+Cada conexión TLS 1.3 construye claves simétricas nuevas en cuatro pasos:
+
+1. `ClientHello` envía en claro 32 bytes aleatorios (`client_random`), el nombre del servidor en SNI (salvo que haya Encrypted Client Hello activo) y una clave pública efímera (`KeyShare`).
+2. `ServerHello` responde con `server_random` y su propia `KeyShare` efímera. Ambos extremos calculan en local el secreto compartido ECDHE; ese secreto jamás viaja por la red.
+3. Ambos lados pasan el secreto compartido y el resumen de la negociación por HKDF (función de derivación de claves basada en HMAC) para obtener secretos independientes por sentido: `CLIENT_HANDSHAKE_TRAFFIC_SECRET` y `SERVER_HANDSHAKE_TRAFFIC_SECRET` (que cifran el certificado del servidor y los mensajes Finished), seguidos de `CLIENT_TRAFFIC_SECRET_0` y `SERVER_TRAFFIC_SECRET_0` (que cifran HTTP/1.1, HTTP/2, gRPC, WebSockets o QUIC), además de `EXPORTER_SECRET`.
+4. Con esos secretos se cifra cada registro TLS mediante AEAD (por ejemplo, `TLS_AES_256_GCM_SHA384` o `TLS_CHACHA20_POLY1305_SHA256`).
+
+Como cliente y servidor guardan en memoria esos secretos derivados, volcar cinco líneas de texto en el formato estándar NSS Key Log permite que Wireshark o `tshark` descifren el PCAP completo sin alterar un solo paquete ni cambiar ningún certificado:
+
+```text
+CLIENT_HANDSHAKE_TRAFFIC_SECRET <64-hex-client-random> <64-o-96-hex-secreto>
+SERVER_HANDSHAKE_TRAFFIC_SECRET <64-hex-client-random> <64-o-96-hex-secreto>
+CLIENT_TRAFFIC_SECRET_0         <64-hex-client-random> <64-o-96-hex-secreto>
+SERVER_TRAFFIC_SECRET_0         <64-hex-client-random> <64-o-96-hex-secreto>
+EXPORTER_SECRET                 <64-hex-client-random> <64-o-96-hex-secreto>
+```
+
+## Tres formas de inspeccionar tráfico TLS
+
+<TlsInspectionModesDiagram lang="es" />
+
+### Qué hace cada herramienta eBPF (`sslsniff`, `lbirchler/ssluprobe`, `ecapture`)
+
+Suelen meterse todas las herramientas eBPF de TLS en el mismo saco, pero siguen dos enfoques distintos:
+
+| Herramienta | Mecanismo | Qué captura | Dónde encaja y límites |
+| --- | --- | --- | --- |
+| [`eunomia-bpf/30-sslsniff`](https://github.com/eunomia-bpf/bpf-developer-tutorial/blob/main/src/30-sslsniff/README.md) | Uprobe de búfer en claro (`SSL_write`/`SSL_read`, GnuTLS, NSS) por nombre de símbolo dinámico | Bytes previos al cifrado en bibliotecas compartidas (`libssl.so.3`) | Rápido en `curl` y `node` del sistema; no decodifica tramas HTTP/2; ciego ante binarios estáticos o TLS empotrado |
+| [`lbirchler/ssluprobe`](https://github.com/lbirchler/ssluprobe) | Uprobe de búfer en claro (BCC) con soporte de direcciones directas `-s SYMBOL=ADDRESS` | Bytes previos al cifrado (texto o fichero, filtrado regex); no vuelca ficheros keylog | Muy útil si localizas el desplazamiento de `SSL_read`/`SSL_write` en un binario sin símbolos (`-s SSL_read=0x3DAF96`); captura búferes sueltos, no un PCAP descifrado |
+| [`gojue/ecapture`](https://github.com/gojue/ecapture) | Keylogger TLS con eBPF (`-m keylog` y `-m pcap` con bloque DSB de PCAPng) además de modo texto | Secretos de sesión en OpenSSL, BoringSSL, GnuTLS, NSS y `crypto/tls` de Go | Descifra capturas completas de `tcpdump` (HTTP/2, gRPC, WebSockets, QUIC) sin MITM; depende de desplazamientos de estructuras por versión en OpenSSL y BoringSSL |
+| [`probes/tls-inspection/go_tls_keylog.bt`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/go_tls_keylog.bt) | Keylogger eBPF mínimo sobre `crypto/tls.(*Config).writeKeyLog` usando `.gopclntab` | Líneas NSS Key Log estándar en cualquier binario Go (`ARTEX`, `agentmesh`, `kubectl`), incluso compilado con `-ldflags="-s -w"` y con `KeyLogWriter == nil` | Sin perseguir desplazamientos de structs porque Go pasa `(label, clientRandom, secret)` directo en registros; solo cubre binarios Go |
+
+### Sirve el keylogger con `tcpdump` para cualquier programa
+
+Casi para cualquier protocolo, pero con matices importantes según el runtime:
+
+- Por protocolo: en cuanto tienes el fichero NSS Key Log, `tshark` y Wireshark descifran HTTP/1.1, HTTP/2 (incluidas cabeceras HPACK), gRPC, WebSockets, MCP Streamable HTTP y QUIC (UDP 443) sin tocar certificados ni romper el fijado (TLS pinning).
+- Por runtime:
+  - Binarios Go (`ARTEX`, `agentmesh`): funciona de forma fiable aunque estén sin símbolos, porque Go conserva `.gopclntab` y llama a `(*Config).writeKeyLog` en cada negociación antes de comprobar `if c.KeyLogWriter == nil`.
+  - Node.js (`gemini-cli`, `srt`): incorpora de serie `NODE_OPTIONS="--tls-keylog=/tmp/node.keys"`, sin eBPF ni `root`.
+  - OpenSSL, GnuTLS o NSS dinámicos (`curl`, Python vía `_ssl.so`): funciona con `ecapture` en modo keylog (o `SSLKEYLOGFILE` en clientes que lo habilitan).
+  - BoringSSL empotrado (`opencode` / Bun, Electron / Claude Desktop): funciona mediante uprobes de keylog por desplazamiento (`ecapture` ajustado a la versión de BoringSSL).
+  - Rustls estático sin símbolos (`codex`, `openshell`): es el caso más difícil. Comprobamos en pruebas reales `codex-cli 0.180.0`, `opencode v2.7.0` y `openshell v0.1.15`: los tres contienen la cadena `SSLKEYLOGFILE` en sus bibliotecas TLS, pero los tres escribieron `0` bytes al arrancar con `SSLKEYLOGFILE` porque la aplicación no conecta `KeyLogFile` a su `ClientConfig`. Como Rust carece de ABI estable y de `.gopclntab`, poner un uprobe en `rustls` requiere los símbolos de depuración correspondientes (`codex-cli 0.180.0` lleva `.gnu_debuglink` apuntando a `codex.debug`), una compilación local sin strip desde el código abierto, o interceptar las funciones C de `aws-lc`.
+- Solo observación pasiva: un keylogger nunca bloquea una petición ni inyecta una clave de API. Si necesitas aplicar reglas L7 (`GET /repos/**`) o inyectar credenciales fuera del proceso (como OpenShell o `srt proxy --ca-fd`), necesitas un proxy MITM con CA privada.
+
+## Grabación de terminal
+
+<TerminalCast src="/casts/lab-05-tls-inspection.cast" title="Lab 5: keylog TLS 1.3 sin MITM, offset eBPF en Go sin símbolos y proxy MITM" posterSec={6.7} lang="es" />
+
+## Requisitos
+
+- Pasos 1 a 3 (sin `root`): Linux con `openssl`, `node`, `go`, `python3` y `curl` (~5 minutos)
+- Paso 4 (opcional, para eBPF en ejecución real y descifrado de PCAP): `sudo` (`CAP_BPF` + `CAP_PERFMON` para `bpftrace`, `CAP_NET_RAW` para `tcpdump`) y `tshark` o Wireshark
+
+## Paso 1. Ejecuta la batería local de keylog sin MITM y proxy MITM
+
+Ejecuta [`probes/tls-inspection/verify_tls_inspection.sh`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/verify_tls_inspection.sh):
+
+```bash
+bash probes/tls-inspection/verify_tls_inspection.sh
+```
+
+En la primera parte, Node.js se conecta a un servidor local TLS 1.3 real (`TLS_AES_256_GCM_SHA384`) con `NODE_OPTIONS="--tls-keylog=..."` y escribe los cinco tipos de secretos NSS Key Log sin tocar el certificado del servidor ni pasar por ningún proxy:
+
+```text
+node_response: {"tls_version": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384", "path": "/v1/responses", "authorization": "Bearer demo-keylog-token"}
+--- captured TLS 1.3 NSS Key Log labels ---
+SERVER_HANDSHAKE_TRAFFIC_SECRET client_random_hex_len=64 secret_hex_len=96
+EXPORTER_SECRET                 client_random_hex_len=64 secret_hex_len=96
+SERVER_TRAFFIC_SECRET_0         client_random_hex_len=64 secret_hex_len=96
+CLIENT_HANDSHAKE_TRAFFIC_SECRET client_random_hex_len=64 secret_hex_len=96
+CLIENT_TRAFFIC_SECRET_0         client_random_hex_len=64 secret_hex_len=96
+```
+
+Fíjate en las longitudes: `client_random` ocupa 32 bytes (`64` dígitos hexadecimales) y los secretos SHA-384 ocupan 48 bytes (`96` dígitos hexadecimales).
+
+## Paso 2. Calcula el desplazamiento del keylogger eBPF en un binario Go sin símbolos
+
+La segunda parte compila un cliente HTTPS en Go sin `.symtab` ni DWARF (`-ldflags="-s -w"`) y ejecuta [`probes/tls-inspection/find_go_uprobe_offset.go`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/find_go_uprobe_offset.go), que analiza `.gopclntab` usando solo la biblioteca estándar de Go (`debug/elf` y `debug/gosym`):
+
+```text
+has_symtab=false has_gopclntab=true
+symbol=crypto/tls.(*Config).writeKeyLog vaddr=0x58c720 file_offset=0x18c720
+bpftrace_cmd=sudo bpftrace probes/tls-inspection/go_tls_keylog.bt /tmp/.../stripped-go-agent 0x18c720
+```
+
+Por qué funciona [`probes/tls-inspection/go_tls_keylog.bt`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/go_tls_keylog.bt) aunque `KeyLogWriter` sea `nil`: `crypto/tls/common.go` invoca `(*Config).writeKeyLog(label, clientRandom, secret)` en cada negociación y comprueba `if c.KeyLogWriter == nil { return nil }` después de entrar en la función. En `linux/amd64` (ABI de registros de Go 1.17+), el uprobe al inicio de la función lee `label` en `bx`/`cx`, `clientRandom` en `di`/`si` y `secret` en `r9`/`r10` con `uptr(...)`, imprimiendo líneas NSS Key Log directamente por salida estándar.
+
+## Paso 3. Compáralo con un proxy MITM con CA propia
+
+La tercera parte levanta [`probes/tls-inspection/mitm_demo_proxy.py`](https://github.com/aojea/agents.net/blob/site/probes/tls-inspection/mitm_demo_proxy.py) con una CA raíz aparte (`AuditMitmProxy-CA`) y lanza dos peticiones `curl` a través de `https_proxy`:
+
+```text
+--- A: curl through MITM proxy WITHOUT trusting mitm-ca.crt ---
+curl: (60) SSL certificate OpenSSL verify result: unable to get local issuer certificate (20)
+
+--- B: curl through MITM proxy AFTER trusting mitm-ca.crt ---
+{"tls_version": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384", "path": "/v1/models", "authorization": "Bearer demo-mitm-token"}
+
+--- MITM proxy decrypted log ---
+{"connect": "localhost:46415", "decrypted_headers": ["GET /v1/models HTTP/1.1", "Host: localhost:46415", "User-Agent: curl/8.23.0", "Accept: */*", "Authorization: Bearer demo-mitm-token"]}
+```
+
+Si el cliente no confía en la CA del proxy (mediante `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` o el almacén del sistema), la verificación TLS corta la conexión (`curl: (60)`). Incluso instalando la CA, cualquier cliente con fijado de certificados, mTLS o raíces empotradas (`webpki-roots` en Rust) rechazará el proxy. Usa MITM cuando necesites bloquear rutas L7 o inyectar claves fuera del proceso; usa keylogger con `tcpdump` cuando quieras auditar tráfico real de Fase 2 sin alterar el cliente.
+
+## Paso 4. Descifra una captura real de `tcpdump` con el keylog (con `sudo`)
+
+En un Linux con `sudo` y `tshark` (o Wireshark), combina el keylogger eBPF con la captura aislada de `tcpdump` del Lab 4:
+
+```bash
+# Terminal 1: vuelca los secretos TLS de cualquier agente Go (p. ej. ARTEX o agentmesh)
+OFFSET=$(go run probes/tls-inspection/find_go_uprobe_offset.go /ruta/al/agente-go | sed -n 's/^.*file_offset=//p')
+sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /ruta/al/agente-go "$OFFSET" > /tmp/agent.keys
+
+# Terminal 2: captura el tráfico fuera del namespace del sandbox
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat eth0 /tmp/agent.pcap -- /ruta/al/agente-go
+
+# Descifra HTTP/1.1, HTTP/2, gRPC o QUIC sin MITM:
+tshark -r /tmp/agent.pcap -o tls.keylog_file:/tmp/agent.keys -Y 'http or http2'
+
+# O incrusta los secretos en un PCAPng autocontenido para abrirlo en Wireshark:
+editcap --inject-secrets tls,/tmp/agent.keys /tmp/agent.pcap /tmp/agent-decrypted.pcapng
+```
+
+## Verificación
+
+Ejecuta el script sin privilegios de administrador y comprueba que pasan las tres pruebas:
+
+```bash
+bash probes/tls-inspection/verify_tls_inspection.sh | grep -E 'CLIENT_TRAFFIC_SECRET_0|has_symtab=false|curl: \(60\)|demo-mitm-token'
+```
+
+Borra los ficheros temporales de claves al terminar (`rm -f /tmp/agent.keys /tmp/agent-decrypted.pcapng`): cualquiera que tenga el fichero keylog y el PCAP correspondiente puede descifrar todos los tokens y prompts de esa sesión.

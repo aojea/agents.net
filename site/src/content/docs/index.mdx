@@ -40,7 +40,7 @@ One prompt never equals one HTTPS request. An agent opens sockets across six dis
 ## Pick your starting point
 
 - CISO or security lead (5 min): read the [Platform Scorecard and laptop policy](/agents.net/audits/comparison/), the [real-world case studies](/agents.net/case-studies/dgt-artex/), and the [server and mesh roadmap](/agents.net/architecture/overview/).
-- Platform engineer (15 min): read [Six traffic flows](/agents.net/stack/overview/) and run [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) through [Lab 4](/agents.net/labs/04-real-traffic-and-observability/) on your own Linux host.
+- Platform engineer (15 min): read [Six traffic flows](/agents.net/stack/overview/) and run [Lab 1](/agents.net/labs/01-namespaces-and-sockets/) through [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/) on your own Linux host.
 - AppSec or network auditor (10 min): grab the Stage 1 mock and Stage 2 eBPF/`tcpdump` harnesses in [How to audit any agent](/agents.net/audits/methodology/) and check the individual platform reports in Part 3.
 
 ## Table of contents
@@ -63,6 +63,7 @@ One prompt never equals one HTTPS request. An agent opens sockets across six dis
 | [Lab 2. Proxy bypasses and DNS leaks](/agents.net/labs/02-proxies-dns-and-leaks/) | Trigger the uppercase `HTTP_PROXY` quirk in `curl`, bypass a proxy in one flag, and close UDP 53 | Linux, `curl`, `python3` (~4 min) |
 | [Lab 3. Secret-injecting boundaries](/agents.net/labs/03-credential-boundaries/) | Read a parent secret from `/proc/ppid/environ`, then move the key into an external proxy | Linux, `curl`, `python3` (~4 min) |
 | [Lab 4. `strace` blind spots, eBPF, and `tcpdump`](/agents.net/labs/04-real-traffic-and-observability/) | Prove `PR_SET_DUMPABLE=0` and `TracerPid` evasion, audit `30-sslsniff` TLS uprobe coverage, and capture Stage 2 traffic with `bpftrace` and `tcpdump` | Linux, `strace`, `ldd`, `python3` (+ optional `sudo` for eBPF/`tcpdump`) |
+| [Lab 5. TLS 1.3 keyloggers vs MITM proxies](/agents.net/labs/05-tls-keylog-and-mitm/) | Extract TLS 1.3 session secrets without MITM (Node `--tls-keylog` and a stripped Go `.gopclntab` eBPF keylogger) and contrast with a MITM CA proxy | Linux, `openssl`, `node`, `go`, `python3`, `curl` (~5 min) |
 
 ### Part 3. Live platform audits
 

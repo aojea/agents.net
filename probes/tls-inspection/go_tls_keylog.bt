@@ -1,0 +1,52 @@
+#!/usr/bin/env bpftrace
+/*
+ * eBPF TLS Keylogger for Go binaries on linux/amd64 (no MITM, no CA change,
+ * works on stripped -ldflags="-s -w" binaries and when KeyLogWriter == nil).
+ *
+ * Hooks crypto/tls.(*Config).writeKeyLog(label string, clientRandom, secret []byte)
+ * at function entry, BEFORE `if c.KeyLogWriter == nil { return nil }`.
+ *
+ * Go amd64 register ABI (Go 1.17+):
+ *   ax  = receiver (*tls.Config)
+ *   bx  = label.ptr,        cx  = label.len
+ *   di  = clientRandom.ptr, si  = clientRandom.len (32 bytes)
+ *   r8  = clientRandom.cap
+ *   r9  = secret.ptr,       r10 = secret.len (32 bytes SHA-256 or 48 bytes SHA-384)
+ *
+ * 1. Find the offset (even on a stripped binary):
+ *      go run probes/tls-inspection/find_go_uprobe_offset.go /path/to/go-binary
+ * 2. Run this keylogger and redirect to a keylog file for Wireshark/tshark:
+ *      sudo bpftrace -q probes/tls-inspection/go_tls_keylog.bt /path/to/go-binary 0x<file_offset> > /tmp/tls.keys
+ * 3. Decrypt an external tcpdump capture without MITM:
+ *      tshark -r /tmp/agent.pcap -o tls.keylog_file:/tmp/tls.keys -Y 'http or http2'
+ *
+ * Requires CAP_BPF + CAP_PERFMON (or root).
+ */
+
+uprobe:$1:$2
+{
+  $label_ptr = reg("bx");
+  $label_len = (uint64)reg("cx");
+  $cr_ptr    = reg("di");
+  $cr_len    = (uint64)reg("si");
+  $sec_ptr   = reg("r9");
+  $sec_len   = (uint64)reg("r10");
+
+  if ($label_len > 0 && $label_len <= 64 && $cr_len == 32 && ($sec_len == 32 || $sec_len == 48)) {
+    printf("%s ", str(uptr($label_ptr), $label_len));
+    // Print 32-byte client_random as 64 lowercase hex characters (NSS Key Log format).
+    $i = (uint64)0;
+    while ($i < 32) {
+      printf("%02x", *(uint8 *)uptr($cr_ptr + $i));
+      $i++;
+    }
+    printf(" ");
+    // Print 32-byte (AES-128/ChaCha20) or 48-byte (AES-256/SHA-384) traffic secret as hex.
+    $j = (uint64)0;
+    while ($j < $sec_len && $j < 48) {
+      printf("%02x", *(uint8 *)uptr($sec_ptr + $j));
+      $j++;
+    }
+    printf("\n");
+  }
+}

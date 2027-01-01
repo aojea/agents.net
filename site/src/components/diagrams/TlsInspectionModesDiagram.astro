@@ -1,0 +1,62 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const es = lang === 'es';
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 820 350" role="img" aria-label={es ? 'Tres formas de inspeccionar tráfico TLS 1.3: keylogger eBPF sin MITM, uprobes de búfer en claro y proxy MITM con CA propia' : 'Three ways to inspect TLS 1.3 traffic: eBPF keylogger without MITM, plaintext buffer uprobes, and MITM CA proxy'}>
+    <rect x="0" y="0" width="820" height="350" rx="8" fill="var(--diag-bg)" />
+
+    <!-- Top strip: TLS 1.3 handshake key derivation -->
+    <rect x="18" y="16" width="784" height="72" rx="6" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.4" />
+    <text x="34" y="38" fill="var(--diag-blue)" font-size="12" font-weight="600" class="mono">{es ? 'Principio TLS 1.3 (PFS): cada sesión deriva claves efímeras nuevas por ECDHE + HKDF' : 'TLS 1.3 principle (PFS): every handshake derives fresh ephemeral keys via ECDHE + HKDF'}</text>
+    <text x="34" y="58" fill="var(--diag-text)" font-size="11" class="mono">ClientHello (SNI + 32B client_random + KeyShare)  ->  HKDF  ->  CLIENT/SERVER_TRAFFIC_SECRET_0</text>
+    <text x="34" y="76" fill="var(--diag-muted)" font-size="10.5">{es ? 'La clave privada del servidor solo autentica el saludo; no descifra el tráfico grabado. Necesitas los secretos de sesión o terminar TLS.' : 'The server private key only signs the handshake; it cannot decrypt a PCAP. You need per-session secrets or TLS termination.'}</text>
+
+    <!-- Path A: Keylogger + tcpdump (non-MITM) -->
+    <rect x="18" y="106" width="248" height="226" rx="6" fill="var(--diag-emerald-bg)" stroke="var(--diag-emerald)" stroke-width="1.4" />
+    <text x="32" y="130" fill="var(--diag-emerald)" font-size="12.5" font-weight="600">{es ? 'A. Keylogger + tcpdump' : 'A. Keylogger + tcpdump'}</text>
+    <text x="32" y="148" fill="var(--diag-muted)" font-size="10.5" class="mono">{es ? 'Sin MITM / Sin cambiar CA' : 'No MITM / No CA change'}</text>
+    <text x="32" y="172" fill="var(--diag-text)" font-size="11">{es ? 'uprobe eBPF en writeKeyLog /' : 'eBPF uprobe on writeKeyLog /'}</text>
+    <text x="32" y="188" fill="var(--diag-text)" font-size="11">{es ? 'ssl_log_secret o --tls-keylog' : 'ssl_log_secret or --tls-keylog'}</text>
+    <text x="32" y="212" fill="var(--diag-text)" font-size="11" class="mono">tls.keys + agent.pcap</text>
+    <text x="32" y="228" fill="var(--diag-text)" font-size="11" class="mono">-> tshark / Wireshark</text>
+    <text x="32" y="256" fill="var(--diag-emerald)" font-size="10.5">{es ? '+ Descifra HTTP/1.1, HTTP/2,' : '+ Decrypts HTTP/1.1, HTTP/2,'}</text>
+    <text x="32" y="272" fill="var(--diag-emerald)" font-size="10.5">{es ? '  gRPC, WS y QUIC sin pinning' : '  gRPC, WS, QUIC; no pinning break'}</text>
+    <text x="32" y="294" fill="var(--diag-amber)" font-size="10.5">{es ? '- Solo lectura (no bloquea);' : '- Read-only (cannot block);'}</text>
+    <text x="32" y="310" fill="var(--diag-amber)" font-size="10.5">{es ? '  Rustls sin símbolos cuesta más' : '  stripped Rustls needs offsets'}</text>
+
+    <!-- Path B: Plaintext buffer uprobes -->
+    <rect x="286" y="106" width="248" height="226" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.4" />
+    <text x="300" y="130" fill="var(--diag-teal)" font-size="12.5" font-weight="600">{es ? 'B. Uprobes de búfer' : 'B. Buffer uprobes'}</text>
+    <text x="300" y="148" fill="var(--diag-muted)" font-size="10.5" class="mono">30-sslsniff / ssluprobe</text>
+    <text x="300" y="172" fill="var(--diag-text)" font-size="11">{es ? 'uprobe en SSL_write / SSL_read' : 'uprobe on SSL_write / SSL_read'}</text>
+    <text x="300" y="188" fill="var(--diag-text)" font-size="11">{es ? '(o -s SSL_read=0xOFFSET)' : '(or -s SSL_read=0xOFFSET)'}</text>
+    <text x="300" y="212" fill="var(--diag-text)" font-size="11" class="mono">{es ? 'Lee bytes antes de cifrar' : 'Reads bytes pre-encryption'}</text>
+    <text x="300" y="228" fill="var(--diag-text)" font-size="11" class="mono">{es ? 'directamente en memoria' : 'directly in user memory'}</text>
+    <text x="300" y="256" fill="var(--diag-teal)" font-size="10.5">{es ? '+ Rápido en curl / Node con' : '+ Fast on dynamic curl / Node'}</text>
+    <text x="300" y="272" fill="var(--diag-teal)" font-size="10.5">{es ? '  libssl.so.3; sin cambiar CA' : '  with libssl.so.3; no CA change'}</text>
+    <text x="300" y="294" fill="var(--diag-amber)" font-size="10.5">{es ? '- No decodifica tramas HTTP/2;' : '- Raw buffers (no HTTP/2 decode);'}</text>
+    <text x="300" y="310" fill="var(--diag-amber)" font-size="10.5">{es ? '  sin correlación TCP/PCAP' : '  no PCAP/network correlation'}</text>
+
+    <!-- Path C: MITM CA proxy -->
+    <rect x="554" y="106" width="248" height="226" rx="6" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.4" />
+    <text x="568" y="130" fill="var(--diag-amber)" font-size="12.5" font-weight="600">{es ? 'C. Proxy MITM con CA' : 'C. MITM CA proxy'}</text>
+    <text x="568" y="148" fill="var(--diag-muted)" font-size="10.5" class="mono">OpenShell / srt --ca-fd</text>
+    <text x="568" y="172" fill="var(--diag-text)" font-size="11">{es ? 'Termina TLS con CA privada' : 'Terminates TLS with private CA'}</text>
+    <text x="568" y="188" fill="var(--diag-text)" font-size="11">{es ? 'y re-cifra hacia el destino' : 'and re-encrypts upstream'}</text>
+    <text x="568" y="212" fill="var(--diag-text)" font-size="11" class="mono">SSL_CERT_FILE /</text>
+    <text x="568" y="228" fill="var(--diag-text)" font-size="11" class="mono">NODE_EXTRA_CA_CERTS</text>
+    <text x="568" y="256" fill="var(--diag-emerald)" font-size="10.5">{es ? '+ Único modo que bloquea L7' : '+ Only mode that enforces L7'}</text>
+    <text x="568" y="272" fill="var(--diag-emerald)" font-size="10.5">{es ? '  e inyecta claves fuera del hijo' : '  rules and injects API secrets'}</text>
+    <text x="568" y="294" fill="var(--diag-rose)" font-size="10.5">{es ? '- Rompe TLS pinning, mTLS y' : '- Breaks TLS pinning, mTLS, and'}</text>
+    <text x="568" y="310" fill="var(--diag-rose)" font-size="10.5">{es ? '  binarios con raíces empotradas' : '  binaries with bundled root CAs'}</text>
+  </svg>
+  <figcaption>
+    {es
+      ? 'Tres formas de inspeccionar TLS 1.3. El keylogger eBPF más tcpdump (A) observa cualquier protocolo sin tocar certificados; los uprobes de búfer (B) son rápidos sobre libssl dinámico o direcciones fijadas; el proxy MITM con CA (C) es necesario para bloquear peticiones L7 o inyectar credenciales.'
+      : 'Three ways to inspect TLS 1.3. An eBPF keylogger plus tcpdump (A) decrypts any protocol without touching certificates; plaintext buffer uprobes (B) are fast on dynamic libssl or known offsets; a MITM CA proxy (C) is required whenever you must block L7 routes or inject credentials.'}
+  </figcaption>
+</figure>

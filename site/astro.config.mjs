@@ -107,6 +107,11 @@ export default defineConfig({
               translations: { es: 'Lab 4: Límites de strace, eBPF y tcpdump' },
               slug: 'labs/04-real-traffic-and-observability',
             },
+            {
+              label: 'Lab 5: TLS Keyloggers vs MITM Proxies',
+              translations: { es: 'Lab 5: Keyloggers TLS frente a proxy MITM' },
+              slug: 'labs/05-tls-keylog-and-mitm',
+            },
           ],
         },
         {

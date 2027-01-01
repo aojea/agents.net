@@ -74,7 +74,7 @@ La tercera sección de `verify_blindspots.sh` ejecutó `ldd` sobre `curl`, el `n
 | `opencode` (`v2.7.0`, Bun) | ELF dinámico sin `libssl.so` ni símbolos `SSL_write` (BoringSSL empotrado) | Ciego al uprobe genérico de `libssl.so` |
 | `openshell` (`v0.1.15`, musl) | `static-pie linked, stripped` (Rustls) | Ciego (sin `libssl.so` ni símbolos) |
 
-Por eso los uprobes TLS de eBPF complementan muy bien a los proxies MITM en binarios OpenSSL, GnuTLS o Go (herramientas como `ecapture` cubren además `crypto/tls` de Go y desplazamientos concretos de BoringSSL), pero no sustituyen al trazado en el kernel ni a la captura externa de paquetes en clientes Rust estáticos o Bun.
+Por eso los uprobes por símbolo sobre `libssl.so` (`30-sslsniff`) solo cubren binarios dinámicos de OpenSSL, GnuTLS o NSS. Para inspeccionar binarios Go, BoringSSL o Rustls sin símbolos y sin montar un proxy MITM, pasa a uprobes por desplazamiento (`lbirchler/ssluprobe`) y keyloggers TLS con eBPF (`go_tls_keylog.bt` y `eCapture`) en el [Lab 5. Keyloggers TLS 1.3 frente a proxy MITM](/agents.net/es/labs/05-tls-keylog-and-mitm/).
 
 ## Paso 4. Atribuye sockets IPv4/IPv6 y llamadas `io_uring` con `bpftrace` (con `sudo`)
 

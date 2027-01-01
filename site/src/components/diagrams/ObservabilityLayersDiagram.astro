@@ -16,8 +16,8 @@ const es = lang === 'es';
 
     <!-- Layer 2: eBPF TLS uprobes -->
     <rect x="20" y="90" width="780" height="60" rx="6" fill="var(--diag-teal-bg)" stroke="var(--diag-teal)" stroke-width="1.3" />
-    <text x="36" y="114" fill="var(--diag-teal)" font-size="12.5" font-weight="600" class="mono">2. eBPF TLS uprobes (30-sslsniff / ecapture)</text>
-    <text x="36" y="134" fill="var(--diag-text)" font-size="11">{es ? 'Ve: TLS en claro sin CA MITM en curl y Node (libssl.so.3). Ciego a: Rustls/musl estático (codex, openshell) y BoringSSL empotrado (opencode).' : 'Sees: plaintext TLS without a MITM CA in curl and distro Node (libssl.so.3). Blind to: stripped static Rustls (codex, openshell) and bundled BoringSSL (opencode).'}</text>
+    <text x="36" y="114" fill="var(--diag-teal)" font-size="12.5" font-weight="600" class="mono">2. eBPF TLS uprobes (30-sslsniff / ssluprobe / ecapture keylog)</text>
+    <text x="36" y="134" fill="var(--diag-text)" font-size="11">{es ? 'Por símbolo (libssl.so.3): curl y Node. Por offset/keylog (.gopclntab, BoringSSL, debuginfo): descifra PCAP sin CA MITM.' : 'By symbol (libssl.so.3): curl and Node. By offset/keylog (.gopclntab, BoringSSL, debuginfo): decrypts PCAP without a MITM CA.'}</text>
 
     <!-- Layer 3: bpftrace kernel -->
     <rect x="20" y="162" width="780" height="60" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.3" />
