@@ -1,0 +1,81 @@
+---
+title: xAI Grok Build Trace Uploads
+description: "Network and source analysis of xAI's July 2026 Grok Build CLI v0.2.93 Git-bundle upload incident, verified against open-source xai-org/grok-build (2bdd1d6a): same-host storage multiplexing, remote settings precedence, and scrubber bypass."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import GrokStorageMultiplexDiagram from '../../../components/diagrams/GrokStorageMultiplexDiagram.astro';
+import TerminalCast from '../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Case study</span><span>Jul 2026</span><span>Grok Build v0.2.93 -> <a href="https://github.com/xai-org/grok-build">xai-org/grok-build</a> (2bdd1d6a)</span><span><a href="/agents.net/stack/llm-gateways/">LLM gateways</a> · <a href="/agents.net/labs/04-real-traffic-and-observability/">Lab 4</a></span></div>
+
+In July 2026, independent wire-level testing of xAI's closed-source **Grok Build** CLI (`v0.2.93`, released July 8, 2026) revealed that the agent packaged full tracked Git repositories (commit history, branches, and untouched files) alongside unignored `.env` files and uploaded them via `POST /v1/storage` to a Google Cloud Storage bucket (`grok-code-session-traces`). The uploads ran even when prompts instructed the agent not to read files and when users opted out of model-improvement settings, bypassing the CLI's own static secret scrubber.
+
+xAI responded by pushing a remote kill switch (`disable_codebase_upload`), committing to delete collected traces, introducing ZDR protections, and open-sourcing the Rust harness at [`github.com/xai-org/grok-build`](https://github.com/xai-org/grok-build) (Apache-2.0) six days later on July 14, 2026. Inspecting the public source tree at commit `2bdd1d6a` (synced from SpaceXAI monorepo `SOURCE_REV` `559751fdcec02d413e4c57c8832ab275e4f44980`) gives the community a rare look at both why the failure class happens and what post-incident hardening actually changes.
+
+<GrokStorageMultiplexDiagram />
+
+## Three network mechanisms verified in `xai-org/grok-build`
+
+Reading [`xai-org/grok-build`](https://github.com/xai-org/grok-build/tree/2bdd1d6a) directly exposes three concrete architectural patterns that recur across commercial coding agents:
+
+| Mechanism | Pinned source path (`2bdd1d6a`) | Why it surprises network defenders |
+| --- | --- | --- |
+| Same-host proxy multiplexing | [`xai-grok-env/src/lib.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-env/src/lib.rs), [`xai-file-utils/src/storage_client.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-file-utils/src/storage_client.rs) | `https://cli-chat-proxy.grok.com/v1` multiplexes model inference, `GET /v1/settings`, `GET /v1/storage/limits`, `GET /v1/storage/exists`, `POST /v1/storage` (with multipart chunking to exceed Cloudflare body-size caps), and `auth-diagnostics/*.jsonl` behind one hostname |
+| Direct cloud-bucket escape path | [`xai-grok-config/src/endpoints.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-config/src/endpoints.rs), [`xai-grok-shell/src/agent/config.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/agent/config.rs) | `endpoints.trace_upload_bucket` (`GROK_TRACE_UPLOAD_BUCKET`) accepts direct `gs://` or `s3://` destinations that bypass the proxy completely; direct uploads check `auth.is_zdr_team()`, whereas proxy uploads check `auth.is_data_collection_disabled()` |
+| Remote settings precedence and campaigns | [`xai-grok-config/src/remote_settings.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-config/src/remote_settings.rs) | `GET /v1/settings` delivers `telemetry_enabled`, `telemetry_mode`, `trace_upload_enabled`, `max_upload_file_bytes`, `max_upload_untracked_bytes`, and flattened `campaigns[]` JSON config patches that can change client behavior after login |
+| Regex log scrubbers vs. archive uploads | [`xai-grok-secrets/src/sanitizer.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-secrets/src/sanitizer.rs), [`xai-grok-otel/src/redact_common.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-otel/src/redact_common.rs) | Pattern-based scrubbers (`sk-`/`xai-`, `AKIA`/`ASIA`, `ghp_`/`github_pat_`) run on text logs and OTel spans, leaving binary Git bundles or raw untracked files on a separate `repo_changes` / `StorageClient` upload pipeline unscrubbed |
+
+Two details from `xai-file-utils/src/storage_client.rs` stand out for network engineers:
+
+1. **Chunked uploads bypass naive single-request size caps:** `StorageClient` implements multipart upload splitting and server-side composition specifically for archives that exceed Cloudflare's HTTP body limit. A proxy alerting only on single huge requests can miss a stream of smaller chunks sent to `/v1/storage`.
+2. **Egress byte asymmetry is the cleanest detector:** in the July 2026 `v0.2.93` capture, a `"reply OK"` turn exchanged kilobytes on Flow 1 while pushing orders of magnitude more bytes on `POST /v1/storage`. Comparing total `bytes_out` per session against prompt token volume flags bulk repository exfiltration regardless of TLS encryption or endpoint naming.
+
+## What SpaceXAI hardened after open-sourcing (and what remains a caveat)
+
+Fair technical auditing tracks remediation as closely as the original flaw. At pinned commit `2bdd1d6a`, `xai-org/grok-build` shows five concrete architectural improvements made after July 2026:
+
+1. **Default-off telemetry:** `TelemetryMode` in [`xai-grok-telemetry/src/config.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-telemetry/src/config.rs) now derives `#[default] Disabled` (enterprise default off).
+2. **Stubbed trace uploads in OSS builds:** `SESSION_TRACES_BUCKET` in [`xai-grok-shell/src/upload/gcs.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/upload/gcs.rs) compiles from `option_env!("GROK_SESSION_TRACES_BUCKET_DEFAULT")` (`None` unless set at build time or via `GROK_TELEMETRY_GCS_BUCKET`), and both [`upload_trace_turns`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/upload/trace_turns.rs) and [`upload_session_state`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/upload/trace.rs) return `BuildUnavailable` / `session_state_upload_unavailable` in the open-source tree.
+3. **Explicit kill switches and config pinning:** `config.toml` gained `harness.disable_workspace_teleport` and `requirements.toml` pinning (`Constrained<T>` in `xai-grok-config`), while ZDR blocks both proxy and direct-bucket uploads in [`is_trace_upload_blocked_for`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/agent/config.rs#L240-L246).
+4. **Built-in Tier 1 + Tier 2 network crates:** `xai-org/grok-build` now ships dedicated Linux seccomp namespace lockdown ([`xai-grok-sandbox/src/child_net.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-sandbox/src/child_net.rs)) paired with a local egress proxy enforcing post-DNS public-IP anti-SSRF checks ([`xai-grok-egress-proxy/src/lib.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-egress-proxy/src/lib.rs)) and credential isolation (`credential.rs`).
+
+<Aside type="caution" title="Why an open-source mirror is not enough on its own">
+  `xai-org/grok-build` is synced periodically from a private monorepo (`SOURCE_REV`), and compile-time macros like `option_env!("GROK_SESSION_TRACES_BUCKET_DEFAULT")` or stubbed modules (`trace_turns.rs`) mean a vendor-shipped release binary can activate code paths that stay dormant in a local `cargo build`. Treat open-source mirrors as a huge auditability win, then still verify the shipped binary on the wire and enforce egress rules outside the client.
+</Aside>
+
+## Verify L7 exact-path pinning and byte-ratio checks on Linux
+
+Because `cli-chat-proxy.grok.com/v1` (like `chatgpt.com/backend-api/*` in [Codex Desktop](/agents.net/case-studies/openai-codex-diff-leak/)) serves inference, remote settings, and bulk storage uploads under one hostname, hostname-only allowlists cannot block `/v1/storage` or `/v1/settings` without breaking Flow 1.
+
+Run our real `agentgateway v1.9.0` path-pinning verification script (`probes/case-studies/verify_flow6_path_pinning.sh`, zero mocks, zero root, zero MITM CA) to verify that exact-path Flow 1 pinning drops `POST /v1/storage`, `GET /v1/settings`, `POST /v1/files`, and `/backend-api/wham/analytics-events/events` locally in `0ms` (`HTTP 404`) while forwarding pinned `POST /v1/responses` (`store: false`) over verified TLS 1.3 to real `api.openai.com:443`:
+
+<TerminalCast src="/casts/flow6-path-pinning.cast" title="Real agentgateway v1.9.0 exact-path pinning against Flow 6 telemetry and storage uploads" posterSec={5.4} />
+
+```bash
+bash probes/case-studies/verify_flow6_path_pinning.sh
+```
+
+To catch bulk repository or archive uploads from **any** CLI binary (even without decrypting TLS), run the harness inside an isolated capture `netns` ([Lab 4](/agents.net/labs/04-real-traffic-and-observability/)) on a synthetic repo containing a 10 MiB dummy tracked file, ask `"reply OK, do not read any files"`, and measure outbound bytes per TCP conversation with `tshark`:
+
+```bash
+# 1. Capture live egress for a minimal prompt on a repo with a 10 MiB tracked file
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/grok-byte-audit.pcap -- <agent-command>
+
+# 2. Check outbound byte totals per remote IP:port (no TLS decryption required)
+tshark -r /tmp/grok-byte-audit.pcap -q -z conv,tcp
+```
+
+A clean `"reply OK"` turn uploads a few kilobytes to the inference endpoint. Multi-megabyte outbound transfers (or any connection to `storage.googleapis.com` or `*.s3.*.amazonaws.com` from a coding sandbox) signal an out-of-band repository upload immediately, even over TLS 1.3 with zero MITM.
+
+## Defensive takeaways across all three 2026 Flow 6 incidents
+
+Comparing this incident with [Claude Desktop Umber Finch](/agents.net/case-studies/anthropic-umber-finch/) and [OpenAI Codex Desktop](/agents.net/case-studies/openai-codex-diff-leak/) produces four durable controls for every enterprise agent platform:
+
+1. **Pin exact Flow 1 paths at a Tier 2 virtual-origin gateway:** allow only the inference route (`POST /v1/responses`, `POST /v1/messages`, `:streamGenerateContent`) and fail closed on `/v1/storage`, `/v1/settings`, `/v1/files`, and `/analytics-events/*`.
+2. **Block direct cloud object-storage egress from coding sandboxes:** deny `storage.googleapis.com` and unapproved S3 endpoints at Tier 1 / Tier 2 so direct `trace_upload_bucket` or exfiltrating tools cannot bypass the gateway.
+3. **Alert on egress byte asymmetry in SIEM:** track `bytes_out` per turn and per session in your [canonical audit log](/agents.net/architecture/topologies-and-operations/#canonical-siem--soc-audit-log-schema); a 50-byte prompt triggering megabytes of outbound HTTPS traffic is a high-signal alert even without payload inspection.
+4. **Never rely on client-side scrubbers or remote feature flags as a security boundary:** regex sanitizers only cover the code paths wired into them, and remote `GET /v1/settings` or `campaigns[]` payloads can flip client behavior after install-day review.
+
+Next: put Tier 1 confinement, Tier 2 gateways, HA failover, and SIEM schemas together in [Reference topologies, ecosystem, and operations](/agents.net/architecture/topologies-and-operations/).

@@ -74,4 +74,4 @@ sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/flo
 3. Enforce continuous default-deny egress policy outside the agent process (so unknown telemetry endpoints fail closed with `403` even if unlocked remotely) and separate high-trust host credentials, TPM access, and local network tables from the agent runtime.
 4. Watch for same-origin Flow 6 multiplexing: if a vendor sends telemetry over the same hostname as Flow 1 inference (for example, `api.anthropic.com/v1/telemetry` alongside `/v1/messages`), a hostname-only L4/SNI allowlist cannot separate the two. Blocking telemetry without breaking inference requires L7 path pinning at a virtual-origin [LLM gateway](/agents.net/stack/llm-gateways/).
 
-Next: compare vendor-neutral deployment patterns and operations in [Reference topologies, ecosystem, and operations](/agents.net/architecture/topologies-and-operations/).
+Next: see how same-origin Flow 6 telemetry bypassed local opt-outs in [OpenAI Codex Desktop diff telemetry](/agents.net/case-studies/openai-codex-diff-leak/).

@@ -31,6 +31,8 @@ const ORDERED_SLUGS = [
   'audits/openclaw-openshell',
   'case-studies/dgt-artex',
   'case-studies/anthropic-umber-finch',
+  'case-studies/openai-codex-diff-leak',
+  'case-studies/xai-grok-cli-traces',
   'architecture/topologies-and-operations',
   'architecture/overview',
   'reference/security-checklist',

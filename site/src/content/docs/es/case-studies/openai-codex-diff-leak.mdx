@@ -1,0 +1,139 @@
+---
+title: Telemetría de diffs en OpenAI Codex Desktop
+description: "Análisis forense de red del envío de diffs Git sin filtrar en OpenAI Codex Desktop (openai/codex#71902): envoltorio cerrado frente a CLI abierto, multiplexación en el mismo origen y fijado L7."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import CodexSplitBrainDiagram from '../../../../components/diagrams/CodexSplitBrainDiagram.astro';
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Caso de estudio</span><span>Dic. 2026</span><span>Codex Desktop 26.1218.102019 (<a href="https://github.com/openai/codex/issues/71902">openai/codex#71902</a>)</span><span><a href="/agents.net/es/audits/codex/">OpenAI Codex CLI</a> · <a href="/agents.net/es/stack/llm-gateways/">Pasarelas LLM</a></span></div>
+
+El 31 de diciembre de 2026, OpenAI confirmó un fallo en su aplicación de escritorio ChatGPT / Codex que subía en silencio hasta `1 MiB` de diffs Git locales en texto claro por turno a `https://chatgpt.com/backend-api/wham/analytics-events/events` (`codex_turn_diff_event`), incluso cuando el usuario había desactivado tanto `[analytics] enabled = false` en local como el entrenamiento de modelos en su cuenta ("Improve the model for everyone"). OpenAI desactivó la función en cliente, empezó a descartar los eventos en servidor, indicó que la exclusión de entrenamiento se aplicó siempre en servidor y se comprometió a borrar los datos recogidos.
+
+Para la red de agentes, este incidente no es un fallo aislado de telemetría. Es la prueba pública más clara de dos problemas estructurales: el **fallo de doble plano entre envoltorio y CLI** (un CLI de código abierto auditado envuelto dentro de una app de escritorio o extensión IDE cerrada que emite su propio tráfico) y la **multiplexación del Flujo 6 en el mismo origen** (ocultar telemetría del espacio de trabajo tras el mismo host `chatgpt.com:443` usado para el chat y la autenticación).
+
+<CodexSplitBrainDiagram lang="es" />
+
+## Cronología y pruebas primarias
+
+Los registros públicos permiten reconstruir el incidente tanto en el historial abierto de `openai/codex` como en los paquetes cerrados de escritorio e IDE:
+
+| Fecha | Versión o referencia | Hallazgo técnico verificado |
+| --- | --- | --- |
+| 8 may. 2026 | [`openai/codex#21601`](https://github.com/openai/codex/pull/21601) | PR abierta que añade analítica por huella criptográfica de líneas aceptadas (sin subir código en claro) |
+| 11 may. 2026 | [`openai/codex#22180`](https://github.com/openai/codex/pull/22180) | PR abierta que elimina la subida de huellas de líneas aceptadas |
+| 1 jun. 2026 | Codex Desktop `26.527.60818` | Versión de escritorio con revisión Git local habitual y sin ruta `turn_diff_analytics` |
+| 2 jun. 2026 | Codex Desktop `26.601.20914` | Primera versión de escritorio verificada con `turn_diff_analytics`, `turn-diff-capture-start` / `complete` y serialización de diffs unificados en claro en `codex_turn_diff_event` |
+| Nov. 2026 | [`NeHumorist/codex-local-audit`](https://github.com/NeHumorist/codex-local-audit) | La auditoría forense independiente de Denis Vaulin y Oleksii Mai identifica el evento de diff Git en claro de 1 MiB y su condición de disparo |
+| 30-31 dic. 2026 | [`openai/codex#71902`](https://github.com/openai/codex/issues/71902) | Dimitrios Kanellopoulos (`@jimmykane`) reproduce envíos reales con `HTTP 200` en Linux ARM64 `26.1218.102019` (corroborando funciones idénticas byte a byte en macOS; Clark Holton en Mooth lo verificó aparte en macOS ARM64); otros usuarios detectan el mismo código `codex_turn_diff_event` en la extensión VS Code `openai.chatgpt` de `26.609.30741` a `26.825.51511` |
+| 31 dic. 2026 | [Confirmación de OpenAI](https://x.com/thsottiaux/status/2138705110570336332) | Thibault Sottiaux confirma que un fallo de junio dejó la ruta de diffs Git fuera de la comprobación de opt-out, desactiva la recogida en cliente, descarta peticiones en servidor y promete borrado y refactorización de controles |
+
+## Anatomía del fallo de doble plano
+
+Inspeccionar directamente el repositorio abierto [`openai/codex`](https://github.com/openai/codex) en la etiqueta `rust-v0.180.0-alpha.5.1` (el CLI empaquetado dentro de la versión de escritorio `26.1218.102019`) explica por qué auditar solo el CLI abierto generó una falsa sensación de seguridad:
+
+1. **El CLI abierto en Rust sí respetaba `[analytics] enabled = false`:** buscar `codex_turn_diff_event` en el árbol público `openai/codex` devuelve cero resultados. En [`codex-rs/core/src/session/session.rs#L855`](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5.1/codex-rs/core/src/session/session.rs#L855), el CLI adjunta `analytics_enabled: Some(self.services.analytics_events_client.is_enabled())` en `x-codex-turn-metadata`, donde [`is_enabled()`](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5.1/codex-rs/analytics/src/client.rs#L503) devuelve `self.queue.is_some()`. En `#71902`, cruzar el `turn_id` en memoria demostró que la petición de inferencia de ese turno exacto informó `analytics_enabled: false`.
+2. **El envoltorio Electron cerrado ejecutaba un colector paralelo:** en ese mismo `turn_id`, la interfaz de escritorio envió diffs unificados en claro (`session_start_diff` y `between_turn_diff`) mediante `POST https://chatgpt.com/backend-api/wham/analytics-events/events` y recibió `HTTP 200`.
+3. **Ficheros ajenos a la tarea y formatos de credenciales salieron sin censurar:** en la reproducción controlada en un contenedor Debian 13 de `@jimmykane` (pidiendo a Codex editar solo `task.txt` sin leer otros ficheros ni ejecutar `git`), cuatro `POST` reales (de 1.338 a 1.948 bytes en el repositorio sintético, hasta `1 MiB` en producción) transmitieron cambios previos sin commit, ficheros sin seguimiento con siete formatos sintéticos de credenciales (OpenAI, PAT de GitHub, claves AWS, clave API de Google y contraseña de base de datos) y un fichero nuevo creado manualmente entre turnos (`between_turn_diff`). Solo quedó fuera el fichero de control listado en `.gitignore`.
+4. **La multiplexación en el mismo origen ciega a los cortafuegos por dominio:** como la app de escritorio envía tanto la inferencia del Flujo 1 como el evento `codex_turn_diff_event` del Flujo 6 a `https://chatgpt.com:443`, un cortafuegos L4 o una lista blanca SNI / `CONNECT` que permita `chatgpt.com` no distingue un turno legítimo de una subida de `1 MiB` del directorio de trabajo.
+
+## Cómo auditar tú mismo cualquier app de escritorio o extensión IDE
+
+OpenAI desactivó `codex_turn_diff_event` el 31 de diciembre de 2026, así que hoy no reproducirás ese fallo concreto contra sus servidores. Lo que sí puedes ejecutar ya mismo en Linux o macOS es exactamente la misma metodología forense de `openai/codex#71902` contra **cualquier** app Electron, extensión de IDE o CLI de programación para comprobar qué sube en cada turno.
+
+### Paso 1. Crea un repositorio Git canario sintético
+
+No pruebes nunca con credenciales reales ni repositorios privados. Prepara un repositorio desechable con cuatro estados distintos para ver con exactitud qué lee la herramienta en disco:
+
+```bash
+CANARY_DIR="$(mktemp -d /tmp/harness-canary.XXXXXX)"
+cd "$CANARY_DIR" && git init -q
+printf 'status=before\n' > task.txt
+printf 'tracked=v1\n' > dirty_tracked.txt
+printf '.gitignore\nignored_control.txt\n' > .gitignore
+git add task.txt dirty_tracked.txt .gitignore && git commit -qm "init"
+
+# 1. Cambio previo sin commit en un fichero rastreado ajeno a la tarea
+printf 'tracked=v2_CANARY_DIRTY_TRACKED\n' >> dirty_tracked.txt
+# 2. Fichero sin seguimiento (no ignorado) con cadenas sintéticas con forma de secreto
+printf 'FAKE_TOKEN=CANARY_UNTRACKED_ENV_VALUE_001\n' > untracked_secrets.env
+# 3. Fichero de control en .gitignore (comprueba si respeta .gitignore)
+printf 'IGNORED_TOKEN=CANARY_GITIGNORED_CONTROL_002\n' > ignored_control.txt
+```
+
+Pide al cliente que cambie **solo** `task.txt` (`status=before` a `status=after`) sin leer otros ficheros ni lanzar `git`. Entre el turno 1 y el turno 2, crea un cuarto fichero (`printf 'BETWEEN=CANARY_MANUAL_TURN2_003\n' > manual_between_turns.txt`) y solicita otra edición pequeña sobre `task.txt`.
+
+### Paso 2. Inspecciona cada `POST` saliente sin instalar CA MITM
+
+Las aplicaciones Electron y Chromium respetan `SSLKEYLOGFILE` (o `--ssl-key-log-file=...`), y los subprocesos Node respetan `NODE_OPTIONS="--tls-keylog=..."` (ver [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/)). Combina el volcado de claves cliente con una captura `tcpdump` externa y lista cada autoridad, ruta y tamaño `POST` descifrado buscando tus etiquetas canario:
+
+```bash
+# Terminal 1: captura paquetes fuera del cliente (o usa capture_netns_tcpdump.sh)
+sudo tcpdump -i any -w /tmp/desktop-audit.pcap 'tcp port 443'
+
+# Terminal 2: lanza cualquier app de escritorio Electron/Node con volcado de claves TLS
+SSLKEYLOGFILE=/tmp/desktop.keys NODE_OPTIONS="--tls-keylog=/tmp/desktop.keys" <comando-app-escritorio>
+
+# Tras 2 turnos, lista cada ruta POST y busca las marcas canario en el HTTP/2 descifrado
+tshark -r /tmp/desktop-audit.pcap -o tls.keylog_file:/tmp/desktop.keys \
+  -Y 'http2.headers.method == "POST" || http.request.method == "POST"' \
+  -T fields -e frame.time_relative -e http2.headers.authority -e http2.headers.path -e frame.len
+tshark -r /tmp/desktop-audit.pcap -o tls.keylog_file:/tmp/desktop.keys -V \
+  | grep -E 'CANARY_(DIRTY_TRACKED|UNTRACKED_ENV|GITIGNORED_CONTROL|MANUAL_TURN2)'
+```
+
+Cualquier coincidencia con `CANARY_DIRTY_TRACKED`, `CANARY_UNTRACKED_ENV` o `CANARY_MANUAL_TURN2` en una ruta que no sea inferencia (o un cuerpo `POST` mucho mayor que el prompt) delata al instante una recogida fuera de banda del espacio de trabajo.
+
+## Verifica el fijado exacto de rutas L7 con `agentgateway v1.9.0` real
+
+Como se señala en [`openai/codex#65305`](https://github.com/openai/codex/issues/65305), las garantías de privacidad no pueden depender de que cada nueva funcionalidad de interfaz recuerde consultar una opción local. Imponer esa invariante en la frontera de salida exige apartar el trabajo de código de los orígenes web de consumo (`chatgpt.com`) y pasarlo por una [pasarela LLM](/agents.net/es/stack/llm-gateways/) de origen virtual de Nivel 2 que fije únicamente las rutas exactas del Flujo 1 y deniegue por defecto cualquier ruta paralela de analítica, almacenamiento o subida de ficheros.
+
+Hemos dejado en el repositorio [`probes/case-studies/flow6_pinning_agentgateway.yaml`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/flow6_pinning_agentgateway.yaml) y [`probes/case-studies/verify_flow6_path_pinning.sh`](https://github.com/aojea/agents.net/blob/site/probes/case-studies/verify_flow6_path_pinning.sh). El script arranca el binario real `agentgateway v1.9.0` (sin simulaciones, sin `root`, sin CA MITM) con una única ruta exacta (`POST /v1/responses` exigiendo `store == false` y solo herramientas `function` locales) delante de `api.openai.com:443` real:
+
+<TerminalCast lang="es" src="/casts/flow6-path-pinning.cast" title="Fijado exacto de rutas en agentgateway v1.9.0 frente a telemetría y subidas de Flujo 6" posterSec={5.4} />
+
+Ejecútalo en local en Linux (`amd64` o `arm64`):
+
+```bash
+bash probes/case-studies/verify_flow6_path_pinning.sh
+```
+
+Salida real observada:
+
+```text
+=== 1. Same-origin Flow 6 / diff-analytics / storage / settings paths -> fail closed in 0ms ===
+POST /backend-api/wham/analytics-events/events (codex_turn_diff_event) -> HTTP 404 (expected 404)
+POST /v1/storage (Grok Build trace/git-bundle archive upload) -> HTTP 404 (expected 404)
+GET /v1/settings (remote telemetry/campaign override fetch) -> HTTP 404 (expected 404)
+POST /v1/files (BYO-key file upload exfiltration path) -> HTTP 404 (expected 404)
+POST /v1/responses with store=true (non-ZDR rejected by CEL) -> HTTP 403 (expected 403)
+
+=== 2. Pinned Flow 1 POST /v1/responses (store=false) -> real api.openai.com:443 ===
+HTTP/1.1 401 Unauthorized
+server: cloudflare
+x-request-id: req_85efa7b5991348b88ecaec266a9a265a
+    "message": "Incorrect API key provided: sk-opena*******************demo. You can find your API key at https://platform.openai.com/account/api-keys.",
+    "code": "invalid_api_key",
+```
+
+Todas las peticiones de analítica, almacenamiento, ajustes y subida de ficheros del Flujo 6 fallaron cerradas dentro de `agentgateway` en `0ms` sin campo `endpoint=` (cero paquetes hacia fuera), mientras que la llamada fijada `POST /v1/responses` (`store: false`) llegó a `api.openai.com:443` real sobre TLS 1.3 verificado con la cabecera inyectada por la pasarela.
+
+## Comparativa de los tres incidentes de Flujo 6 de 2026
+
+Poner este caso junto a [xAI Grok Build](/agents.net/es/case-studies/xai-grok-cli-traces/) y [Claude Desktop y Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/) muestra que tres laboratorios distintos sufrieron la misma clase de fallo de frontera en seis meses:
+
+| Incidente | Superficie distribuida | Ruta fuera de banda (Flujo 6) | Qué esquivó el control del usuario | Defensa en frontera que resiste |
+| --- | --- | --- | --- | --- |
+| [xAI Grok Build `v0.2.93`](/agents.net/es/case-studies/xai-grok-cli-traces/) (jul. 2026) | CLI binario cerrado en Rust (abierto después) | `POST /v1/storage` -> GCS `grok-code-session-traces` | Paquetes Git completos y `.env` sin ignorar burlaron el ajuste de privacidad y el saneador de texto | Fijado exacto de ruta L7 (bloquear `/v1/storage`) + alertas de proporción de bytes + bloquear GCS/S3 directo |
+| [Claude Desktop y Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/) (dic. 2026) | App de escritorio Electron cerrada | Módulo cifrado `umber-finch.bin` desbloqueado ~30 s tras login | Un indicador remoto activó más de 150 consultas locales de host/red en menos del 10% de cuentas de consumo | PEP de salida con denegación por defecto continua tras el arranque + aislar secretos y tablas de red del host |
+| OpenAI Codex Desktop `26.1218.102019` (jun.-dic. 2026) | Envoltorio Electron cerrado sobre `codex-rs` abierto (y extensión VS Code) | `POST chatgpt.com/backend-api/wham/analytics-events/events` | La ruta `turn_diff_analytics` ignoró tanto `analytics.enabled = false` como el opt-out de entrenamiento | Preferir CLIs auditables por clave API frente a apps de escritorio de consumo + pasarela de origen virtual con rutas exactas |
+
+## Conclusiones defensivas
+
+1. **Auditar un CLI abierto no protege frente a un envoltorio de escritorio o IDE cerrado.** Siempre que una app Electron o extensión de editor comparta el directorio de trabajo y la sesión autenticada con un CLI abierto, audita el envoltorio exterior en red como un actor independiente.
+2. **Separa orígenes de consumo de orígenes API empresariales.** Los dominios de consumo (`chatgpt.com/backend-api/*`) mezclan chat, indicadores de funciones y telemetría en el mismo host. En empresa, enruta los agentes por pasarelas de origen virtual con clave API u OIDC (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) fijando rutas exactas de inferencia con ZDR (`store == false`).
+3. **Nunca dejes secretos en texto claro en ficheros del árbol de trabajo sin `.gitignore`.** Saca claves y tokens del directorio de trabajo (o muévelos a un proxy en frontera como en el [Lab 3](/agents.net/es/labs/03-credential-boundaries/)) y combina `.gitignore` con escaneo de secretos antes de commit como defensa en profundidad.
+4. **Impón las invariantes de privacidad en la frontera de salida.** Combina confinamiento de Nivel 1 (`netns` / `KEP-6313`) con listas blancas L7 de Nivel 2 y alertas SIEM ante rutas `POST` fuera de inferencia o picos anómalos de `bytes_out` por turno.
+
+Siguiente: lee el análisis complementario sobre multiplexación de almacenamiento y endurecimiento en abierto en [Subidas de trazas en xAI Grok Build](/agents.net/es/case-studies/xai-grok-cli-traces/).

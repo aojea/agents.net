@@ -1,0 +1,53 @@
+# Real agentgateway v1.9.0 L7 exact-path pinning configuration.
+# Demonstrates why same-origin Flow 6 telemetry, git-diff analytics, remote settings,
+# and storage-archive uploads fail closed at a Tier 2 virtual-origin gateway even when
+# a client harness ignores local opt-out toggles.
+#
+# No mock upstreams: permitted Flow 1 requests forward over verified TLS 1.3 to real
+# api.openai.com:443. Every non-pinned path fails closed locally in 0ms (HTTP 404).
+config:
+  adminAddr: 127.0.0.1:0
+  readinessAddr: 127.0.0.1:0
+  statsAddr: 127.0.0.1:0
+binds:
+- port: 18081
+  listeners:
+  - protocol: HTTP
+    routes:
+    - name: flow1-exact-responses-only
+      matches:
+      - path:
+          exact: /v1/responses
+        method: POST
+      policies:
+        apiKey:
+          mode: strict
+          keys:
+          - key: sandbox-demo-token
+            metadata:
+              workload: spiffe://corp/ns/dev/sa/coding-agent
+        authorization:
+          # Allowlist-only Flow 1 gate: requires store == false (ZDR) and permits
+          # only client-defined function tools. Exact path /v1/responses blocks
+          # /backend-api/wham/analytics-events/events, /v1/storage, /v1/settings,
+          # /v1/files, and /v1/batches before any upstream socket is opened.
+          rules:
+          - |
+            apiKey.workload == "spiffe://corp/ns/dev/sa/coding-agent" &&
+            json(request.body).model == "gpt-5" &&
+            has(json(request.body).store) && json(request.body).store == false &&
+            (!has(json(request.body).tools) ||
+             json(request.body).tools.all(t, has(t.type) && t.type == "function"))
+        urlRewrite:
+          authority:
+            full: api.openai.com
+          path:
+            full: /v1/responses
+        requestHeaderModifier:
+          set:
+            authorization: "Bearer sk-openai-gateway-injected-demo"
+      backends:
+      - host: api.openai.com:443
+        policies:
+          backendTLS:
+            hostname: api.openai.com

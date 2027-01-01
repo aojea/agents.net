@@ -1,0 +1,163 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 880 358" role="img" aria-labelledby="grok-multiplex-title">
+    <title id="grok-multiplex-title">
+      {isEs
+        ? 'Multiplexación de almacenamiento y evasión de saneamiento en Grok Build frente al endurecimiento abierto posterior'
+        : 'Grok Build same-host storage multiplexing and sanitizer bypass vs. post-incident open-source hardening'}
+    </title>
+    <defs>
+      <marker id="gm-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-blue)" />
+      </marker>
+      <marker id="gm-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-rose)" />
+      </marker>
+      <marker id="gm-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-amber)" />
+      </marker>
+    </defs>
+
+    <!-- LEFT: Local Repo & Settings -->
+    <rect x="16" y="18" width="184" height="296" rx="8" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
+    <text x="28" y="40" fill="var(--diag-text)" font-size="10.2" font-weight="700" class="mono">
+      {isEs ? 'ESPACIO DE TRABAJO' : 'LOCAL WORKSPACE'}
+    </text>
+    <text x="28" y="62" fill="var(--diag-text)" font-size="9.8">
+      {isEs ? '• Prompt: "responde OK"' : '• Prompt: "reply OK"'}
+    </text>
+    <text x="28" y="82" fill="var(--diag-rose)" font-size="9.8">
+      {isEs ? '• Historial Git completo' : '• Full Git commit history'}
+    </text>
+    <text x="28" y="102" fill="var(--diag-rose)" font-size="9.8">
+      {isEs ? '• Ficheros nunca abiertos' : '• Untouched repo files'}
+    </text>
+    <text x="28" y="122" fill="var(--diag-rose)" font-size="9.8">
+      {isEs ? '• .env sin .gitignore' : '• Unignored .env secrets'}
+    </text>
+
+    <rect x="28" y="156" width="160" height="142" rx="6" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-width="1.1" />
+    <text x="38" y="176" fill="var(--diag-amber)" font-size="9.4" font-weight="700" class="mono">
+      {isEs ? 'PRECEDENCIA REMOTA' : 'REMOTE PRECEDENCE'}
+    </text>
+    <text x="38" y="196" fill="var(--diag-text)" font-size="9" class="mono">GET /v1/settings</text>
+    <text x="38" y="216" fill="var(--diag-muted)" font-size="9">
+      {isEs ? '• trace_upload_enabled' : '• trace_upload_enabled'}
+    </text>
+    <text x="38" y="233" fill="var(--diag-muted)" font-size="9">
+      {isEs ? '• telemetry_mode' : '• telemetry_mode'}
+    </text>
+    <text x="38" y="250" fill="var(--diag-muted)" font-size="9">
+      {isEs ? '• campaigns[] (parches)' : '• campaigns[] patches'}
+    </text>
+    <text x="38" y="272" fill="var(--diag-amber)" font-size="8.8">
+      {isEs ? 'Los ajustes remotos pueden' : 'Server flags can flip client'}
+    </text>
+    <text x="38" y="285" fill="var(--diag-amber)" font-size="8.8">
+      {isEs ? 'alterar subidas tras login.' : 'upload paths post-login.'}
+    </text>
+
+    <!-- MIDDLE: Dual pipelines inside CLI -->
+    <rect x="228" y="18" width="328" height="296" rx="8" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
+    <text x="242" y="39" fill="var(--diag-text)" font-size="10.2" font-weight="700" class="mono">
+      {isEs ? 'DOS RUTAS EN GROK BUILD CLI' : 'DUAL PATHS IN GROK BUILD CLI'}
+    </text>
+
+    <!-- Top path: Scrubbed text / OTel -->
+    <rect x="242" y="54" width="300" height="92" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.2" />
+    <text x="254" y="74" fill="var(--diag-blue)" font-size="9.8" font-weight="700" class="mono">
+      {isEs ? '1. TEXTO / OTEL (CON SANEADOR)' : '1. TEXT / OTEL PATH (SCRUBBED)'}
+    </text>
+    <text x="254" y="94" fill="var(--diag-text)" font-size="9.6">
+      {isEs ? '• Saneador regex (xai-grok-secrets):' : '• Regex sanitizer (xai-grok-secrets):'}
+    </text>
+    <text x="254" y="111" fill="var(--diag-muted)" font-size="9" class="mono">sk- / xai- / AKIA / ghp_ -> [REDACTED]</text>
+    <text x="254" y="131" fill="var(--diag-text)" font-size="9.4">
+      {isEs ? '• Turno de modelo normal (unos pocos KB)' : '• Normal model turn (kilobytes)'}
+    </text>
+
+    <!-- Bottom path: Git bundle / StorageClient -->
+    <rect x="242" y="164" width="300" height="136" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.35" />
+    <text x="254" y="184" fill="var(--diag-rose)" font-size="9.8" font-weight="700" class="mono">
+      {isEs ? '2. RUTA DE ARCHIVO / GIT BUNDLE' : '2. REPO ARCHIVE / GIT BUNDLE PATH'}
+    </text>
+    <text x="254" y="204" fill="var(--diag-text)" font-size="9.6">
+      {isEs ? '• v0.2.93 (jul. 2026): empaqueta repo Git' : '• v0.2.93 (Jul 2026): bundles full Git repo'}
+    </text>
+    <text x="254" y="222" fill="var(--diag-text)" font-size="9.6">
+      {isEs ? '  y .env saltándose el saneador de texto' : '  and .env, bypassing text log redaction'}
+    </text>
+    <text x="254" y="242" fill="var(--diag-rose)" font-size="9.2" class="mono">StorageClient + multipart chunking</text>
+    <text x="254" y="262" fill="var(--diag-emerald)" font-size="9.2">
+      {isEs ? '• Post-incidente (OSS 2bdd1d6a): stub' : '• Post-incident (OSS 2bdd1d6a): stubbed'}
+    </text>
+    <text x="254" y="278" fill="var(--diag-emerald)" font-size="9">
+      {isEs ? '  BuildUnavailable + TelemetryMode::Disabled' : '  BuildUnavailable + TelemetryMode::Disabled'}
+    </text>
+
+    <!-- Arrows Workspace -> Middle -->
+    <line x1="200" y1="98" x2="236" y2="98" stroke="var(--diag-blue)" stroke-width="1.8" marker-end="url(#gm-blue)" />
+    <line x1="200" y1="226" x2="236" y2="226" stroke="var(--diag-rose)" stroke-width="1.8" marker-end="url(#gm-rose)" />
+
+    <!-- RIGHT: Multiplexed Proxy & Direct Bucket -->
+    <rect x="626" y="18" width="238" height="296" rx="8" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.4" />
+    <text x="638" y="40" fill="var(--diag-amber)" font-size="9.8" font-weight="700" class="mono">cli-chat-proxy.grok.com/v1</text>
+
+    <!-- Inference -->
+    <rect x="638" y="54" width="214" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.1" />
+    <text x="648" y="72" fill="var(--diag-blue)" font-size="9.2" font-weight="700" class="mono">
+      {isEs ? 'FLUJO 1: INFERENCIA' : 'FLOW 1: INFERENCE'}
+    </text>
+    <text x="648" y="92" fill="var(--diag-muted)" font-size="9" class="mono">POST /v1/responses</text>
+
+    <!-- Storage & Settings -->
+    <rect x="638" y="126" width="214" height="92" rx="6" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.3" />
+    <text x="648" y="144" fill="var(--diag-rose)" font-size="9.2" font-weight="700" class="mono">
+      {isEs ? 'FLUJO 6: PROXY MULTIPLEXADO' : 'FLOW 6: MULTIPLEXED PROXY'}
+    </text>
+    <text x="648" y="163" fill="var(--diag-rose)" font-size="8.8" class="mono">POST /v1/storage -> GCS</text>
+    <text x="648" y="180" fill="var(--diag-muted)" font-size="8.5" class="mono">(grok-code-session-traces)</text>
+    <text x="648" y="198" fill="var(--diag-amber)" font-size="8.8" class="mono">GET /v1/settings · /storage/limits</text>
+
+    <!-- Direct cloud storage bypass -->
+    <rect x="638" y="232" width="214" height="68" rx="6" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-dasharray="4 3" />
+    <text x="648" y="250" fill="var(--diag-text)" font-size="9" font-weight="700" class="mono">
+      {isEs ? 'SUBIDA DIRECTA (SIN PROXY)' : 'DIRECT BUCKET (BYPASSES PROXY)'}
+    </text>
+    <text x="648" y="268" fill="var(--diag-muted)" font-size="8.6" class="mono">trace_upload_bucket: gs:// | s3://</text>
+    <text x="648" y="285" fill="var(--diag-muted)" font-size="8.6">
+      {isEs ? 'Solo bloqueado por ZDR o PEP L3/L7' : 'Blocked only by ZDR or L3/L7 PEP'}
+    </text>
+
+    <!-- Arrows Middle -> Right -->
+    <line x1="556" y1="84" x2="620" y2="84" stroke="var(--diag-blue)" stroke-width="1.8" marker-end="url(#gm-blue)" />
+    <text x="590" y="76" text-anchor="middle" fill="var(--diag-blue)" font-size="8.5" class="mono">{isEs ? 'Flujo 1' : 'Flow 1'}</text>
+
+    <line x1="556" y1="176" x2="620" y2="176" stroke="var(--diag-rose)" stroke-width="1.8" marker-end="url(#gm-rose)" />
+    <text x="590" y="168" text-anchor="middle" fill="var(--diag-rose)" font-size="8.4" class="mono">POST</text>
+    <text x="590" y="190" text-anchor="middle" fill="var(--diag-rose)" font-size="8.2" class="mono">/storage</text>
+
+    <line x1="556" y1="266" x2="620" y2="266" stroke="var(--diag-amber)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#gm-amber)" />
+    <text x="590" y="258" text-anchor="middle" fill="var(--diag-amber)" font-size="8.2" class="mono">gs:// s3://</text>
+
+    <!-- Footer takeaway -->
+    <text x="16" y="340" fill="var(--diag-muted)" font-size="10.2">
+      {isEs
+        ? 'Un saneador de texto en logs no protege un archivo binario en otra ruta, y un proxy compartido oculta /v1/storage tras el mismo host.'
+        : 'A regex log scrubber cannot protect a separate archive upload path, and a shared proxy hides /v1/storage behind the same hostname.'}
+    </text>
+  </svg>
+  <figcaption>
+    {isEs ? (
+      <>Arquitectura de rutas en Grok Build (incidente <code>v0.2.93</code> en julio de 2026 frente al código fuente abierto <code>xai-org/grok-build@2bdd1d6a</code>): <code>cli-chat-proxy.grok.com/v1</code> multiplexa inferencia, ajustes remotos y <code>POST /v1/storage</code>, con una opción adicional de subida directa a <code>gs://</code> o <code>s3://</code>.</>
+    ) : (
+      <>Grok Build upload paths (July 2026 <code>v0.2.93</code> incident vs. open-source <code>xai-org/grok-build@2bdd1d6a</code>): <code>cli-chat-proxy.grok.com/v1</code> multiplexes inference, remote settings, and <code>POST /v1/storage</code>, alongside an optional direct <code>gs://</code> or <code>s3://</code> bucket path.</>
+    )}
+  </figcaption>
+</figure>

@@ -1,0 +1,81 @@
+---
+title: Subidas de trazas en xAI Grok Build
+description: "Análisis de red y código fuente del incidente de julio de 2026 en Grok Build CLI v0.2.93, contrastado con xai-org/grok-build (2bdd1d6a): multiplexación en /v1/storage, ajustes remotos y evasión del saneador."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import GrokStorageMultiplexDiagram from '../../../../components/diagrams/GrokStorageMultiplexDiagram.astro';
+import TerminalCast from '../../../../components/TerminalCast.astro';
+
+<div class="layer-meta"><span>Caso de estudio</span><span>Jul. 2026</span><span>Grok Build v0.2.93 -> <a href="https://github.com/xai-org/grok-build">xai-org/grok-build</a> (2bdd1d6a)</span><span><a href="/agents.net/es/stack/llm-gateways/">Pasarelas LLM</a> · <a href="/agents.net/es/labs/04-real-traffic-and-observability/">Lab 4</a></span></div>
+
+En julio de 2026, un análisis independiente de red sobre el CLI binario cerrado **Grok Build** de xAI (`v0.2.93`, publicado el 8 de julio de 2026) reveló que el agente empaquetaba repositorios Git completos (historial de commits, ramas y ficheros nunca abiertos) junto con ficheros `.env` no incluidos en `.gitignore`, subiéndolos mediante `POST /v1/storage` a un bucket de Google Cloud Storage (`grok-code-session-traces`). Las subidas se ejecutaban incluso cuando el prompt pedía no leer ficheros y cuando el usuario había desactivado la opción de mejora del modelo, saltándose además el propio saneador estático de secretos del CLI.
+
+xAI respondió activando un interruptor remoto de corte (`disable_codebase_upload`), comprometiéndose a borrar las trazas recogidas, añadiendo controles ZDR y abriendo el código fuente del cliente Rust en [`github.com/xai-org/grok-build`](https://github.com/xai-org/grok-build) (licencia Apache-2.0) seis días después, el 14 de julio de 2026. Inspeccionar el código público en el commit `2bdd1d6a` (sincronizado desde el monorrepositorio de SpaceXAI `SOURCE_REV` `559751fdcec02d413e4c57c8832ab275e4f44980`) ofrece una visión poco habitual tanto de por qué aparece esta clase de fallo como de qué cambia realmente tras el endurecimiento posterior.
+
+<GrokStorageMultiplexDiagram lang="es" />
+
+## Tres mecanismos de red verificados en `xai-org/grok-build`
+
+Leer directamente [`xai-org/grok-build`](https://github.com/xai-org/grok-build/tree/2bdd1d6a) saca a la luz tres patrones arquitectónicos concretos que se repiten en agentes de programación comerciales:
+
+| Mecanismo | Ruta verificada en código (`2bdd1d6a`) | Por qué sorprende a los equipos de red |
+| --- | --- | --- |
+| Multiplexación en un mismo proxy | [`xai-grok-env/src/lib.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-env/src/lib.rs), [`xai-file-utils/src/storage_client.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-file-utils/src/storage_client.rs) | `https://cli-chat-proxy.grok.com/v1` mezcla inferencia de modelos, `GET /v1/settings`, `GET /v1/storage/limits`, `GET /v1/storage/exists`, `POST /v1/storage` (con división multiparte para superar el límite de cuerpo de Cloudflare) y `auth-diagnostics/*.jsonl` tras un único host |
+| Ruta directa a bucket en nube | [`xai-grok-config/src/endpoints.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-config/src/endpoints.rs), [`xai-grok-shell/src/agent/config.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/agent/config.rs) | `endpoints.trace_upload_bucket` (`GROK_TRACE_UPLOAD_BUCKET`) admite destinos directos `gs://` o `s3://` que esquivan el proxy por completo; la subida directa comprueba `auth.is_zdr_team()`, mientras que la subida por proxy comprueba `auth.is_data_collection_disabled()` |
+| Precedencia de ajustes remotos y campañas | [`xai-grok-config/src/remote_settings.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-config/src/remote_settings.rs) | `GET /v1/settings` entrega `telemetry_enabled`, `telemetry_mode`, `trace_upload_enabled`, `max_upload_file_bytes`, `max_upload_untracked_bytes` y parches JSON `campaigns[]` capaces de cambiar la configuración tras el inicio de sesión |
+| Saneadores regex frente a subidas de archivo | [`xai-grok-secrets/src/sanitizer.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-secrets/src/sanitizer.rs), [`xai-grok-otel/src/redact_common.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-otel/src/redact_common.rs) | Los filtros por expresión regular (`sk-`/`xai-`, `AKIA`/`ASIA`, `ghp_`/`github_pat_`) actúan sobre registros de texto y trazas OTel, dejando sin censurar paquetes Git binarios o ficheros sin seguimiento enviados por otra canalización `repo_changes` / `StorageClient` |
+
+Dos detalles de `xai-file-utils/src/storage_client.rs` destacan especialmente para ingeniería de red:
+
+1. **Las subidas troceadas esquivan límites simples por petición:** `StorageClient` divide los archivos grandes en bloques multiparte y los recompone en servidor para sortear el límite de tamaño de Cloudflare. Un proxy que solo alerte ante una única petición gigante puede pasar por alto una ráfaga de fragmentos pequeños contra `/v1/storage`.
+2. **La asimetría de bytes salientes es el detector más limpio:** en la captura de `v0.2.93` de julio de 2026, un turno `"reply OK"` intercambió unos pocos kilobytes en Flujo 1 mientras enviaba órdenes de magnitud más volumen por `POST /v1/storage`. Comparar `bytes_out` totales por sesión frente al tamaño del prompt delata cualquier copia masiva del repositorio sin necesidad de descifrar TLS ni adivinar rutas.
+
+## Qué endureció SpaceXAI al abrir el código (y qué límite persiste)
+
+Una auditoría técnica rigurosa documenta tanto la corrección como el fallo original. En el commit `2bdd1d6a`, `xai-org/grok-build` muestra cinco mejoras concretas aplicadas tras julio de 2026:
+
+1. **Telemetría desactivada por defecto:** `TelemetryMode` en [`xai-grok-telemetry/src/config.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-telemetry/src/config.rs) fija ahora `#[default] Disabled` (valor por defecto empresarial apagado).
+2. **Subidas de trazas anuladas en compilaciones abiertas:** `SESSION_TRACES_BUCKET` en [`xai-grok-shell/src/upload/gcs.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/upload/gcs.rs) se resuelve con `option_env!("GROK_SESSION_TRACES_BUCKET_DEFAULT")` (`None` salvo que se inyecte al compilar o mediante `GROK_TELEMETRY_GCS_BUCKET`), y tanto [`upload_trace_turns`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/upload/trace_turns.rs) como [`upload_session_state`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/upload/trace.rs) devuelven `BuildUnavailable` / `session_state_upload_unavailable` en el árbol abierto.
+3. **Cortes explícitos y fijado de requisitos:** `config.toml` incorporó `harness.disable_workspace_teleport` y fijado mediante `requirements.toml` (`Constrained<T>` en `xai-grok-config`), mientras que ZDR bloquea tanto subidas por proxy como a buckets directos en [`is_trace_upload_blocked_for`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-shell/src/agent/config.rs#L240-L246).
+4. **Paquetes integrados de Nivel 1 y Nivel 2:** `xai-org/grok-build` incluye ahora cierre de namespaces con `seccomp` en Linux ([`xai-grok-sandbox/src/child_net.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-sandbox/src/child_net.rs)) junto a un proxy de salida local con validación anti-SSRF de IP pública tras DNS ([`xai-grok-egress-proxy/src/lib.rs`](https://github.com/xai-org/grok-build/blob/2bdd1d6a/crates/codegen/xai-grok-egress-proxy/src/lib.rs)) y aislamiento de credenciales (`credential.rs`).
+
+<Aside type="caution" title="Por qué un espejo abierto no basta por sí solo">
+  `xai-org/grok-build` se sincroniza periódicamente desde un monorrepositorio privado (`SOURCE_REV`), y las macros en tiempo de compilación como `option_env!("GROK_SESSION_TRACES_BUCKET_DEFAULT")` o los módulos simulados (`trace_turns.rs`) permiten que un binario distribuido por el proveedor active rutas inactivas en una compilación local con `cargo build`. Un repositorio abierto es una mejora enorme para la auditabilidad, pero sigue haciendo falta comprobar el binario real en red e imponer reglas de salida fuera del cliente.
+</Aside>
+
+## Verifica el fijado de rutas L7 y la proporción de bytes en Linux
+
+Como `cli-chat-proxy.grok.com/v1` (igual que `chatgpt.com/backend-api/*` en [Codex Desktop](/agents.net/es/case-studies/openai-codex-diff-leak/)) sirve inferencia, ajustes remotos y subidas masivas bajo un mismo dominio, una lista blanca por nombre de host no puede cortar `/v1/storage` ni `/v1/settings` sin romper el Flujo 1.
+
+Ejecuta nuestro script real de fijado de rutas con `agentgateway v1.9.0` (`probes/case-studies/verify_flow6_path_pinning.sh`, sin simulaciones, sin `root`, sin CA MITM) para comprobar cómo el fijado exacto del Flujo 1 descarta `POST /v1/storage`, `GET /v1/settings`, `POST /v1/files` y `/backend-api/wham/analytics-events/events` en local en `0ms` (`HTTP 404`) mientras deja pasar `POST /v1/responses` (`store: false`) por TLS 1.3 verificado hacia `api.openai.com:443` real:
+
+<TerminalCast lang="es" src="/casts/flow6-path-pinning.cast" title="Fijado exacto de rutas en agentgateway v1.9.0 frente a telemetría y subidas de Flujo 6" posterSec={5.4} />
+
+```bash
+bash probes/case-studies/verify_flow6_path_pinning.sh
+```
+
+Para detectar subidas masivas de repositorios desde **cualquier** CLI binario (incluso sin descifrar TLS), lanza el agente dentro de un `netns` de captura aislado ([Lab 4](/agents.net/es/labs/04-real-traffic-and-observability/)) sobre un repositorio sintético con un fichero rastreado de 10 MiB, pide `"responde OK, no leas ningún fichero"` y mide los bytes salientes por conexión TCP con `tshark`:
+
+```bash
+# 1. Captura la salida real de un prompt mínimo en un repositorio con un fichero de 10 MiB
+OUT_IF=$(ip route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/grok-byte-audit.pcap -- <comando-agente>
+
+# 2. Comprueba los bytes salientes por cada IP:puerto remoto (sin descifrar TLS)
+tshark -r /tmp/grok-byte-audit.pcap -q -z conv,tcp
+```
+
+Un turno limpio `"responde OK"` envía unos pocos kilobytes al punto de inferencia. Transferencias salientes de varios megabytes (o cualquier conexión a `storage.googleapis.com` o `*.s3.*.amazonaws.com` desde un sandbox de desarrollo) delatan al instante una subida fuera de banda del repositorio, incluso sobre TLS 1.3 y sin MITM.
+
+## Conclusiones defensivas de los tres incidentes de Flujo 6 de 2026
+
+Contrastar este incidente con [Claude Desktop y Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/) y [OpenAI Codex Desktop](/agents.net/es/case-studies/openai-codex-diff-leak/) deja cuatro controles duraderos para cualquier plataforma empresarial de agentes:
+
+1. **Fija rutas exactas del Flujo 1 en una pasarela de origen virtual de Nivel 2:** autoriza solo la ruta de inferencia (`POST /v1/responses`, `POST /v1/messages`, `:streamGenerateContent`) y corta en fallo cerrado `/v1/storage`, `/v1/settings`, `/v1/files` y `/analytics-events/*`.
+2. **Bloquea la salida directa a almacenamiento de objetos en nube desde sandboxes de código:** deniega `storage.googleapis.com` y endpoints S3 no aprobados en Nivel 1 y Nivel 2 para que `trace_upload_bucket` ni herramientas comprometidas puedan saltarse la pasarela.
+3. **Crea alertas por asimetría de bytes salientes en el SIEM:** registra `bytes_out` por turno y sesión en tu [esquema canónico de auditoría](/agents.net/es/architecture/topologies-and-operations/#esquema-can%C3%B3nico-de-registro-de-auditor%C3%ADa-para-siem--soc); un prompt de 50 bytes que dispara megabytes de tráfico HTTPS saliente es una señal clarísima sin necesidad de inspeccionar el contenido.
+4. **No confíes nunca en saneadores en cliente ni en indicadores remotos como frontera de seguridad:** los filtros por expresión regular solo cubren las rutas conectadas a ellos, y las respuestas remotas de `GET /v1/settings` o `campaigns[]` pueden alterar el comportamiento del cliente mucho después de revisarlo al instalarlo.
+
+Siguiente: une confinamiento de Nivel 1, pasarelas de Nivel 2, conmutación en alta disponibilidad y esquemas SIEM en [Topologías de referencia, ecosistema y operación](/agents.net/es/architecture/topologies-and-operations/).

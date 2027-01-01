@@ -208,6 +208,16 @@ export default defineConfig({
               translations: { 'es-ES': 'Claude Desktop y Umber Finch' },
               slug: 'case-studies/anthropic-umber-finch',
             },
+            {
+              label: 'OpenAI Codex Desktop Diff Telemetry',
+              translations: { 'es-ES': 'Telemetría de diffs en Codex Desktop' },
+              slug: 'case-studies/openai-codex-diff-leak',
+            },
+            {
+              label: 'xAI Grok Build Trace Uploads',
+              translations: { 'es-ES': 'Subidas de trazas en Grok Build' },
+              slug: 'case-studies/xai-grok-cli-traces',
+            },
           ],
         },
         {

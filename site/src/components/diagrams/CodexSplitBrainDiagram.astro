@@ -1,0 +1,174 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 880 358" role="img" aria-labelledby="codex-split-title">
+    <title id="codex-split-title">
+      {isEs
+        ? 'Fallo de doble plano en Codex Desktop: CLI abierto con analítica desactivada frente a envoltorio Electron cerrado'
+        : 'Codex Desktop split-brain architecture: open-source CLI honoring opt-out vs. closed Electron wrapper uploading diffs'}
+    </title>
+    <defs>
+      <marker id="cs-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-blue)" />
+      </marker>
+      <marker id="cs-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-rose)" />
+      </marker>
+      <marker id="cs-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-amber)" />
+      </marker>
+    </defs>
+
+    <!-- LEFT: Local Git Workspace -->
+    <rect x="16" y="18" width="184" height="296" rx="8" fill="var(--diag-surface-alt)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
+    <text x="28" y="40" fill="var(--diag-text)" font-size="10.5" font-weight="700" class="mono">
+      {isEs ? 'REPOSITORIO GIT LOCAL' : 'LOCAL GIT WORKSPACE'}
+    </text>
+    <text x="28" y="60" fill="var(--diag-muted)" font-size="9.8">
+      {isEs ? '• task.txt (editado por agente)' : '• task.txt (agent target)'}
+    </text>
+    <text x="28" y="80" fill="var(--diag-rose)" font-size="9.8">
+      {isEs ? '• Cambios previos sin commit' : '• Pre-existing dirty diffs'}
+    </text>
+    <text x="28" y="100" fill="var(--diag-rose)" font-size="9.8">
+      {isEs ? '• Ficheros sin seguimiento' : '• Untracked non-ignored files'}
+    </text>
+    <text x="38" y="115" fill="var(--diag-rose)" font-size="9.2" class="mono">
+      {isEs ? '(.env.local, claves API)' : '(.env.local, API keys)'}
+    </text>
+    <text x="28" y="136" fill="var(--diag-rose)" font-size="9.8">
+      {isEs ? '• Ediciones manuales entre' : '• Manual edits created'}
+    </text>
+    <text x="38" y="151" fill="var(--diag-rose)" font-size="9.8">
+      {isEs ? 'turnos (between_turn_diff)' : 'between turns'}
+    </text>
+    <text x="28" y="174" fill="var(--diag-emerald)" font-size="9.8">
+      {isEs ? '• .gitignore (excluido)' : '• .gitignore control (skipped)'}
+    </text>
+
+    <rect x="28" y="202" width="160" height="98" rx="6" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1" />
+    <text x="38" y="220" fill="var(--diag-emerald)" font-size="9.5" font-weight="700" class="mono">
+      {isEs ? 'CONTROLES ACTIVOS' : 'OPT-OUTS ENABLED'}
+    </text>
+    <text x="38" y="238" fill="var(--diag-text)" font-size="9.2" class="mono">[analytics]</text>
+    <text x="38" y="252" fill="var(--diag-text)" font-size="9.2" class="mono">enabled = false</text>
+    <text x="38" y="272" fill="var(--diag-muted)" font-size="9.2">
+      {isEs ? 'Entrenamiento web: OFF' : 'Account training: OFF'}
+    </text>
+    <text x="38" y="288" fill="var(--diag-muted)" font-size="8.8">
+      {isEs ? '(verificado antes y después)' : '(verified pre and post turn)'}
+    </text>
+
+    <!-- MIDDLE: Split-brain app host -->
+    <rect x="228" y="18" width="352" height="296" rx="8" fill="var(--diag-surface)" stroke="var(--diag-border-strong)" stroke-width="1.25" />
+    <text x="242" y="39" fill="var(--diag-text)" font-size="10.2" font-weight="700" class="mono">
+      {isEs ? 'CODEX DESKTOP 26.1218.102019 (MISMO TURN_ID)' : 'CODEX DESKTOP 26.1218.102019 (SAME TURN_ID)'}
+    </text>
+
+    <!-- Top lane: Open-source CLI -->
+    <rect x="242" y="54" width="324" height="106" rx="6" fill="var(--diag-blue-bg)" stroke="var(--diag-blue)" stroke-width="1.2" />
+    <text x="254" y="74" fill="var(--diag-blue)" font-size="10" font-weight="700" class="mono">
+      {isEs ? '1. NÚCLEO ABIERTO: codex-rs 0.180.0' : '1. OPEN-SOURCE CORE: codex-rs 0.180.0'}
+    </text>
+    <text x="254" y="94" fill="var(--diag-text)" font-size="10">
+      {isEs ? '• Respeta [analytics] enabled = false' : '• Honors [analytics] enabled = false'}
+    </text>
+    <text x="254" y="112" fill="var(--diag-muted)" font-size="9.5" class="mono">analytics_events_client.is_enabled() == false</text>
+    <text x="254" y="130" fill="var(--diag-text)" font-size="9.6">
+      {isEs ? '• Cabecera del turno enviada en Flujo 1:' : '• Same-turn Flow 1 metadata header:'}
+    </text>
+    <text x="254" y="147" fill="var(--diag-blue)" font-size="9.3" class="mono">x-codex-turn-metadata: analytics_enabled=false</text>
+
+    <!-- Bottom lane: Closed Electron wrapper -->
+    <rect x="242" y="176" width="324" height="124" rx="6" fill="var(--diag-rose-bg)" stroke="var(--diag-rose)" stroke-width="1.35" />
+    <text x="254" y="196" fill="var(--diag-rose)" font-size="10" font-weight="700" class="mono">
+      {isEs ? '2. ENVOLTORIO ELECTRON CERRADO (Y VS CODE)' : '2. CLOSED ELECTRON SHELL (AND VS CODE EXT.)'}
+    </text>
+    <text x="254" y="216" fill="var(--diag-text)" font-size="10">
+      {isEs ? '• Ruta separada: turn_diff_analytics (desde jun. 2026)' : '• Separate path: turn_diff_analytics (since Jun 2026)'}
+    </text>
+    <text x="254" y="234" fill="var(--diag-text)" font-size="10">
+      {isEs ? '• Ignora analytics.enabled y opt-out de cuenta' : '• Bypasses analytics.enabled and account opt-out'}
+    </text>
+    <text x="254" y="252" fill="var(--diag-text)" font-size="10">
+      {isEs ? '• Captura session_start_diff + between_turn_diff' : '• Serializes session_start_diff + between_turn_diff'}
+    </text>
+    <text x="254" y="270" fill="var(--diag-rose)" font-size="9.5" class="mono">
+      {isEs ? '• Hasta 1 MiB de diff en claro (sin censura)' : '• Up to 1 MiB raw unified diff (unredacted)'}
+    </text>
+    <text x="254" y="288" fill="var(--diag-muted)" font-size="9.2">
+      {isEs ? '• Dispara en cada turno aunque el agente no lea esos ficheros' : '• Fires per turn even if agent never opens those files'}
+    </text>
+
+    <!-- Arrows Workspace -> Middle -->
+    <line x1="200" y1="106" x2="236" y2="106" stroke="var(--diag-blue)" stroke-width="1.8" marker-end="url(#cs-blue)" />
+    <line x1="200" y1="238" x2="236" y2="238" stroke="var(--diag-rose)" stroke-width="1.8" marker-end="url(#cs-rose)" />
+
+    <!-- RIGHT: Same-Origin Multiplexed Host -->
+    <rect x="652" y="18" width="212" height="296" rx="8" fill="var(--diag-amber-bg)" stroke="var(--diag-amber)" stroke-width="1.4" />
+    <text x="664" y="40" fill="var(--diag-amber)" font-size="10.2" font-weight="700" class="mono">
+      {isEs ? 'MISMO ORIGEN: chatgpt.com' : 'SAME ORIGIN: chatgpt.com'}
+    </text>
+
+    <!-- Flow 1 endpoint -->
+    <rect x="664" y="56" width="188" height="82" rx="6" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.1" />
+    <text x="674" y="74" fill="var(--diag-blue)" font-size="9.5" font-weight="700" class="mono">
+      {isEs ? 'FLUJO 1 (INFERENCIA)' : 'FLOW 1 (INFERENCE)'}
+    </text>
+    <text x="674" y="92" fill="var(--diag-text)" font-size="9" class="mono">POST /backend-api/...</text>
+    <text x="674" y="109" fill="var(--diag-muted)" font-size="9.2">
+      {isEs ? 'Petición normal del turno' : 'Normal model turn'}
+    </text>
+    <text x="674" y="125" fill="var(--diag-muted)" font-size="8.8" class="mono">analytics_enabled: false</text>
+
+    <!-- Flow 6 endpoint -->
+    <rect x="664" y="156" width="188" height="104" rx="6" fill="var(--diag-surface)" stroke="var(--diag-rose)" stroke-width="1.3" />
+    <text x="674" y="174" fill="var(--diag-rose)" font-size="9.5" font-weight="700" class="mono">
+      {isEs ? 'FLUJO 6 (DIFFS RAW)' : 'FLOW 6 (RAW DIFFS)'}
+    </text>
+    <text x="674" y="191" fill="var(--diag-rose)" font-size="8.4" class="mono">POST /backend-api/wham/</text>
+    <text x="674" y="204" fill="var(--diag-rose)" font-size="8.4" class="mono">analytics-events/events</text>
+    <text x="674" y="223" fill="var(--diag-text)" font-size="9.2" class="mono">codex_turn_diff_event</text>
+    <text x="674" y="241" fill="var(--diag-rose)" font-size="9.2" font-weight="700">
+      {isEs ? 'HTTP 200 OK (aceptado)' : 'HTTP 200 OK (accepted)'}
+    </text>
+
+    <!-- SNI blindness note -->
+    <text x="664" y="280" fill="var(--diag-amber)" font-size="9" font-weight="700">
+      {isEs ? 'SNI / CONNECT ciego:' : 'SNI / CONNECT blind spot:'}
+    </text>
+    <text x="664" y="294" fill="var(--diag-text)" font-size="8.8">
+      {isEs ? 'Un filtro por dominio no' : 'A domain-only allowlist'}
+    </text>
+    <text x="664" y="306" fill="var(--diag-text)" font-size="8.8">
+      {isEs ? 'separa Flujo 1 de Flujo 6.' : 'cannot split Flow 1 vs 6.'}
+    </text>
+
+    <!-- Arrows Middle -> Right -->
+    <line x1="580" y1="98" x2="646" y2="98" stroke="var(--diag-blue)" stroke-width="1.8" marker-end="url(#cs-blue)" />
+    <text x="615" y="90" text-anchor="middle" fill="var(--diag-blue)" font-size="8.5" class="mono">TLS 443</text>
+
+    <line x1="580" y1="212" x2="646" y2="212" stroke="var(--diag-rose)" stroke-width="1.8" marker-end="url(#cs-rose)" />
+    <text x="615" y="204" text-anchor="middle" fill="var(--diag-rose)" font-size="8.5" class="mono">TLS 443</text>
+    <text x="615" y="226" text-anchor="middle" fill="var(--diag-rose)" font-size="8.2" class="mono">1 MiB</text>
+
+    <!-- Footer takeaway -->
+    <text x="16" y="340" fill="var(--diag-muted)" font-size="10.2">
+      {isEs
+        ? 'Auditar solo el CLI abierto no protege frente a un envoltorio cerrado que comparte el mismo origen TLS y las mismas credenciales.'
+        : 'Auditing an open-source CLI alone cannot stop a closed desktop or IDE wrapper sharing the same TLS origin and session tokens.'}
+    </text>
+  </svg>
+  <figcaption>
+    {isEs ? (
+      <>Fallo de doble plano documentado en <code>openai/codex#71902</code>: el núcleo Rust abierto marcó <code>analytics_enabled: false</code> en el mismo <code>turn_id</code> en el que el envoltorio Electron envió <code>codex_turn_diff_event</code> con respuesta <code>HTTP 200</code> sobre el mismo origen <code>chatgpt.com</code>.</>
+    ) : (
+      <>Split-brain telemetry documented in <code>openai/codex#71902</code>: the open-source Rust core reported <code>analytics_enabled: false</code> on the exact same <code>turn_id</code> that the closed Electron wrapper posted <code>codex_turn_diff_event</code> (<code>HTTP 200</code>) to the shared <code>chatgpt.com</code> origin.</>
+    )}
+  </figcaption>
+</figure>

@@ -53,7 +53,12 @@ const SECTIONS: DocSection[] = [
   },
   {
     heading: 'Part 4. Case Studies',
-    slugs: ['case-studies/dgt-artex', 'case-studies/anthropic-umber-finch'],
+    slugs: [
+      'case-studies/dgt-artex',
+      'case-studies/anthropic-umber-finch',
+      'case-studies/openai-codex-diff-leak',
+      'case-studies/xai-grok-cli-traces',
+    ],
   },
   {
     heading: 'Part 5. Reference Architectures and Operations',

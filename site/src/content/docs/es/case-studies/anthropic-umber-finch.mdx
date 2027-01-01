@@ -74,4 +74,4 @@ sudo bash probes/observability/capture_netns_tcpdump.sh --nat "$OUT_IF" /tmp/flo
 3. Aplica denegación por defecto en una frontera externa al proceso del agente (para que cualquier receptor de telemetría desconocido reciba `403` aunque se desbloquee en remoto) y mantén las credenciales sensibles, el acceso al TPM y la red corporativa separados del entorno donde se ejecuta el agente.
 4. Vigila la multiplexación del Flujo 6 en el mismo dominio: si un proveedor envía telemetría al mismo host que la inferencia del Flujo 1 (por ejemplo, `api.anthropic.com/v1/telemetry` junto a `/v1/messages`), una lista blanca L4/SNI por dominio no distingue ambos flujos. Cortar la telemetría sin romper la inferencia exige fijar rutas L7 en una [pasarela LLM](/agents.net/es/stack/llm-gateways/) de origen virtual.
 
-Siguiente: compara patrones neutrales de despliegue y operación en [Topologías de referencia, ecosistema y operación](/agents.net/es/architecture/topologies-and-operations/).
+Siguiente: analiza cómo la telemetría de Flujo 6 en el mismo origen esquivó el opt-out local en [Telemetría de diffs en OpenAI Codex Desktop](/agents.net/es/case-studies/openai-codex-diff-leak/).
