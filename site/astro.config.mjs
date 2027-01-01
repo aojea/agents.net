@@ -72,13 +72,23 @@ export default defineConfig({
               slug: 'stack/dns-tls-and-proxies',
             },
             {
-              label: 'ACP, MCP, A2A, and Cloud Calls',
-              translations: { es: 'ACP, MCP, A2A y llamadas en la nube' },
+              label: 'MaaS Providers and Cloud Auth',
+              translations: { es: 'Proveedores MaaS y autenticación' },
+              slug: 'stack/maas-providers',
+            },
+            {
+              label: 'LLM and Agent Gateways',
+              translations: { es: 'Pasarelas LLM y de agentes' },
+              slug: 'stack/llm-gateways',
+            },
+            {
+              label: 'ACP, MCP, A2A, UCP, and Cloud Calls',
+              translations: { es: 'ACP, MCP, A2A, UCP y nube' },
               slug: 'stack/agent-protocols',
             },
             {
-              label: 'Identity and Credentials',
-              translations: { es: 'Identidad y credenciales' },
+              label: 'AuthN, AuthZ, and Credentials',
+              translations: { es: 'AuthN, AuthZ y credenciales' },
               slug: 'stack/identity-and-credentials',
             },
           ],

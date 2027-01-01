@@ -52,8 +52,10 @@ Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis 
 | [Seis flujos de tráfico](/agents.net/es/stack/overview/) | Por qué un solo prompt dispara llamadas al modelo, herramientas locales, MCP, callbacks y telemetría |
 | [Sockets y aislamiento del SO](/agents.net/es/stack/sockets-and-isolation/) | Cómo frenan los sockets directos los namespaces, `seccomp`, Landlock, Seatbelt y las microVMs |
 | [DNS, TLS y proxies](/agents.net/es/stack/dns-tls-and-proxies/) | Por qué `HTTP_PROXY` falla en silencio, cómo se fugan datos por UDP 53 y dónde se cuela el SSRF |
-| [ACP, MCP, A2A y llamadas en la nube](/agents.net/es/stack/agent-protocols/) | Quién abre cada conexión cuando se cruzan editores, servidores MCP y herramientas en la nube |
-| [Identidad y credenciales](/agents.net/es/stack/identity-and-credentials/) | Por qué un subproceso lee tus claves de API y cómo cortarlo con proxies de frontera y tokens Biscuit |
+| [Proveedores MaaS y autenticación](/agents.net/es/stack/maas-providers/) | Cómo difieren OpenAI, Anthropic, Gemini/Vertex, AWS Bedrock (SigV4) y Azure AI Foundry en autenticación, autorización y VPC privada |
+| [Pasarelas LLM y de agentes](/agents.net/es/stack/llm-gateways/) | Cómo las pasarelas de origen virtual inyectan claves, re-firman SigV4, eliminan el Flujo 3 y enrutan GPUs sin TLS MITM |
+| [ACP, MCP, A2A, UCP y nube](/agents.net/es/stack/agent-protocols/) | Cómo operan en red los callbacks ACP, MCP con OAuth 2.1, tarjetas y webhooks A2A, y los mandatos firmados de UCP y AP2 |
+| [AuthN, AuthZ y credenciales](/agents.net/es/stack/identity-and-credentials/) | Separar autenticación y autorización con identidad de carga, tokens vinculados al remitente, atenuación Biscuit y mandatos |
 
 ### Parte 2. Laboratorios prácticos
 

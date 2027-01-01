@@ -1,0 +1,75 @@
+---
+title: Proveedores MaaS, autenticación y conectividad privada
+description: "Cómo difieren OpenAI, Anthropic, Google Gemini/Vertex AI, AWS Bedrock y Azure AI Foundry en el transporte, la autenticación, la autorización, la firma AWS SigV4 y la salida en VPC privada."
+---
+
+import MaasProvidersDiagram from '../../../../components/diagrams/MaasProvidersDiagram.astro';
+
+Cuando un equipo pasa de usar un CLI en el portátil a desplegar agentes en entornos cloud, choca de frente con las diferencias entre proveedores de modelos como servicio (MaaS). Dos proveedores pueden servir exactamente los mismos pesos del modelo (por ejemplo, Claude en la API directa de Anthropic frente a AWS Bedrock o Google Vertex AI) y comportarse de forma completamente distinta en la red.
+
+Esas diferencias aparecen en cuatro frentes: formato de transporte, autenticación, alcance de autorización y conectividad privada. Ignorarlas rompe proxies, deja escapar claves por cabeceras inesperadas y abre rutas ocultas de salida en la nube.
+
+<MaasProvidersDiagram lang="es" />
+
+## Autenticación frente a autorización en proveedores MaaS
+
+En la mayoría de instalaciones locales, autenticación y autorización se mezclan dentro de una sola clave estática de API. Esa clave demuestra quién paga la factura, da acceso amplio a todos los modelos y funciona desde cualquier IP del mundo si se filtra.
+
+Las plataformas MaaS en la nube separan esas dos preguntas con claridad:
+
+- **Autenticación (quién llama):** sustituye las cadenas estáticas (`sk-...`, `AIza...`) por credenciales de carga de trabajo efímeras emitidas por un proveedor de identidad o STS cloud, como GCP Workload Identity Federation (WIF), AWS IAM Roles for Service Accounts (IRSA / EKS Pod Identity) o Azure Managed Identity (Entra ID).
+- **Autorización (qué puede hacer ese llamante):** vincula la identidad autenticada a un proyecto, una región, un ARN de modelo o perfil de inferencia concreto, una cuota de tokens, un perfil de guardrails y una política de VPC Endpoint.
+
+| Proveedor (endpoints habituales) | Transporte y trama en red | Autenticación en red | Frontera de autorización | Conectividad privada |
+| --- | --- | --- | --- | --- |
+| OpenAI (`api.openai.com/v1/responses`) | HTTPS + SSE; WebSocket Realtime opcional; `previous_response_id` con estado | `Authorization: Bearer <clave>` (o token OAuth PKCE en CLI) | Claves de organización y proyecto (`OpenAI-Project`), listas de modelos y topes de gasto | HTTPS público; endpoints Zero Data Retention (ZDR) por contrato |
+| Anthropic (`api.anthropic.com/v1/messages`) | HTTPS + SSE; funciones beta en la cabecera `anthropic-beta` | `x-api-key` + `anthropic-version` (no `Authorization: Bearer`) | Claves por espacio de trabajo y límites de cuota y gasto | HTTPS público / ZDR; VPC privada a través de Bedrock o Vertex AI |
+| Google Gemini API frente a Vertex AI (`generativelanguage.googleapis.com` vs. `*-aiplatform.googleapis.com`) | REST `:streamGenerateContent?alt=sse` o gRPC (Vertex) | API de desarrollo: `x-goog-api-key`; Vertex AI: `Authorization: Bearer <OAuth2/ADC>` | Roles de GCP IAM (`aiplatform.endpoints.predict`), perímetros VPC Service Controls y fijación regional | Private Service Connect (PSC) y Private Google Access |
+| AWS Bedrock (`bedrock-runtime.<region>.amazonaws.com`) | `ConverseStream` en binario `application/vnd.amazon.eventstream` sobre HTTP/2 o HTTP/1.1 chunked | **AWS SigV4** (`Authorization: AWS4-HMAC-SHA256 ...`, `X-Amz-Date`, `X-Amz-Content-Sha256`) respaldado por STS/IAM | Políticas IAM fijadas al ARN del modelo o perfil de inferencia, SCPs, políticas de VPC Endpoint y Bedrock Guardrails | AWS PrivateLink (`com.amazonaws.<region>.bedrock-runtime`) |
+| Azure OpenAI / AI Foundry (`<res>.openai.azure.com/openai/deployments/<id>/...`) | HTTPS + SSE | `Authorization: Bearer` de Entra ID (Managed Identity) o cabecera `api-key` | Azure RBAC por recurso o despliegue; Azure Policy puede deshabilitar del todo `api-key` local | Azure Private Link + integración con VNet |
+
+Otros proveedores MaaS (como Fireworks, Together, Groq, DeepSeek o clústeres propios con vLLM y SGLang) suelen adoptar el patrón `Authorization: Bearer` + SSE de OpenAI, mientras que los despliegues corporativos los colocan habitualmente detrás de IAM cloud o pasarelas mTLS.
+
+## Por qué la variedad de cabeceras y AWS SigV4 rompen proxies sencillos
+
+Durante nuestra [auditoría de Gemini CLI](/agents.net/es/audits/gemini-cli/), la traza real mostró `Authorization: <missing>` mientras el secreto viajaba en `x-goog-api-key`. Anthropic usa `x-api-key`. Azure admite `api-key`. Cualquier proxy de frontera que solo filtre y reemplace `Authorization` dejará pasar intactas esas claves hacia fuera del sandbox.
+
+AWS Bedrock da un paso más con **Signature Version 4 (SigV4)**. En lugar de mandar un secreto en claro en una cabecera, el cliente calcula una firma HMAC-SHA256 sobre el método HTTP, la ruta, la cadena de consulta, la cabecera `Host`, `X-Amz-Date` y el hash SHA-256 de todo el cuerpo de la petición (`X-Amz-Content-Sha256`).
+
+Esto introduce dos trampas operativas muy concretas:
+
+1. **Cualquier proxy que reescriba `Host`, añada cabeceras firmadas o modifique el JSON del cuerpo rompe la firma.** Bedrock responde al instante con `403 Forbidden (SignatureDoesNotMatch)`. Una pasarela que inspeccione prompts o elimine herramientas debe terminar la autenticación del cliente, aplicar sus cambios y **volver a firmar** la petición saliente con sus propias credenciales IAM/STS.
+2. **Los proxies inversos con búfer dejan colgadas las respuestas en streaming.** `ConverseStream` envía tramas binarias `vnd.amazon.eventstream` incrementales (igual que OpenAI, Anthropic y Gemini mantienen abiertas conexiones SSE). Si un proxy intermedio almacena toda la respuesta antes de reenviarla, el agente se queda bloqueado hasta que el flujo termina o caduca.
+
+## Enlaces privados en VPC frente al Flujo 3 en la nube
+
+Los equipos en sectores regulados suelen desplegar los agentes de servidor en subredes privadas sin salida a internet, encaminando el Flujo 1 únicamente por AWS PrivateLink, GCP Private Service Connect (PSC) o Azure Private Link.
+
+La conectividad privada cierra dos riesgos reales: los prompts nunca cruzan internet pública y las políticas de IAM o de VPC Endpoint limitan a qué cuentas y proyectos cloud puede llamar el agente (impidiendo exfiltrar datos hacia una cuenta personal de OpenAI o AWS de un atacante).
+
+Lo que un enlace privado **no** resuelve por sí solo es el **Flujo 3 (herramientas en la nube del proveedor)** ni los **sandboxes alojados**:
+
+- Si una petición enviada por un enlace privado o ZDR activa `web_search`, `web_fetch`, `url_context` o `mcp_servers` remotos, la descarga saliente parte del rango de IPs públicas del proveedor, fuera del cortafuegos de tu VPC. Al revés, esas herramientas tampoco alcanzan tus servicios internos salvo que abras un conector inverso explícito.
+- Los entornos gestionados de ejecución en la nube (como los contenedores de OpenAI Responses, la ejecución de código de Anthropic, AWS Bedrock AgentCore, Vertex AI Agent Engine o sandboxes externos como E2B y Modal) trasladan el Flujo 2 desde tu máquina a una microVM gestionada por el proveedor. Comprueba siempre si ese sandbox tiene salida pública por defecto, si pasa por tu VPC y dónde guarda las credenciales.
+
+## Comprueba el fallo de SigV4 y la traducción de cabeceras en local
+
+Hemos incluido una batería reproducible sin `root` ([`probes/maas-gateway/verify_maas_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/verify_maas_gateway.sh)) que levanta un servidor falso de Bedrock con verificación SigV4 real, un proxy ingenuo que muta `Host` y cuerpo, y una pasarela que vuelve a firmar fuera del sandbox.
+
+Ejecútala en Linux:
+
+```bash
+bash probes/maas-gateway/verify_maas_gateway.sh
+```
+
+Salida observada en la Sección 1 (SigV4 directo frente a proxy que modifica sin re-firmar):
+
+```text
+=== 1. AWS SigV4 direct vs naive modifying proxy ===
+direct_sigv4: HTTP 200: {"path": "/model/anthropic.claude-sonnet-4/converse-stream", "provider": "bedrock-mock", "seen_host": "127.0.0.1:46867", "sigv4_verified": true}
+naive_proxy_sigv4: HTTP 403: {"error": "SignatureDoesNotMatch", "payload_hash_match": false, "seen_host": "127.0.0.1:46867"}
+```
+
+Para aplicar una única política coherente de autenticación, autorización y filtrado del Flujo 3 delante de todos tus proveedores MaaS sin instalar una CA MITM dentro de cada agente, sitúa una pasarela dedicada de LLM y agentes en la frontera.
+
+Siguiente capítulo: [Pasarelas LLM y de agentes](/agents.net/es/stack/llm-gateways/).

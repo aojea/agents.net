@@ -1,0 +1,74 @@
+---
+title: Pasarelas LLM y de agentes
+description: "Cómo centralizan autenticación, autorización, re-firma AWS SigV4, filtrado del Flujo 3 y enrutado por KV-cache las pasarelas dedicadas de LLM y agentes sin TLS MITM."
+---
+
+import LlmGatewayDiagram from '../../../../components/diagrams/LlmGatewayDiagram.astro';
+
+En el [Lab 5](/agents.net/es/labs/05-tls-keylog-and-mitm/) vimos por qué interceptar HTTPS con un proxy MITM de CA privada cuesta caro: cada lenguaje mantiene su propio almacén de certificados, los binarios estáticos de Rust con `webpki-roots` rechazan CAs privadas y cualquier cliente con fijado de certificados corta la conexión.
+
+Sin embargo, para el Flujo 1 (APIs de modelos) y el Flujo 4 (MCP, A2A y UCP remotos), casi nunca hace falta TLS MITM. Como los clientes ya permiten configurar `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` o URLs de servidores MCP, puedes colocar una **pasarela dedicada de LLM y agentes** como origen L7 explícito.
+
+<LlmGatewayDiagram lang="es" />
+
+## Orígenes virtuales y sockets de capacidad (control L7 sin MITM)
+
+En lugar de suplantar `api.openai.com` con un certificado emitido por una CA privada, la pasarela expone su propia dirección interna (por ejemplo, `https://llm-gateway.internal/anthropic/v1/messages` o un socket local `AF_UNIX`/`AF_VSOCK` montado dentro del sandbox).
+
+Ese cambio de diseño resuelve cuatro problemas duros de red a la vez:
+
+1. **Sin CA privada dentro del agente.** El sandbox se conecta por `AF_UNIX` local o TLS interno estándar contra la pasarela, y esta abre conexiones HTTPS reales verificadas (o por PrivateLink / PSC) hacia OpenAI, Anthropic, Vertex AI, Bedrock o Azure.
+2. **Las credenciales reales nunca entran en el sandbox.** El agente se autentica ante la pasarela con una identidad de carga efímera (SVID SPIFFE por mTLS, JWT de ServiceAccount en Kubernetes, token OIDC o un Biscuit atenuado) o un token ficticio de sesión. La pasarela inyecta `x-api-key`, `x-goog-api-key`, ADC de GCP, Entra ID o firmas **AWS SigV4** recién calculadas en el tramo saliente.
+3. **Autorización L7 completa antes de que salga un byte hacia el proveedor.** La pasarela decide qué equipos o cargas pueden llamar a cada modelo, fija cuotas de tokens por minuto (TPM) y gasto, aplica DLP sobre prompts y respuestas, y elimina herramientas no aprobadas del **Flujo 3** (`web_search`, `web_fetch`, `url_context`, `mcp` remoto, `code_interpreter`) antes de reenviar.
+4. **Streaming sin búfer y auditoría unificada.** Cada prompt, modelo, conteo de tokens, herramienta eliminada e identidad del llamante queda en un único registro estructurado, manteniendo paso directo para SSE y `vnd.amazon.eventstream` de Bedrock sin bloquear los flujos.
+
+## Qué diferencia a una pasarela de IA de un API gateway tradicional
+
+Un proxy inverso clásico reparte peticiones HTTP sin estado en round-robin por ruta y limita peticiones por segundo (RPS). El tráfico de agentes rompe ambas suposiciones:
+
+- **Tokens y latencia, no solo RPS:** un único `POST /v1/responses` puede llevar `50 KB` de contexto (como medimos en Codex CLI) y permanecer abierto 90 segundos en streaming. Los límites tienen que contar tokens de entrada/salida y flujos simultáneos, no solo peticiones.
+- **Enrutado con estado hacia GPUs (`InferencePool` y GAIA):** cuando sirves modelos propios (vLLM, SGLang, TensorRT-LLM), el reparto round-robin arruina la reutilización de prefijos en la caché KV y acumula peticiones en réplicas saturadas. En Kubernetes, **Gateway API Inference Extension (GAIE)** y **GAIA** (*Gateway for AI and Agents*) incorporan `InferencePool` y un selector de endpoints (`EPP` sobre `ext_proc` de Envoy) que enruta hacia la réplica con el prefijo KV-cache cargado, el adaptador LoRA adecuado y menor cola, junto a políticas de autorización como `XAccessPolicy`.
+- **Gobierno de protocolos de herramientas:** las pasarelas modernas de agentes median también el Flujo 4, analizando llamadas JSON-RPC `tools/call` en servidores MCP, aplicando listas blancas por herramienta, validando la audiencia OAuth (`aud`) y controlando llamadas A2A o UCP junto al Flujo 1.
+
+## Planos de datos autoalojados frente a pasarelas SaaS gestionadas
+
+Existen muchas pasarelas en el ecosistema y se agrupan en dos fronteras de despliegue con modelos de confianza muy distintos:
+
+| Modelo de despliegue | Ejemplos habituales | Frontera de confianza y residencia de datos | Dónde encaja mejor |
+| --- | --- | --- | --- |
+| Pasarelas autoalojadas en tu VPC | Envoy AI Gateway, `agentgateway` (Rust, soporte nativo de MCP/A2A y GAIE), Kubernetes Gateway API / GAIA, LiteLLM, Bifrost, plugins IA de Kong / APISIX | Prompts, claves de proveedor y roles IAM se quedan dentro de tu clúster o VPC; funciona directamente sobre AWS PrivateLink, GCP PSC y Azure Private Link | Empresas reguladas, plataformas de agentes en Kubernetes, traducción multi-proveedor (SigV4, WIF, Entra ID), enrutado a GPUs propias |
+| Pasarelas cloud / SaaS gestionadas | Cloudflare AI Gateway, OpenRouter, Portkey, guardrails nativos cloud (Bedrock Guardrails, Vertex AI Model Armor) | Los prompts y respuestas pasan por la red de un tercero (o por el plano de control del proveedor cloud); puesta en marcha rápida y facturación unificada | Equipos pequeños, prototipado rápido multimodelo y caché en el borde cuando el tránsito por terceros está aprobado |
+
+## Qué no resuelve una pasarela LLM por sí sola
+
+Recuerda el [caso de estudio de la DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/). Poner una pasarela LLM delante del Flujo 1 gobierna las llamadas al modelo, pero **no impide** que un subproceso de shell (`Flujo 2`), un servidor MCP local por `stdio` (`Flujo 4`) o la telemetría en segundo plano (`Flujo 6`) salgan directamente a internet.
+
+Una arquitectura completa en servidores combina ambas capas: una pasarela LLM y de agentes para autenticación L7, autorización, filtrado del Flujo 3 e inyección de credenciales, respaldada por un `netns` vacío y un PEP de salida (como `aojea/agents.net` u OpenShell) para que ningún proceso pueda rodear la pasarela.
+
+## Prueba una pasarela de origen virtual en local
+
+Ejecuta [`probes/maas-gateway/verify_maas_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/verify_maas_gateway.sh) para probar una pasarela local de origen virtual (`gateway_demo.py`) sin privilegios de administrador:
+
+```bash
+bash probes/maas-gateway/verify_maas_gateway.sh
+```
+
+Salida observada en las Secciones 2 y 3 (autorización de modelo, eliminación de herramientas del Flujo 3, traducción de cabeceras por proveedor y re-firma SigV4 para Bedrock):
+
+```text
+=== 2. Virtual-origin LLM gateway: AuthZ + Flow 3 strip + provider-native auth ===
+unauthorized_model: {"error": "model_forbidden", "model": "gpt-5-pro"}
+anthropic_virtual_origin: {"anthropic_version": "2023-06-01", "authorization": "<absent>", "model": "claude-sonnet-4", "path": "/v1/messages", "tools": [{"name": "git_diff", "type": "function"}], "x_api_key": "sk-ant-real-gateway-key", "x_goog_api_key": "<absent>"}
+gemini_virtual_origin: {"anthropic_version": "<absent>", "authorization": "<absent>", "model": "gemini-2.5-flash", "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent", "tools": [{"function_declarations": [{"name": "read_file"}]}], "x_api_key": "<absent>", "x_goog_api_key": "AIza-real-gateway-key"}
+bedrock_gateway_resigned: {"path": "/model/anthropic.claude-sonnet-4/converse-stream", "provider": "bedrock-mock", "seen_host": "127.0.0.1:46867", "sigv4_verified": true}
+
+=== 3. Gateway audit log ===
+{"action": "DENY", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "gpt-5-pro", "reason": "model_not_allowed"}
+{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "claude-sonnet-4", "route": "/anthropic/v1/messages", "stripped_flow3_tools": ["web_fetch"]}
+{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "gemini-2.5-flash", "route": "/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent", "stripped_flow3_tools": ["google_search", "url_context"]}
+{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "anthropic.claude-sonnet-4", "route": "/bedrock/model/anthropic.claude-sonnet-4/converse-stream", "stripped_flow3_tools": []}
+```
+
+Fíjate en lo ocurrido en red: el cliente solo tenía `dummy-sandbox-token` y no confiaba en ninguna CA MITM, pero la pasarela denegó `gpt-5-pro`, eliminó `web_fetch`, `google_search` y `url_context` conservando las funciones locales (`git_diff`, `read_file`), inyectó `x-api-key` y `x-goog-api-key`, y firmó al vuelo la llamada a Bedrock con AWS SigV4.
+
+Siguiente capítulo: [ACP, MCP, A2A, UCP y tráfico en la nube](/agents.net/es/stack/agent-protocols/).

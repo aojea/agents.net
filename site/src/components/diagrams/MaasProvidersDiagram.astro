@@ -1,0 +1,139 @@
+---
+interface Props {
+  lang?: 'en' | 'es';
+}
+const { lang = 'en' } = Astro.props;
+const isEs = lang === 'es';
+---
+<figure class="diagram-figure">
+  <svg viewBox="0 0 880 410" role="img" aria-labelledby="maas-providers-title">
+    <title id="maas-providers-title">
+      {isEs ? 'Autenticación, autorización, transporte y salida privada en proveedores MaaS' : 'Authentication, Authorization, Wire Framing, and Private Connectivity across MaaS Providers'}
+    </title>
+    <defs>
+      <marker id="mp-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-blue)" />
+      </marker>
+      <marker id="mp-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-emerald)" />
+      </marker>
+      <marker id="mp-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--diag-rose)" />
+      </marker>
+    </defs>
+
+    <!-- Header strip -->
+    <text x="20" y="24" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">
+      {isEs ? 'PROVEEDOR MaaS' : 'MAAS PROVIDER'}
+    </text>
+    <text x="210" y="24" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">
+      {isEs ? 'AUTENTICACIÓN (QUIÉN LLAMA)' : 'AUTHN ON THE WIRE (WHO)'}
+    </text>
+    <text x="455" y="24" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">
+      {isEs ? 'AUTORIZACIÓN (QUÉ PUEDE HACER)' : 'AUTHZ BOUNDARY (WHAT)'}
+    </text>
+    <text x="678" y="24" fill="var(--diag-muted)" font-size="11" font-weight="600" letter-spacing="0.06em" class="mono">
+      {isEs ? 'RED PRIVADA / FLUJO 3' : 'PRIVATE PATH / FLOW 3'}
+    </text>
+    <line x1="16" y1="34" x2="864" y2="34" stroke="var(--diag-border)" />
+
+    <!-- Row 1: OpenAI -->
+    <g transform="translate(16, 46)">
+      <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-blue)" stroke-width="1.15" />
+      <rect width="178" height="58" rx="6" fill="var(--diag-blue-bg)" />
+      <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">OpenAI</text>
+      <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">/v1/responses · SSE / WS</text>
+
+      <text x="194" y="24" fill="var(--diag-text)" font-size="10.8" class="mono">Authorization: Bearer</text>
+      <text x="194" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Clave proyecto u OAuth PKCE' : 'Project key or OAuth PKCE'}</text>
+
+      <text x="439" y="24" fill="var(--diag-text)" font-size="10.5">{isEs ? 'Org / Proyecto + OpenAI-Project' : 'Org / Project + OpenAI-Project'}</text>
+      <text x="439" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Límites por proyecto y modelo' : 'Per-project model & spend caps'}</text>
+
+      <text x="662" y="24" fill="var(--diag-muted)" font-size="10">{isEs ? 'HTTPS público / ZDR' : 'Public HTTPS / ZDR'}</text>
+      <text x="662" y="42" fill="var(--diag-rose)" font-size="10" class="mono">web_search · mcp · container</text>
+    </g>
+
+    <!-- Row 2: Anthropic -->
+    <g transform="translate(16, 114)">
+      <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-teal)" stroke-width="1.15" />
+      <rect width="178" height="58" rx="6" fill="var(--diag-teal-bg)" />
+      <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">Anthropic</text>
+      <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">/v1/messages · SSE</text>
+
+      <text x="194" y="24" fill="var(--diag-text)" font-size="10.8" class="mono">x-api-key + anthropic-version</text>
+      <text x="194" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'O bien IAM vía Bedrock / Vertex' : 'Or cloud IAM via Bedrock / Vertex'}</text>
+
+      <text x="439" y="24" fill="var(--diag-text)" font-size="10.5">{isEs ? 'Espacios de trabajo y claves' : 'Workspace keys & rate limits'}</text>
+      <text x="439" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Cabecera anthropic-beta' : 'Opt-in via anthropic-beta'}</text>
+
+      <text x="662" y="24" fill="var(--diag-muted)" font-size="10">{isEs ? 'HTTPS público / ZDR / Cloud' : 'Public HTTPS / ZDR / Cloud'}</text>
+      <text x="662" y="42" fill="var(--diag-rose)" font-size="10" class="mono">web_fetch · mcp_servers</text>
+    </g>
+
+    <!-- Row 3: Google Gemini / Vertex AI -->
+    <g transform="translate(16, 182)">
+      <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-emerald)" stroke-width="1.15" />
+      <rect width="178" height="58" rx="6" fill="var(--diag-emerald-bg)" />
+      <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">Gemini / Vertex AI</text>
+      <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">REST SSE / gRPC regional</text>
+
+      <text x="194" y="24" fill="var(--diag-text)" font-size="10.8" class="mono">x-goog-api-key / OAuth2 ADC</text>
+      <text x="194" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'WIF + ServiceAccount en Vertex' : 'WIF + ServiceAccount on Vertex'}</text>
+
+      <text x="439" y="24" fill="var(--diag-text)" font-size="10.5">{isEs ? 'GCP IAM + VPC Service Controls' : 'GCP IAM + VPC Service Controls'}</text>
+      <text x="439" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Residencia regional *-aiplatform' : 'Regional pin *-aiplatform'}</text>
+
+      <text x="662" y="24" fill="var(--diag-emerald)" font-size="10">{isEs ? 'Private Service Connect (PSC)' : 'Private Service Connect (PSC)'}</text>
+      <text x="662" y="42" fill="var(--diag-rose)" font-size="10" class="mono">google_search · url_context</text>
+    </g>
+
+    <!-- Row 4: AWS Bedrock -->
+    <g transform="translate(16, 250)">
+      <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-amber)" stroke-width="1.25" />
+      <rect width="178" height="58" rx="6" fill="var(--diag-amber-bg)" />
+      <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">AWS Bedrock</text>
+      <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">ConverseStream · EventStream</text>
+
+      <text x="194" y="24" fill="var(--diag-amber)" font-size="10.8" font-weight="600" class="mono">AWS SigV4 (HMAC sobre cuerpo)</text>
+      <text x="194" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'STS / IRSA (firma Host + SHA256)' : 'STS / IRSA (signs Host + SHA256)'}</text>
+
+      <text x="439" y="24" fill="var(--diag-text)" font-size="10.5">{isEs ? 'IAM por ARN + SCP + Guardrails' : 'IAM per model ARN + SCP'}</text>
+      <text x="439" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Política en VPC Endpoint' : 'VPC Endpoint resource policy'}</text>
+
+      <text x="662" y="24" fill="var(--diag-emerald)" font-size="10">AWS PrivateLink (VPC)</text>
+      <text x="662" y="42" fill="var(--diag-amber)" font-size="10" class="mono">{isEs ? 'Re-firma en proxy · AgentCore' : 'Proxy must re-sign · AgentCore'}</text>
+    </g>
+
+    <!-- Row 5: Azure OpenAI / AI Foundry -->
+    <g transform="translate(16, 318)">
+      <rect width="848" height="58" rx="6" fill="var(--diag-surface)" stroke="var(--diag-indigo)" stroke-width="1.15" />
+      <rect width="178" height="58" rx="6" fill="var(--diag-indigo-bg)" />
+      <text x="12" y="24" fill="var(--diag-text)" font-size="12" font-weight="700">Azure AI Foundry</text>
+      <text x="12" y="42" fill="var(--diag-muted)" font-size="10" class="mono">/deployments/&#123;id&#125; · SSE</text>
+
+      <text x="194" y="24" fill="var(--diag-text)" font-size="10.8" class="mono">Bearer (Entra ID) / api-key</text>
+      <text x="194" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Managed Identity sin claves fijas' : 'Managed Identity (keyless)'}</text>
+
+      <text x="439" y="24" fill="var(--diag-text)" font-size="10.5">{isEs ? 'Azure RBAC por despliegue' : 'Azure RBAC per deployment'}</text>
+      <text x="439" y="42" fill="var(--diag-muted)" font-size="10">{isEs ? 'Desactivar api-key por política' : 'Disable local api-key via Policy'}</text>
+
+      <text x="662" y="24" fill="var(--diag-emerald)" font-size="10">Azure Private Link</text>
+      <text x="662" y="42" fill="var(--diag-muted)" font-size="10" class="mono">{isEs ? 'Aislamiento VNet / regiones' : 'VNet isolation / regional pin'}</text>
+    </g>
+
+    <!-- Bottom takeaway strip -->
+    <text x="20" y="398" fill="var(--diag-muted)" font-size="10.8">
+      {isEs
+        ? 'Un proxy que solo intercambia Authorization: Bearer rompe x-api-key, x-goog-api-key y AWS SigV4; los enlaces privados no frenan el Flujo 3 si activas herramientas en la nube.'
+        : 'A proxy that only swaps Authorization: Bearer misses x-api-key, x-goog-api-key, and AWS SigV4; private links do not contain Flow 3 if vendor web tools stay enabled.'}
+    </text>
+  </svg>
+  <figcaption>
+    {isEs ? (
+      <>Principales diferencias de red, autenticación y autorización entre proveedores MaaS habituales (sin ser una lista cerrada; el mismo análisis aplica a Fireworks, Together, Groq, DeepSeek o vLLM autoalojado).</>
+    ) : (
+      <>Core networking, authentication, and authorization differences across common MaaS providers (not an exhaustive list; the same patterns apply to Fireworks, Together, Groq, DeepSeek, and self-hosted vLLM).</>
+    )}
+  </figcaption>
+</figure>

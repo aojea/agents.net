@@ -1,0 +1,74 @@
+---
+title: LLM and Agent Gateways
+description: "How dedicated LLM and agent gateways centralize authentication, authorization, AWS SigV4 re-signing, Flow 3 tool stripping, and KV-cache routing without TLS MITM."
+---
+
+import LlmGatewayDiagram from '../../../components/diagrams/LlmGatewayDiagram.astro';
+
+In [Lab 5](/agents.net/labs/05-tls-keylog-and-mitm/), we saw why intercepting HTTPS with a MITM CA proxy is painful: every runtime maintains its own trust store, static Rust binaries with `webpki-roots` reject custom CAs, and pinned clients fail closed.
+
+Yet for Flow 1 (Model APIs) and Flow 4 (remote MCP, A2A, and UCP), you rarely need TLS MITM at all. Because agent harnesses already let you configure `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, or custom MCP URLs, you can put a dedicated **LLM and agent gateway** in the path as a first-class L7 origin.
+
+<LlmGatewayDiagram />
+
+## Virtual origins and capability sockets (L7 control with zero MITM)
+
+Instead of pretending to be `api.openai.com` with a forged certificate, the gateway owns its own internal address (for example, `https://llm-gateway.internal/anthropic/v1/messages` or a local `AF_UNIX`/`AF_VSOCK` capability socket mounted into the sandbox).
+
+That single design choice solves four hard networking problems at once:
+
+1. **No custom CA inside the agent.** The sandbox connects over plain local `AF_UNIX` or standard internal TLS to the gateway, and the gateway opens real verified HTTPS (or PrivateLink / PSC) connections to OpenAI, Anthropic, Vertex AI, Bedrock, or Azure.
+2. **Real credentials never enter the sandbox.** The agent authenticates to the gateway using short-lived workload identity (mTLS SPIFFE SVID, Kubernetes ServiceAccount JWT, OIDC token, or an attenuated Biscuit) or a session-scoped dummy bearer token. The gateway swaps in `x-api-key`, `x-goog-api-key`, GCP ADC, Entra ID, or freshly computed **AWS SigV4** signatures on the outbound leg.
+3. **Full L7 authorization before bytes reach the vendor.** The gateway enforces which teams or workloads may call which models, caps tokens per minute (TPM) and spend, runs prompt/response DLP, and strips unapproved **Flow 3** server-side tools (`web_search`, `web_fetch`, `url_context`, remote `mcp`, `code_interpreter`) before forwarding.
+4. **Unified streaming and audit logs.** Every prompt, model name, token count, stripped tool, and caller identity lands in one structured audit stream, while streaming pass-through keeps SSE and Bedrock `vnd.amazon.eventstream` responsive without proxy buffering.
+
+## What makes an AI gateway different from a regular API gateway
+
+Traditional reverse proxies route stateless HTTP requests round-robin by path and rate-limit by requests per second (RPS). Agent traffic breaks both assumptions:
+
+- **Tokens and latency, not RPS:** one `POST /v1/responses` can carry `50 KB` of context (as we measured on Codex CLI) and stream for 90 seconds. Rate limits must track input/output tokens and concurrent streams, not just request count.
+- **Stateful GPU routing (`InferencePool` and GAIA):** when calling self-hosted inference servers (vLLM, SGLang, TensorRT-LLM), round-robin load balancing destroys KV-cache prefix reuse and queues requests behind overloaded replicas. In Kubernetes, the **Gateway API Inference Extension (GAIE)** and **GAIA** (*Gateway for AI and Agents*) introduce `InferencePool` and an Endpoint Picker (`EPP` over Envoy `ext_proc`) that routes requests to the replica with matching KV-cache prefixes, loaded LoRA adapters, and low queue depth, paired with authorization policies such as `XAccessPolicy`.
+- **Protocol-aware tool governance:** modern agent gateways also mediate Flow 4 endpoints, parsing JSON-RPC `tools/call` on MCP servers, enforcing per-tool allowlists, validating OAuth audience claims (`aud`), and gating A2A or UCP calls alongside Flow 1.
+
+## Self-hosted data planes vs. managed routing SaaS
+
+Many gateways exist across the ecosystem, and they fall broadly into two deployment boundaries with very different trust properties:
+
+| Deployment model | Common examples | Trust and data-residency boundary | Best fit |
+| --- | --- | --- | --- |
+| Self-hosted in-VPC gateways | Envoy AI Gateway, `agentgateway` (Rust, native MCP/A2A + GAIE), Kubernetes Gateway API / GAIA, LiteLLM, Bifrost, Kong / APISIX AI plugins | Prompts, provider API keys, and IAM roles stay inside your cluster or VPC; works directly over AWS PrivateLink, GCP PSC, and Azure Private Link | Regulated enterprises, Kubernetes agent platforms, multi-provider auth translation (SigV4, WIF, Entra ID), self-hosted GPU routing |
+| Managed cloud / SaaS gateways | Cloudflare AI Gateway, OpenRouter, Portkey, cloud-native guardrails (Bedrock Guardrails, Vertex AI Model Armor) | Prompts and responses traverse a third-party gateway edge (or the cloud vendor's own control plane); fast setup and unified billing | Small teams, rapid multi-model prototyping, edge caching where third-party transit is approved |
+
+## What an LLM gateway does not fix on its own
+
+Remember the [DGT Spain and ARTEX case study](/agents.net/case-studies/dgt-artex/). Putting an LLM gateway in front of Flow 1 governs model calls, yet does **nothing** to stop a child shell (`Flow 2`), a local `stdio` MCP server (`Flow 4`), or background telemetry (`Flow 6`) from dialing the internet directly.
+
+A complete server posture pairs both layers: an LLM and agent gateway for L7 authentication, authorization, Flow 3 filtering, and provider credential injection, backed by an empty `netns` and egress PEP (such as `aojea/agents.net` or OpenShell) so the agent cannot bypass the gateway.
+
+## Test a virtual-origin gateway locally
+
+Run [`probes/maas-gateway/verify_maas_gateway.sh`](https://github.com/aojea/agents.net/blob/site/probes/maas-gateway/verify_maas_gateway.sh) to exercise a local virtual-origin gateway (`gateway_demo.py`) with zero root privileges:
+
+```bash
+bash probes/maas-gateway/verify_maas_gateway.sh
+```
+
+Observed output from Sections 2 and 3 (model authorization, Flow 3 tool stripping, provider header translation, and Bedrock SigV4 re-signing):
+
+```text
+=== 2. Virtual-origin LLM gateway: AuthZ + Flow 3 strip + provider-native auth ===
+unauthorized_model: {"error": "model_forbidden", "model": "gpt-5-pro"}
+anthropic_virtual_origin: {"anthropic_version": "2023-06-01", "authorization": "<absent>", "model": "claude-sonnet-4", "path": "/v1/messages", "tools": [{"name": "git_diff", "type": "function"}], "x_api_key": "sk-ant-real-gateway-key", "x_goog_api_key": "<absent>"}
+gemini_virtual_origin: {"anthropic_version": "<absent>", "authorization": "<absent>", "model": "gemini-2.5-flash", "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent", "tools": [{"function_declarations": [{"name": "read_file"}]}], "x_api_key": "<absent>", "x_goog_api_key": "AIza-real-gateway-key"}
+bedrock_gateway_resigned: {"path": "/model/anthropic.claude-sonnet-4/converse-stream", "provider": "bedrock-mock", "seen_host": "127.0.0.1:46867", "sigv4_verified": true}
+
+=== 3. Gateway audit log ===
+{"action": "DENY", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "gpt-5-pro", "reason": "model_not_allowed"}
+{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "claude-sonnet-4", "route": "/anthropic/v1/messages", "stripped_flow3_tools": ["web_fetch"]}
+{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "gemini-2.5-flash", "route": "/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent", "stripped_flow3_tools": ["google_search", "url_context"]}
+{"action": "ALLOW", "caller": "spiffe://corp/ns/ci/sa/review-bot", "model": "anthropic.claude-sonnet-4", "route": "/bedrock/model/anthropic.claude-sonnet-4/converse-stream", "stripped_flow3_tools": []}
+```
+
+Look at what happened on the wire: the caller held only `dummy-sandbox-token` and trusted zero MITM certificates, yet the gateway blocked `gpt-5-pro`, stripped `web_fetch`, `google_search`, and `url_context` while preserving local function tools (`git_diff`, `read_file`), injected `x-api-key` and `x-goog-api-key`, and dynamically re-signed the Bedrock request with AWS SigV4.
+
+Next chapter: [ACP, MCP, A2A, UCP, and cloud calls](/agents.net/stack/agent-protocols/).
