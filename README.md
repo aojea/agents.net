@@ -6,6 +6,13 @@ It does not depend on a CNI plugin, does not inject sidecar containers into work
 
 See [docs/architecture.md](docs/architecture.md) for the design background, security model, and how this connects to SIG Network, [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313), [GAIA](https://gateway-api.sigs.k8s.io/), and [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
 
+## Agent Networking the Hard Way (Documentation Site)
+
+This repository also publishes the full hands-on technical guide on how AI agents use Linux sockets, DNS, TLS, proxies, LLM gateways, protocols (ACP, MCP, A2A, UCP), and credentials, with reproducible probes in [`probes/`](probes/):
+
+- English: https://aojea.github.io/agents.net/
+- Español (Castellano): https://aojea.github.io/agents.net/es/
+
 ## How it works
 
 ```text

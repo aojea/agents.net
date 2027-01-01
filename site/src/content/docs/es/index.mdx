@@ -66,7 +66,7 @@ Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis 
 | [Lab 2. Evasión de proxies y fugas DNS](/agents.net/es/labs/02-proxies-dns-and-leaks/) | Reproduce el comportamiento de `HTTP_PROXY` en `curl`, esquiva un proxy con una sola opción y cierra UDP 53 | Linux, `curl`, `python3` (~4 min) |
 | [Lab 3. Fronteras de credenciales](/agents.net/es/labs/03-credential-boundaries/) | Lee un secreto del proceso padre en `/proc/ppid/environ` y muévelo a un proxy externo | Linux, `curl`, `python3` (~4 min) |
 | [Lab 4. Límites de `strace`, eBPF y `tcpdump`](/agents.net/es/labs/04-real-traffic-and-observability/) | Demuestra `PR_SET_DUMPABLE=0` y evasión por `TracerPid`, audita cobertura de `30-sslsniff` y captura tráfico de Fase 2 con `bpftrace` y `tcpdump` | Linux, `strace`, `ldd`, `python3` (+ `sudo` opcional para eBPF/`tcpdump`) |
-| [Lab 5. Keyloggers TLS 1.3 frente a proxy MITM](/agents.net/es/labs/05-tls-keylog-and-mitm/) | Extrae secretos de sesión TLS 1.3 sin MITM (Node `--tls-keylog` y keylogger eBPF en Go sin símbolos vía `.gopclntab`) y compáralo con un proxy MITM con CA propia | Linux, `openssl`, `node`, `go`, `python3`, `curl` (~5 min) |
+| [Lab 5. Keyloggers TLS 1.3 frente a proxy MITM](/agents.net/es/labs/05-tls-keylog-and-mitm/) | Extrae secretos de sesión TLS 1.3 sin MITM (Node `--tls-keylog`, `LD_PRELOAD` OpenSSL, escáner multi-ELF `elfscan` y `bpftrace` para Go/BoringSSL) frente a un proxy MITM con CA propia | Linux, `cc`, `openssl`, `node`, `go`, `python3`, `curl` (~5 min) |
 
 ### Parte 3. Auditorías reales
 
@@ -77,7 +77,7 @@ Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis 
 | [Claude Code y srt](/agents.net/es/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | `netns` vacío y bloqueo `seccomp` en `AF_UNIX`/`AF_VSOCK`, aunque el hijo hereda variables de entorno y `0.0.83` no fijaba IPs tras DNS |
 | [OpenCode](/agents.net/es/audits/opencode/) | `v2.7.0` | `serve` ya genera una contraseña aleatoria de 43 caracteres, pero `run` llama a `models.opencode.ai` y sondea `11434`, `1234` y `8000` |
 | [Google Antigravity CLI (agy)](/agents.net/es/audits/antigravity-cli/) | `v1.6.7` | `--sandbox` opcional crea `netns` vacío y `seccomp_unotify`, pero el hijo hereda `GEMINI_API_KEY`; el arranque llama a `play.googleapis.com` y lanza `--bg-updater` |
-| [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node para empresas y claves API: contra servidor local llama a `play.googleapis.com`; Seatbelt en macOS fija salida a `:8877` y deja abierto `:9229` |
+| [Google Gemini CLI](/agents.net/es/audits/gemini-cli/) | `v0.74.1` | CLI Node para empresas y claves API: en Fase 2 real llama a `play.googleapis.com` 95 ms antes que a `generativelanguage.googleapis.com`; Seatbelt deja abierto `:9229` |
 | [OpenClaw y OpenShell](/agents.net/es/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Por qué las empresas envuelven agentes con controles en JS dentro de pasarelas de SO; `openshell policy lint` se ejecuta sin red pero acepta URLs completas en `host:` |
 | [Cómo auditar cualquier agente](/agents.net/es/audits/methodology/) | Metodología Fase 1 + Fase 2 | Base local con API falsa más captura real autenticada (`30-sslsniff`, `bpftrace`, `tcpdump` externo) |
 
@@ -85,7 +85,7 @@ Un prompt nunca es una sola petición HTTPS. Un agente abre conexiones por seis 
 
 | Caso de estudio | Incidente / artefacto | Lección principal de red |
 | --- | --- | --- |
-| [La DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/) | Operación Gridlock (dic. 2026) y `RuoJi6/ARTEX` (`v0.3.44`) | Enrutar el Flujo 1 por un LLM remoto o local no oculta las herramientas del Flujo 2 (`nmap`, `curl`, `webfetch`) que salen desde la IP del host |
+| [La DGT y ARTEX](/agents.net/es/case-studies/dgt-artex/) | Operación Gridlock (dic. 2026), `RuoJi6/ARTEX` y DraugrTector | Laboratorio local en contenedores que demuestra la fuga Flujo 1/2, el bypass de proxy por aborto TLS (`S3_UNMASKED`) y cómo el confinamiento L3 los cierra |
 | [Claude Desktop y Umber Finch](/agents.net/es/case-studies/anthropic-umber-finch/) | `umber-finch.bin` (15-27 dic. 2026) | Los módulos del Flujo 6 diferidos y activados en remoto pasan desapercibidos en pruebas cortas de Fase 1 y exigen controles continuos en frontera |
 
 ### Parte 5. Cómo resolverlo

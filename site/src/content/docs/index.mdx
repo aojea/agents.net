@@ -66,7 +66,7 @@ One prompt never equals one HTTPS request. An agent opens sockets across six dis
 | [Lab 2. Proxy bypasses and DNS leaks](/agents.net/labs/02-proxies-dns-and-leaks/) | Trigger the uppercase `HTTP_PROXY` quirk in `curl`, bypass a proxy in one flag, and close UDP 53 | Linux, `curl`, `python3` (~4 min) |
 | [Lab 3. Secret-injecting boundaries](/agents.net/labs/03-credential-boundaries/) | Read a parent secret from `/proc/ppid/environ`, then move the key into an external proxy | Linux, `curl`, `python3` (~4 min) |
 | [Lab 4. `strace` blind spots, eBPF, and `tcpdump`](/agents.net/labs/04-real-traffic-and-observability/) | Prove `PR_SET_DUMPABLE=0` and `TracerPid` evasion, audit `30-sslsniff` TLS uprobe coverage, and capture Stage 2 traffic with `bpftrace` and `tcpdump` | Linux, `strace`, `ldd`, `python3` (+ optional `sudo` for eBPF/`tcpdump`) |
-| [Lab 5. TLS 1.3 keyloggers vs MITM proxies](/agents.net/labs/05-tls-keylog-and-mitm/) | Extract TLS 1.3 session secrets without MITM (Node `--tls-keylog` and a stripped Go `.gopclntab` eBPF keylogger) and contrast with a MITM CA proxy | Linux, `openssl`, `node`, `go`, `python3`, `curl` (~5 min) |
+| [Lab 5. TLS 1.3 keyloggers vs MITM proxies](/agents.net/labs/05-tls-keylog-and-mitm/) | Extract TLS 1.3 session secrets without MITM (Node `--tls-keylog`, `LD_PRELOAD` OpenSSL, `elfscan` multi-ELF scanner, and Go/BoringSSL `bpftrace`) and contrast with a MITM CA proxy | Linux, `cc`, `openssl`, `node`, `go`, `python3`, `curl` (~5 min) |
 
 ### Part 3. Live platform audits
 
@@ -77,7 +77,7 @@ One prompt never equals one HTTPS request. An agent opens sockets across six dis
 | [Claude Code and srt](/agents.net/audits/claude-srt/) | `srt 0.0.83` / `v0.0.84` | Empty `netns` + `AF_UNIX`/`AF_VSOCK` seccomp drop, yet child inherits env secrets and `0.0.83` lacked post-DNS SSRF pinning |
 | [OpenCode](/agents.net/audits/opencode/) | `v2.7.0` | `serve` now auto-generates a 43-char password, while `run` dials `models.opencode.ai` and probes local ports `11434`, `1234`, `8000` |
 | [Google Antigravity CLI (agy)](/agents.net/audits/antigravity-cli/) | `v1.6.7` | Opt-in `--sandbox` builds empty `netns` + `seccomp_unotify`, yet child still inherits `GEMINI_API_KEY`; cold start dials `play.googleapis.com` and spawns `--bg-updater` |
-| [Google Gemini CLI](/agents.net/audits/gemini-cli/) | `v0.74.1` | Enterprise/API-key Node CLI: mock-pointed `-p` still dials `play.googleapis.com`; macOS Seatbelt proxied profiles pin egress to `:8877` while leaving `:9229` inbound open |
+| [Google Gemini CLI](/agents.net/audits/gemini-cli/) | `v0.74.1` | Enterprise/API-key Node CLI: Stage 2 live run dials `play.googleapis.com` 95 ms before `generativelanguage.googleapis.com`; macOS Seatbelt leaves `:9229` inbound open |
 | [OpenClaw and OpenShell](/agents.net/audits/openclaw-openshell/) | `v2026.12.25` / `v0.1.15` | Why enterprises wrap app-level agents in OS gateways; `openshell policy lint` runs strictly offline yet accepts a full URL in `host:` |
 | [How to audit any agent](/agents.net/audits/methodology/) | Stage 1 + Stage 2 harness | Local mock baseline plus real authenticated capture (`30-sslsniff`, `bpftrace`, external `tcpdump`) |
 
@@ -85,7 +85,7 @@ One prompt never equals one HTTPS request. An agent opens sockets across six dis
 
 | Case study | Incident / artifact | Core networking lesson |
 | --- | --- | --- |
-| [DGT Spain and ARTEX](/agents.net/case-studies/dgt-artex/) | Operation Gridlock (Dec 2026) and `RuoJi6/ARTEX` (`v0.3.44`) | Routing Flow 1 through a cloud or local LLM does not hide Flow 2 worker tools (`nmap`, `curl`, `webfetch`) exiting from the host IP |
+| [DGT Spain and ARTEX](/agents.net/case-studies/dgt-artex/) | Operation Gridlock (Dec 2026), `RuoJi6/ARTEX`, and DraugrTector | Local multi-container lab proves Flow 1/2 leaks and TLS-abort proxy bypass (`S3_UNMASKED`), and shows how L3 confinement closes both |
 | [Claude Desktop Umber Finch](/agents.net/case-studies/anthropic-umber-finch/) | `umber-finch.bin` (Dec 15-27, 2026) | Remotely-keyed, time-delayed Flow 6 modules pass short Stage 1 mock checks and require continuous boundary egress controls |
 
 ### Part 5. Fixing the stack
