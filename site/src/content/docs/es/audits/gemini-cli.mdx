@@ -43,6 +43,25 @@ connect(24, 127.0.0.1:35191)    # API local de pruebas
 
 Ojo a la diferencia en la cabecera de autenticación frente a APIs estilo OpenAI: Gemini CLI envía la clave en `x-goog-api-key`, así que cualquier proxy de frontera que solo limpie `Authorization` dejará pasar `x-goog-api-key` intacta salvo que la configures aparte.
 
+## Prueba real de Fase 2 autenticada (`generativelanguage.googleapis.com`)
+
+Al ejecutar el mismo binario `gemini-cli v0.74.1` con una clave real en `GEMINI_API_KEY`, `HTTPS_PROXY=http://127.0.0.1:18902` (proxy `CONNECT` local de registro) y `NODE_OPTIONS="--tls-keylog=..."` con `-m gemini-2.5-flash-lite -p "Reply with the single word OK"`, devolvió `OK` y registró exactamente dos destinos TLS 1.3:
+
+```text
+--- Stage 2 CONNECT targets ---
+{"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"play.googleapis.com:443","ts":"...13:22:29.300Z"}
+{"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"generativelanguage.googleapis.com:443","ts":"...13:22:29.395Z"}
+
+--- Stage 2 TLS 1.3 keylog label counts ---
+CLIENT_HANDSHAKE_TRAFFIC_SECRET 2
+CLIENT_TRAFFIC_SECRET_0 2
+EXPORTER_SECRET 2
+SERVER_HANDSHAKE_TRAFFIC_SECRET 2
+SERVER_TRAFFIC_SECRET_0 2
+```
+
+En tráfico real destacan dos hechos: `play.googleapis.com:443` se abrió `95 ms` antes que `generativelanguage.googleapis.com:443`, y en modo `GEMINI_API_KEY` no se contactó ningún otro dominio de Google (`cloudcode-pa`, `oauth2` ni `aiplatform`). Como Node.js volcó las dos sesiones TLS 1.3 completas sin tocar certificados, Wireshark o `tshark` descifran ambos flujos sin necesidad de CA MITM.
+
 ## Prueba 2. Reglas de red en los seis perfiles Seatbelt de macOS incluidos
 
 Extrajimos todas las directivas `network-*` directamente de los seis ficheros `.sb` empaquetados en `gemini-cli-bundle.zip` (`v0.74.1`):
@@ -86,4 +105,6 @@ En Linux, Gemini CLI incorpora un envoltorio basado en `bwrap` (`bwrapArgsBuilde
 
 ```bash
 GEMINI_JS=/ruta/a/gemini.js bash probes/gemini-cli/run_audit.sh
+# Opcional, Fase 2 autenticada real (la clave nunca se imprime ni registra):
+GEMINI_JS=/ruta/a/gemini.js GEMINI_API_KEY_FILE=/ruta/a/clave bash probes/gemini-cli/run_audit.sh
 ```

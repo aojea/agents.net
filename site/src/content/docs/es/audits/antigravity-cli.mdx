@@ -42,6 +42,8 @@ execve("/usr/local/bin/agy", ["/usr/local/bin/agy", "--bg-updater", "--app_data_
 
 Sin `HTTPS_PROXY`, esos dos mismos canales conectaron directamente a `172.217.114.4:443` y `34.143.72.2:443` (Cloud Run) antes siquiera de iniciar el flujo de inicio de sesión. Dentro de un namespace de red vacío (`unshare -Urn`), ambos intentos salientes fallaron limpiamente con `ENETUNREACH` mientras el socket interno seguía escuchando en `127.0.0.1`.
 
+También probamos `agy --no-server -p "say ok"` con una clave real en `GEMINI_API_KEY` (y `GOOGLE_API_KEY`). `agy v1.6.7` ignoró ambas variables y devolvió el mismo error `Error: authentication required. Run 'agy login' or 'agy' to log in, then retry` (`agy login --help` solo ofrece inicio de sesión OAuth de cuenta de Google, con navegador o código `--no-browser`). Eso explica por qué `@google/gemini-cli` sigue haciendo falta en CI/CD y flujos autenticados con clave de API.
+
 ## Prueba 2. Análisis ELF y de pila TLS (`elfscan`)
 
 Pasar [`probes/tls-inspection/elfscan`](https://github.com/aojea/agents.net/tree/site/probes/tls-inspection/elfscan) por `agy v1.6.7` destapó un caso real muy útil para el Lab 5:

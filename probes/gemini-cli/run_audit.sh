@@ -82,3 +82,36 @@ for f in "${BUNDLE_DIR}"/sandbox-macos-*.sb; do
   echo "--- $(basename "$f") ---"
   grep -nE 'network-(outbound|inbound|bind)' "$f" || true
 done
+
+if [[ -n "${GEMINI_API_KEY_FILE:-}" && -f "${GEMINI_API_KEY_FILE}" ]]; then
+  echo
+  echo "=== 3. Stage 2 live authenticated run (real generativelanguage.googleapis.com + TLS 1.3 keylog) ==="
+  REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+  KEY="$(tr -d '\r\n' < "${GEMINI_API_KEY_FILE}")"
+  (cd "${REPO_ROOT}/probes/case-studies/artex-lab" && go build -o "${WORKDIR}/sim" .)
+  "${WORKDIR}/sim" -mode proxy -listen 127.0.0.1:18902 >"${WORKDIR}/stage2-proxy.log" 2>&1 </dev/null &
+  STAGE2_PROXY_PID=$!
+  sleep 0.3
+  (
+    cd "${WORKDIR}/proj"
+    timeout -k 2 20 env -i PATH=/usr/bin:/bin \
+      HOME="${WORKDIR}/home" \
+      GEMINI_API_KEY="${KEY}" \
+      HTTPS_PROXY="http://127.0.0.1:18902" \
+      HTTP_PROXY="http://127.0.0.1:18902" \
+      NODE_OPTIONS="--tls-keylog=${WORKDIR}/stage2.keys" \
+      "${GEMINI_CMD[@]}" --skip-trust -m "${GEMINI_MODEL:-gemini-2.5-flash-lite}" \
+        -p "Reply with the single word OK" </dev/null >"${WORKDIR}/stage2.out" 2>"${WORKDIR}/stage2.err" || true
+  )
+  kill -9 "${STAGE2_PROXY_PID}" 2>/dev/null || true
+  echo "--- Stage 2 response ---"
+  sed "s|${KEY}|<REDACTED>|g" "${WORKDIR}/stage2.out" | head -n 5
+  echo "--- Stage 2 CONNECT targets ---"
+  cat "${WORKDIR}/stage2-proxy.log"
+  echo "--- Stage 2 TLS 1.3 keylog label counts ---"
+  if [[ -s "${WORKDIR}/stage2.keys" ]]; then
+    awk '{c[$1]++} END {for (k in c) print k, c[k]}' "${WORKDIR}/stage2.keys" | sort
+  else
+    echo "0 bytes"
+  fi
+fi

@@ -43,6 +43,25 @@ connect(24, 127.0.0.1:35191)    # local mock API
 
 Notice the auth header difference compared to OpenAI-style endpoints: Gemini CLI transmits API keys in `x-goog-api-key`, so any boundary proxy that strips only `Authorization` headers will pass `x-goog-api-key` through untouched unless configured explicitly.
 
+## Stage 2 live authenticated run (real `generativelanguage.googleapis.com`)
+
+Running the same `gemini-cli v0.74.1` binary with a real `GEMINI_API_KEY`, `HTTPS_PROXY=http://127.0.0.1:18902` (local `CONNECT` logger), and `NODE_OPTIONS="--tls-keylog=..."` against `-m gemini-2.5-flash-lite -p "Reply with the single word OK"` returned `OK` and recorded two TLS 1.3 destinations:
+
+```text
+--- Stage 2 CONNECT targets ---
+{"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"play.googleapis.com:443","ts":"...13:22:29.300Z"}
+{"client_ip":"127.0.0.1","event":"connect","role":"egress-proxy","target":"generativelanguage.googleapis.com:443","ts":"...13:22:29.395Z"}
+
+--- Stage 2 TLS 1.3 keylog label counts ---
+CLIENT_HANDSHAKE_TRAFFIC_SECRET 2
+CLIENT_TRAFFIC_SECRET_0 2
+EXPORTER_SECRET 2
+SERVER_HANDSHAKE_TRAFFIC_SECRET 2
+SERVER_TRAFFIC_SECRET_0 2
+```
+
+Two details stand out in real authenticated traffic: `play.googleapis.com:443` opened `95 ms` before `generativelanguage.googleapis.com:443`, and no other Google host (`cloudcode-pa`, `oauth2`, or `aiplatform`) was dialed under `GEMINI_API_KEY` mode. Because Node.js wrote both complete TLS 1.3 keylog sessions without touching certificates, Wireshark or `tshark` can decrypt both streams offline without a MITM CA.
+
 ## Experiment 2. Network rules in all six bundled macOS Seatbelt profiles
 
 We extracted every `network-*` directive directly from the six `.sb` files shipped inside `gemini-cli-bundle.zip` (`v0.74.1`):
@@ -86,4 +105,6 @@ On Linux, Gemini CLI includes a `bwrap` wrapper (`bwrapArgsBuilder.ts`) with int
 
 ```bash
 GEMINI_JS=/path/to/gemini.js bash probes/gemini-cli/run_audit.sh
+# Optional Stage 2 live authenticated capture (key is never printed or logged):
+GEMINI_JS=/path/to/gemini.js GEMINI_API_KEY_FILE=/path/to/key bash probes/gemini-cli/run_audit.sh
 ```
