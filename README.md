@@ -46,7 +46,7 @@ See [docs/architecture.md](docs/architecture.md) for the design background, secu
 
 Requires Kubernetes 1.36+ (`DRAConsumableCapacity` enabled by default) and `containerd` or `CRI-O` with NRI enabled.
 
-The default `confinementMode: PodNetworkIsolated` also needs [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313) Pods (`spec.podNetwork: Isolated`): Kubernetes 1.38+ with the `NetworkIsolatedPods` feature gate, and a runtime that supports it (containerd `main`, [#14265](https://github.com/containerd/containerd/pull/14265), not yet released; CRI-O: not yet, [#10419](https://github.com/cri-o/cri-o/pull/10419)). Otherwise use `NetworkPolicyDenyAll` (see [Configuration notes](#configuration-notes)).
+The default `confinementMode: PodNetworkIsolated` also needs [KEP-6313](https://github.com/kubernetes/enhancements/issues/6313) Pods (`spec.podNetwork: Isolated`): Kubernetes 1.38+ with the `NetworkIsolatedPods` feature gate, and a runtime that supports it (containerd `main`, [#14265](https://github.com/containerd/containerd/pull/14265), not yet released; CRI-O `main`, [#10718](https://github.com/cri-o/cri-o/pull/10718), not yet released). Otherwise use `NetworkPolicyDenyAll` (see [Configuration notes](#configuration-notes)).
 
 Install the DaemonSet and default `DeviceClass` from the latest digest-pinned release (or from `main` for development):
 
